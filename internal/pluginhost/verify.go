@@ -61,6 +61,8 @@ const (
 // OfficialRegistryTrustedPublicKeys 定义官方插件源信任的 ed25519 公钥集合（支持零中断双签平滑轮换）。
 var OfficialRegistryTrustedPublicKeys = []string{
 	OfficialRegistryPublicKeyHex,
+	// hanxuts/moviepilot-neo-go-plugins 的独立签名公钥；保留旧官方公钥兼容已签名索引与离线快照。
+	"180492cb0b825dd1db351669e479eec37efa89c2bc014081c2632faa2075f488",
 }
 
 // CurrentPlatformKey 返回宿主当前运行的 GOOS/GOARCH 规范平台键：

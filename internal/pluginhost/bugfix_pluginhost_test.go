@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -251,10 +252,10 @@ func TestMultiKeyAndMultiLineEd25519SignatureRotation(t *testing.T) {
 
 	// 旧单签、新单签、纯双行双签、带 keyid 双签均应通过多公钥信任集验签
 	for name, sig := range map[string][]byte{
-		"old-single":    []byte(oldSigB64),
-		"new-single":    []byte(newSigB64),
-		"dual-raw":      dualSig,
-		"dual-labeled":  labeledDualSig,
+		"old-single":   []byte(oldSigB64),
+		"new-single":   []byte(newSigB64),
+		"dual-raw":     dualSig,
+		"dual-labeled": labeledDualSig,
 	} {
 		if err := pluginhost.VerifyEd25519SignatureMulti(trusted, payload, sig); err != nil {
 			t.Fatalf("%s 验签应通过，实际失败: %v", name, err)
@@ -277,5 +278,96 @@ func TestMultiKeyAndMultiLineEd25519SignatureRotation(t *testing.T) {
 	}
 	if err := pluginhost.VerifyEd25519SignatureMulti(trusted, []byte(`{"schema_version":1,"plugins":[{"id":"evil"}]}`), dualSig); err == nil {
 		t.Fatal("篡改后的索引载荷必须验签失败")
+	}
+}
+
+// TestOfficialRegistryTrustedSigningKeys 在真实目录拉取路径中验证旧官方签名、fork 签名与签名拒绝边界。
+func TestOfficialRegistryTrustedSigningKeys(t *testing.T) {
+	readFixture := func(indexPath, signaturePath string) ([]byte, []byte, int) {
+		t.Helper()
+		index, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature, err := os.ReadFile(signaturePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded pluginsdk.RegistryIndex
+		if err := json.Unmarshal(index, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return index, signature, len(decoded.Plugins)
+	}
+	legacyIndex, legacySignature, legacyCount := readFixture(
+		filepath.Join("..", "..", "plugins", "registry.json"),
+		filepath.Join("..", "..", "plugins", "registry.json.sig"),
+	)
+	forkIndex, forkSignature, forkCount := readFixture(
+		filepath.Join("testdata", "fork_registry.json"),
+		filepath.Join("testdata", "fork_registry.json.sig"),
+	)
+	_, untrustedKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrustedSignature := ed25519.Sign(untrustedKey, forkIndex)
+	tamperedIndex := []byte(strings.Replace(string(forkIndex), "MoviePilot", "Tampered", 1))
+
+	for _, tc := range []struct {
+		name      string
+		index     []byte
+		signature []byte
+		wantCount int
+		reject    bool
+	}{
+		{name: "legacy-official", index: legacyIndex, signature: legacySignature, wantCount: legacyCount},
+		{name: "fork", index: forkIndex, signature: forkSignature, wantCount: forkCount},
+		{name: "tampered-fork", index: tamperedIndex, signature: forkSignature, reject: true},
+		{name: "untrusted-signer", index: forkIndex, signature: untrustedSignature, reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				if strings.HasSuffix(req.URL.Path, ".sig") {
+					_, _ = rec.Write(tc.signature)
+				} else {
+					_, _ = rec.Write(tc.index)
+				}
+				return rec.Result(), nil
+			})}
+			configDir := t.TempDir()
+			mgr, err := pluginhost.NewManager(pluginhost.Config{
+				PluginsDir:          filepath.Join(configDir, "plugins"),
+				ConfigDir:           configDir,
+				OfficialRegistryURL: "https://registry.example.test/registry.json",
+				HTTPClient:          client,
+			}, pluginhost.Capabilities{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Shutdown(context.Background())
+
+			catalog, err := mgr.FetchCatalog(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(catalog.Registries) != 1 {
+				t.Fatalf("expected one official registry status, got %+v", catalog.Registries)
+			}
+			status := catalog.Registries[0]
+			if tc.reject {
+				if status.Verified || !strings.Contains(status.Error, "签名校验失败") || len(catalog.Plugins) != 0 {
+					t.Fatalf("invalid signature must reject the catalog: status=%+v plugins=%+v", status, catalog.Plugins)
+				}
+				return
+			}
+			if !status.Verified || status.Error != "" || status.TrustLevel != pluginsdk.TrustLevelOfficial {
+				t.Fatalf("trusted signature must verify the official catalog: %+v", status)
+			}
+			if status.PluginCount != tc.wantCount || len(catalog.Plugins) != tc.wantCount {
+				t.Fatalf("catalog must match the signed index: status=%+v plugins=%d want=%d", status, len(catalog.Plugins), tc.wantCount)
+			}
+		})
 	}
 }
