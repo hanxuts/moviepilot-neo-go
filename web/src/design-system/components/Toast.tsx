@@ -150,7 +150,7 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: strin
         'mp-toast-card pointer-events-auto relative overflow-hidden flex gap-2 border border-[var(--border-strong)] bg-[var(--bg-elevated)] [box-shadow:var(--menu-shadow)] transition-colors',
         hasDesc
           ? 'items-start rounded-xl px-3.5 py-2.5 text-[13px] w-[min(368px,calc(100vw-24px))]'
-          : 'items-center rounded-full pl-3 pr-2 py-1.5 text-[12.5px] max-w-[min(420px,calc(100vw-24px))]',
+          : 'items-center rounded-full pl-3 pr-2 py-1.5 text-[13px] max-w-[min(420px,calc(100vw-24px))]',
         leaving ? 'mp-anim-toast-out pointer-events-none' : 'mp-anim-toast-in',
       )}
     >

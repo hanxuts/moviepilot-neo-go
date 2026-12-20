@@ -194,7 +194,7 @@ export default function PersonDetailPage() {
         <Skeleton className="h-8 w-20" />
         <div className="flex flex-col md:flex-row gap-5 items-center md:items-end">
           <Skeleton className="w-[9rem] aspect-[2/3] rounded-[10px]" />
-          <div className="flex-1 space-y-2.5 w-full">
+          <div className="flex-1 space-y-3 w-full">
             <Skeleton className="h-7 w-48" />
             <Skeleton className="h-4 w-64" />
           </div>
@@ -268,8 +268,8 @@ export default function PersonDetailPage() {
         </div>
 
         <div className="min-w-0 flex-1 space-y-2 text-center md:text-left">
-          <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5">
-            <h1 className="text-[26px] font-bold tracking-[-0.02em] text-[var(--fg-primary)] leading-tight">
+          <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
+            <h1 className="mp-type-hero text-[var(--fg-primary)]">
               {person.name || decodeURIComponent(id)}
             </h1>
             {person.known_for_department && (
@@ -299,7 +299,7 @@ export default function PersonDetailPage() {
               {aliases.slice(0, 8).map(alias => (
                 <span
                   key={alias}
-                  className="inline-flex items-center h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] text-[11px] text-[var(--fg-secondary)]"
+                  className="inline-flex items-center h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-secondary)]"
                 >
                   {alias}
                 </span>
@@ -312,12 +312,12 @@ export default function PersonDetailPage() {
       {/* 中部 .mp-well 人物简介 */}
       {bio && (
         <Well padding="none" className="p-[18px_20px]">
-          <h2 className="text-[13.5px] font-semibold text-[var(--fg-primary)] mb-2">简介</h2>
+          <h2 className="text-sm font-semibold text-[var(--fg-primary)] mb-2">简介</h2>
           <p
             className={
               bioExpanded
-                ? 'text-[13.5px] leading-[1.72] text-[var(--fg-secondary)] whitespace-pre-line'
-                : 'text-[13.5px] leading-[1.72] text-[var(--fg-secondary)] whitespace-pre-line line-clamp-4'
+                ? 'text-sm leading-[1.72] text-[var(--fg-secondary)] whitespace-pre-line'
+                : 'text-sm leading-[1.72] text-[var(--fg-secondary)] whitespace-pre-line line-clamp-4'
             }
           >
             {bio}

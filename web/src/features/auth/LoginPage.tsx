@@ -449,11 +449,11 @@ export default function LoginPage() {
               <NeoLogoMark className="h-[34px] w-[34px]" />
             </span>
 
-            <PageTitle visible className="text-[19px] sm:text-[20px] font-semibold tracking-[-0.02em] leading-[1.35]">
+            <PageTitle visible className="text-[20px] font-semibold tracking-[-0.02em] leading-[1.35]">
               <span className="sr-only">登录 · </span>
               {mfaStep ? '两步验证' : 'MoviePilot Neo'}
             </PageTitle>
-            <p className="mt-1.5 text-[12.5px] leading-[1.5] text-[var(--fg-muted)]">
+            <p className="mt-1.5 text-xs leading-[1.5] text-[var(--fg-muted)]">
               {mfaStep ? (
                 <>
                   正在验证账号{' '}
@@ -475,7 +475,7 @@ export default function LoginPage() {
               }}
               className="flex flex-col gap-4 mp-anim-tab-in"
             >
-              <div className="rounded-[10px] bg-[var(--surface-recessed)] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px] leading-[1.5] text-[var(--fg-secondary)]">
+              <div className="rounded-[10px] bg-[var(--surface-recessed)] px-3.5 py-2.5 flex items-center gap-2 text-[12px] leading-[1.5] text-[var(--fg-secondary)]">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
                 <span>请输入身份验证器中的 6 位动态验证码，输满后自动提交</span>
               </div>
@@ -529,7 +529,7 @@ export default function LoginPage() {
                 loading={submitting && !isConfirmed}
                 disabled={isConfirmed}
                 className={cn(
-                  'h-[42px] w-full rounded-[10px] text-[13.5px] font-semibold tracking-[0.01em] transition-[background-color,box-shadow,transform] duration-200',
+                  'h-[42px] w-full rounded-[10px] text-sm font-semibold tracking-[0.01em] transition-[background-color,box-shadow,transform] duration-200',
                   isConfirmed && '!bg-[var(--status-ok)] !text-white !opacity-100',
                 )}
               >
@@ -553,7 +553,7 @@ export default function LoginPage() {
                   setErrorMessage('')
                   setErrorField(null)
                 }}
-                className="h-9 w-full rounded-[8px] text-[12.5px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-bg)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                className="h-9 w-full rounded-[8px] text-[13px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-bg)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>返回账号密码登录</span>
@@ -607,7 +607,7 @@ export default function LoginPage() {
                       }}
                       placeholder="用户名或媒体服务器账号"
                       required
-                      className="h-full min-w-0 flex-1 rounded-r-[9px] bg-transparent border-0 outline-none pr-3.5 text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
+                      className="h-full min-w-0 flex-1 rounded-r-[9px] bg-transparent border-0 outline-none pr-3.5 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
                     />
                   </div>
                 </div>
@@ -640,7 +640,7 @@ export default function LoginPage() {
                       }}
                       placeholder="输入登录密码"
                       required
-                      className="h-full min-w-0 flex-1 bg-transparent border-0 outline-none pr-1 text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
+                      className="h-full min-w-0 flex-1 bg-transparent border-0 outline-none pr-1 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]"
                     />
                     <button
                       type="button"
@@ -661,12 +661,13 @@ export default function LoginPage() {
               <div className="flex items-center justify-between mt-3 mb-4">
                 <label
                   htmlFor="login-remember"
-                  className="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[30px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer select-none"
+                  className="mp-touch-target inline-flex items-center gap-2 min-h-[36px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer select-none"
                 >
                   <Checkbox
                     id="login-remember"
                     name="remember"
                     aria-label="保持登录"
+                    className="mp-touch-target"
                     checked={remember}
                     disabled={isConfirmed}
                     onCheckedChange={checked => {
@@ -680,7 +681,7 @@ export default function LoginPage() {
                       }
                     }}
                   />
-                  <span className="text-[12.5px] font-medium">保持登录</span>
+                  <span className="text-[13px] font-medium">保持登录</span>
                 </label>
               </div>
 
@@ -698,7 +699,7 @@ export default function LoginPage() {
                 loading={submitting && !isConfirmed}
                 disabled={isConfirmed}
                 className={cn(
-                  'h-[42px] w-full rounded-[10px] text-[13.5px] font-semibold tracking-[0.02em] transition-[background-color,box-shadow,transform] duration-200',
+                  'h-[42px] w-full rounded-[10px] text-sm font-semibold tracking-[0.02em] transition-[background-color,box-shadow,transform] duration-200',
                   isConfirmed && '!bg-[var(--status-ok)] !text-white !opacity-100',
                 )}
               >

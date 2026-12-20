@@ -14,6 +14,7 @@ LDFLAGS := -s -w \
 UNRAID_HOST ?= unraid
 UNRAID_CONTAINER ?= moviepilot-neo
 PLUGINS_REPO_DIR ?= ../moviepilot-neo-go-plugins
+GOARCH ?= amd64
 
 all: build
 
@@ -23,7 +24,7 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME) ./cmd/mp-neo
 
 build-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME)-linux-amd64 ./cmd/mp-neo
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME)-linux-$(GOARCH) ./cmd/mp-neo
 
 test-sdk:
 	cd pkg/pluginsdk && CGO_ENABLED=1 go test -race -count=1 ./...

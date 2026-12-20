@@ -2,7 +2,18 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import React from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Link, RouterProvider, createMemoryRouter } from 'react-router-dom'
-import { DangerConfirmDialog, HeaderTab, PageTitle, UnsavedChangesBar, useUnsavedGuard } from '@/design-system'
+import {
+  ConfirmDialog,
+  DangerConfirmDialog,
+  DataTable,
+  Drawer,
+  HeaderTab,
+  NumberInput,
+  PageTitle,
+  Slider,
+  UnsavedChangesBar,
+  useUnsavedGuard,
+} from '@/design-system'
 
 afterEach(() => cleanup())
 
@@ -219,8 +230,12 @@ describe('tokens.css 对比度与热区底线', () => {
     expect(css).toContain('--status-err-solid: #DC2626')
     expect(css).toContain('--status-ok: #147437')
     expect(css).toContain('--status-warn: #A14A08')
+    expect(css).toContain('.mp-type-hero')
     expect(css).toContain('.mp-text-ui')
     expect(css).toContain('.mp-text-body')
+    expect(css).toContain('line-height: 16px')
+    expect(css).toContain('font-size: max(13px, var(--text-body-min))')
+    expect(css).toContain('line-height: 20px')
     expect(css).toContain('@media (pointer: coarse)')
     expect(css).toContain('min-width: 40px')
     // --font-mono 必须在通用 monospace 之前配置中文黑体回退，防止 Windows 落回宋体 SimSun
@@ -229,6 +244,102 @@ describe('tokens.css 对比度与热区底线', () => {
     expect(monoLine).toContain('PingFang SC')
     expect(monoLine.indexOf('Microsoft YaHei')).toBeLessThan(monoLine.indexOf('ui-monospace'))
     expect(css).toContain('textarea::placeholder')
+    // Batch UI 1: Motion Tokens、深暗舞台成功色、亮色禁用色、排版均衡、防抖动悬停与降级动效
+    expect(css).toContain('--mp-dur-instant: 120ms')
+    expect(css).toContain('--mp-dur-fast: 160ms')
+    expect(css).toContain('--mp-dur-normal: 200ms')
+    expect(css).toContain('--mp-dur-overlay: 240ms')
+    expect(css).toContain('--mp-ease-out:')
+    expect(css).toContain('--mp-ease-in:')
+    expect(css).toContain('--mp-ease-std:')
+    expect(css).toContain('--media-stage-ok: #34D399')
+    expect(css).toContain('--media-stage-ok-soft: rgba(52, 211, 153, 0.18)')
+    expect(css).toContain('--fg-disabled: #6E778B')
+    expect(css).toContain('text-wrap: balance')
+    expect(css).toContain('text-wrap: pretty')
+    expect(css).toContain('.mp-hover-area:hover .mp-hover-lift')
+    expect(css).not.toContain('.mp-hover-lift:hover')
+    expect(css).toContain('@keyframes mp-dialog-out')
+    expect(css).toContain('@keyframes mp-drawer-bottom-out')
+    expect(css).toContain('[class*="group-hover:scale-"]')
+    expect(css).toContain('[class*="active:scale-"]:active')
+  })
+})
+
+describe('Batch UI 1 原语无障碍与退场动效回归', () => {
+  it('ConfirmDialog 显式 confirmText 渲染具体动作文案且绑定 Dialog 退场动画类', () => {
+    const onConfirm = vi.fn()
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={() => {}}
+        title="删除站点"
+        description="删除后不可恢复"
+        confirmText="删除站点"
+        onConfirm={onConfirm}
+      />,
+    )
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.className).toContain('data-[state=closed]:mp-anim-dialog-out')
+    const overlay = document.querySelector('[class*="mp-anim-fade-out"]')
+    expect(overlay).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '删除站点' }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('外部 SDK 省略 confirmText 时仍有可访问的确认按钮并执行回调', () => {
+    const onConfirm = vi.fn()
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={() => {}}
+        title="旧插件确认"
+        description="兼容省略确认文案的既有调用"
+        onConfirm={onConfirm}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^确认$/ }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('Drawer 右侧与底部抽屉均绑定 data-[state=closed] 退场动画类', () => {
+    const { rerender } = render(
+      <Drawer open onOpenChange={() => {}} title="右侧抽屉" side="right">
+        内容
+      </Drawer>,
+    )
+    expect(screen.getByRole('dialog').className).toContain('data-[state=closed]:mp-anim-drawer-right-out')
+    rerender(
+      <Drawer open onOpenChange={() => {}} title="底部抽屉" side="bottom">
+        内容
+      </Drawer>,
+    )
+    expect(screen.getByRole('dialog').className).toContain('data-[state=closed]:mp-anim-drawer-bottom-out')
+  })
+
+  it('DataTable 排序表头按钮使用已定义的 var(--accent-primary) 焦点环', () => {
+    render(
+      <DataTable
+        data={[{ id: 1, name: 'Demo' }]}
+        columns={[{ accessorKey: 'name', header: '名称', enableSorting: true }]}
+      />,
+    )
+    const sortBtn = screen.getByRole('button', { name: '名称' })
+    expect(sortBtn.className).toContain('focus-visible:ring-[var(--accent-primary)]')
+    expect(sortBtn.className).not.toContain('--focus-ring')
+  })
+
+  it('NumberInput 与 Slider 在移动端满足 >=36px 触控高度基线', () => {
+    render(
+      <div>
+        <NumberInput size="sm" value={10} onValueChange={() => {}} aria-label="最低评分数" />
+        <Slider value={7} min={0} max={9} onValueChange={() => {}} aria-label="最低评分" />
+      </div>,
+    )
+    const numInput = screen.getByRole('textbox', { name: '最低评分数' })
+    expect(numInput.className).toContain('min-h-[36px]')
+    const slider = screen.getByRole('slider', { name: '最低评分' })
+    expect(slider.parentElement?.className).toContain('h-9')
   })
 })
 
@@ -330,5 +441,111 @@ describe('Button loading 图标替换防挤压', () => {
     )
     expect(container.querySelectorAll('svg')).toHaveLength(1)
     expect(screen.getByRole('button', { name: '重新加载' })).toBeDisabled()
+  })
+
+  it('Batch UI 3：SearchInput 空态展示右置 <kbd>/</kbd>，输入非空时隐去避免与清空按钮重叠；SegmentedControl 透传 title', async () => {
+    const { SearchInput } = await import('./components/Primitives')
+    const { SegmentedControl } = await import('./components/Controls')
+    const { container, rerender } = render(
+      <>
+        <SearchInput value="" onValueChange={() => {}} placeholder="搜索片名" shortcutHint="/" />
+        <SegmentedControl
+          value="H"
+          onValueChange={() => {}}
+          options={[
+            { value: 'R', label: '订阅中' },
+            { value: 'H', label: '洗版待机', title: '已完结，持续监控更优画质' },
+          ]}
+        />
+      </>,
+    )
+
+    const kbd = container.querySelector('kbd')
+    expect(kbd).not.toBeNull()
+    expect(kbd?.textContent).toBe('/')
+    expect(screen.queryByRole('button', { name: '清空搜索' })).toBeNull()
+    expect(screen.getByRole('radio', { name: '洗版待机' })).toHaveAttribute('title', '已完结，持续监控更优画质')
+
+    rerender(<SearchInput value="沙丘" onValueChange={() => {}} placeholder="搜索片名" shortcutHint="/" />)
+    expect(container.querySelector('kbd')).toBeNull()
+    expect(screen.getByRole('button', { name: '清空搜索' })).toBeInTheDocument()
+  })
+})
+
+describe('Batch UI 4：Type Scale、4px 栅格、圆角、显式过渡与原语统一门禁', () => {
+  it('全站非测试源码零破下限/非标字号、零裸 text-[11px]、零 transition-all、零非 4px 间距且 DashboardWidgets 统一使用 SegmentedControl', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const srcRoot = path.resolve(__dirname, '..')
+
+    const files: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(full)
+        } else if (/\.(ts|tsx|css)$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name)) {
+          files.push(full)
+        }
+      }
+    }
+    walk(srcRoot)
+
+    const forbiddenTextRe = /\btext-\[(10\.5|11|11\.5|12\.5|13\.5|15|17|18|19|21|22|23|26|27|32)px\]/
+    const non4GridRe = /\b(gap-2\.5|gap-3\.5|space-y-2\.5|space-y-3\.5|p-2\.5|p-3\.5)\b/
+
+    const textHits: string[] = []
+    const transitionAllHits: string[] = []
+    const non4GridHits: string[] = []
+    const shadowXsHits: string[] = []
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8')
+      const rel = path.relative(srcRoot, file)
+      if (forbiddenTextRe.test(content)) textHits.push(rel)
+      if (content.includes('transition-all')) transitionAllHits.push(rel)
+      if (non4GridRe.test(content)) non4GridHits.push(rel)
+      if (content.includes('shadow-xs')) shadowXsHits.push(rel)
+    }
+
+    expect(textHits).toEqual([])
+    expect(transitionAllHits).toEqual([])
+    expect(non4GridHits).toEqual([])
+    expect(shadowXsHits).toEqual([])
+
+    const widgetsSrc = fs.readFileSync(path.resolve(srcRoot, 'features/dashboard/DashboardWidgets.tsx'), 'utf8')
+    expect(widgetsSrc).toContain('<SegmentedControl')
+    expect(widgetsSrc).not.toContain('text-[10.5px]')
+    expect(widgetsSrc).not.toContain('shadow-xs')
+  })
+
+  it('SectionHeader 使用 14px (text-sm)，Surface sm 使用 16px (p-4)，SegmentedControl xs 支持 tab 模式', async () => {
+    const { SectionHeader, Surface } = await import('./components/Primitives')
+    const { SegmentedControl } = await import('./components/Controls')
+    const onChange = vi.fn()
+    const { container } = render(
+      <Surface padding="sm" data-testid="compact-surface">
+        <SectionHeader title="网络诊断" />
+        <SegmentedControl
+          size="xs"
+          roleMode="tab"
+          ariaLabel="切换网盘"
+          value="u115"
+          onValueChange={onChange}
+          options={[
+            { value: 'u115', label: '115' },
+            { value: 'u139', label: '移动' },
+          ]}
+        />
+      </Surface>,
+    )
+
+    expect(screen.getByTestId('compact-surface').className).toContain('p-4')
+    expect(screen.getByRole('heading', { level: 2, name: '网络诊断' }).className).toContain('text-sm')
+    const tab139 = screen.getByRole('tab', { name: '移动' })
+    expect(tab139.className).toContain('mp-text-ui')
+    fireEvent.click(tab139)
+    expect(onChange).toHaveBeenCalledWith('u139')
+    expect(container.querySelector('.shadow-xs')).toBeNull()
   })
 })

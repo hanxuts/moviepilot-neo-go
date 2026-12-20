@@ -137,13 +137,23 @@ html.dark {
   --media-pill-bg: rgba(11, 16, 27, 0.84);
   --media-pill-hover-bg: rgba(11, 16, 27, 0.94);
   --media-stage-fg: #f8fafc;
+  --media-stage-ok: #34D399;
+  --media-stage-ok-soft: rgba(52, 211, 153, 0.18);
   --login-card-bg: var(--bg-surface);
   /* 丝绒暗房顶部克制中性线性漫射，彻底消除 LightningCSS color-mix 全饱和紫光 fallback 与 radial-halo */
   --login-dome-glow: linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.008) 38%, transparent 72%);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+  /* 4 档全站 Motion Token（与既有 --mp-motion-ease-* 保持向后兼容） */
+  --mp-dur-instant: 120ms;
+  --mp-dur-fast: 160ms;
+  --mp-dur-normal: 200ms;
+  --mp-dur-overlay: 240ms;
+  --mp-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mp-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --mp-ease-std: cubic-bezier(0.2, 0, 0, 1);
   --mp-motion-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --mp-motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mp-motion-ease-out: var(--mp-ease-out);
 
   /* 订阅剧照宽卡：暗色影院深炭黑体系 */
   --sub-card-bg: #17181c;
@@ -212,7 +222,7 @@ html.light {
   --fg-primary: #181A22;
   --fg-secondary: #4B5162;
   --fg-muted: #52596B;
-  --fg-disabled: #94A0B8;
+  --fg-disabled: #6E778B;
   --bg-disabled: #F1F3F8;
 
   --border-subtle: rgba(15, 23, 42, 0.08);
@@ -284,6 +294,8 @@ html.light {
   --media-pill-bg: rgba(11, 16, 27, 0.84);
   --media-pill-hover-bg: rgba(11, 16, 27, 0.94);
   --media-stage-fg: #f8fafc;
+  --media-stage-ok: #34D399;
+  --media-stage-ok-soft: rgba(52, 211, 153, 0.18);
   --login-card-bg: var(--bg-surface);
   --login-dome-glow: linear-gradient(180deg, rgba(15, 23, 42, 0.03) 0%, rgba(15, 23, 42, 0.006) 38%, transparent 72%);
   --scrollbar-thumb: rgba(15, 23, 42, 0.16);
@@ -334,6 +346,17 @@ html.light {
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mp-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.985);
   }
 }
 
@@ -457,6 +480,17 @@ html.light {
   }
 }
 
+@keyframes mp-drawer-bottom-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+}
+
 @keyframes mp-toast-in {
   from {
     opacity: 0;
@@ -488,32 +522,52 @@ html.light {
   }
 }
 
+@utility mp-anim-fade-in {
+  animation: mp-fade-in var(--mp-dur-normal) var(--mp-ease-out) backwards;
+}
+
+@utility mp-anim-fade-out {
+  animation: mp-fade-out 145ms var(--mp-ease-in) forwards;
+}
+
+@utility mp-anim-dialog-in {
+  animation: mp-dialog-in var(--mp-dur-normal) var(--mp-ease-out) backwards;
+}
+
+@utility mp-anim-dialog-out {
+  animation: mp-dialog-out 145ms var(--mp-ease-in) forwards;
+}
+
 .mp-anim-fade-in {
-  animation: mp-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: mp-fade-in var(--mp-dur-normal) var(--mp-ease-out) backwards;
 }
 
 .mp-anim-fade-out {
-  animation: mp-fade-out 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: mp-fade-out 145ms var(--mp-ease-in) forwards;
 }
 
 .mp-anim-dialog-in {
-  animation: mp-dialog-in 180ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-dialog-in var(--mp-dur-normal) var(--mp-ease-out) backwards;
+}
+
+.mp-anim-dialog-out {
+  animation: mp-dialog-out 145ms var(--mp-ease-in) forwards;
 }
 
 .mp-anim-popover-in {
-  animation: mp-popover-in 140ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-popover-in var(--mp-dur-fast) var(--mp-ease-std) backwards;
 }
 
 .mp-anim-tooltip-in {
-  animation: mp-tooltip-in 110ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-tooltip-in var(--mp-dur-instant) var(--mp-ease-std) backwards;
 }
 
 .mp-anim-tab-in {
-  animation: mp-tab-panel-in 160ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-tab-panel-in var(--mp-dur-fast) var(--mp-ease-std) backwards;
 }
 
 .mp-anim-page-in {
-  animation: mp-page-in 180ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-page-in var(--mp-dur-normal) var(--mp-ease-std) backwards;
 }
 
 /* ==================== 丝绒暗房登录 & 幕启舒展（Curtain Aperture）三层错峰进场 ==================== */
@@ -615,27 +669,47 @@ html.light {
 }
 
 .mp-anim-check-in {
-  animation: mp-check-in 130ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  animation: mp-check-in var(--mp-dur-instant) var(--mp-ease-std) backwards;
+}
+
+@utility mp-anim-drawer-right {
+  animation: mp-drawer-right-in var(--mp-dur-overlay) var(--mp-ease-out) backwards;
+}
+
+@utility mp-anim-drawer-right-out {
+  animation: mp-drawer-right-out 150ms var(--mp-ease-in) forwards;
+}
+
+@utility mp-anim-drawer-bottom {
+  animation: mp-drawer-bottom-in var(--mp-dur-overlay) var(--mp-ease-out) backwards;
+}
+
+@utility mp-anim-drawer-bottom-out {
+  animation: mp-drawer-bottom-out 150ms var(--mp-ease-in) forwards;
 }
 
 .mp-anim-drawer-right {
-  animation: mp-drawer-right-in 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: mp-drawer-right-in var(--mp-dur-overlay) var(--mp-ease-out) backwards;
 }
 
 .mp-anim-drawer-right-out {
-  animation: mp-drawer-right-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: mp-drawer-right-out 150ms var(--mp-ease-in) forwards;
 }
 
 .mp-anim-drawer-left {
-  animation: mp-drawer-left-in 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: mp-drawer-left-in var(--mp-dur-overlay) var(--mp-ease-out) backwards;
 }
 
 .mp-anim-drawer-left-out {
-  animation: mp-drawer-left-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: mp-drawer-left-out 150ms var(--mp-ease-in) forwards;
 }
 
 .mp-anim-drawer-bottom {
-  animation: mp-drawer-bottom-in 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: mp-drawer-bottom-in var(--mp-dur-overlay) var(--mp-ease-out) backwards;
+}
+
+.mp-anim-drawer-bottom-out {
+  animation: mp-drawer-bottom-out 150ms var(--mp-ease-in) forwards;
 }
 
 /* CSS Grid 平滑垂直折叠/展开原语（零布局抖动） */
@@ -644,8 +718,8 @@ html.light {
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 160ms cubic-bezier(0.2, 0, 0, 1);
+    grid-template-rows var(--mp-dur-normal) var(--mp-ease-std),
+    opacity var(--mp-dur-fast) var(--mp-ease-std);
 }
 
 .mp-collapsible[data-open='true'] {
@@ -705,6 +779,16 @@ html.light {
 
   a {
     text-underline-offset: 3px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
   }
 
   /* 统一占位提示文案使用无衬线正文栈，避免等宽输入框内中文提示出现字体割裂 */
@@ -842,14 +926,13 @@ html.light {
 
 .mp-hover-lift {
   transition:
-    transform 180ms var(--mp-motion-ease-standard),
-    border-color 180ms var(--mp-motion-ease-standard),
-    box-shadow 180ms var(--mp-motion-ease-standard);
+    transform var(--mp-dur-fast) var(--mp-ease-out),
+    border-color var(--mp-dur-fast) var(--mp-ease-std),
+    box-shadow var(--mp-dur-fast) var(--mp-ease-std);
 }
 
-.mp-hover-area:hover > .mp-hover-lift,
-.mp-hover-lift:hover {
-  transform: translate3d(0, -3px, 0);
+.mp-hover-area:hover .mp-hover-lift {
+  transform: translate3d(0, -2px, 0);
   border-color: var(--border-strong);
   box-shadow: var(--card-hover-shadow);
 }
@@ -1076,15 +1159,25 @@ html[data-privacy="true"] .mp-privacy-block:focus-within {
   transition-delay: 0ms;
 }
 
-/* 最小字号工具类：功能标签 ≥11px、正文 ≥12px */
-.mp-text-ui {
-  font-size: max(11px, var(--text-ui-min));
-  line-height: 1.35;
-}
+@layer components {
+  /* 7 档语义字阶核心工具类：Hero 24px/32px、微标 11px/16px font-medium、正文 13px/20px */
+  .mp-type-hero {
+    font-size: 1.5rem;
+    line-height: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
 
-.mp-text-body {
-  font-size: max(12px, var(--text-body-min));
-  line-height: 1.5;
+  .mp-text-ui {
+    font-size: max(11px, var(--text-ui-min));
+    line-height: 16px;
+    font-weight: 500;
+  }
+
+  .mp-text-body {
+    font-size: max(13px, var(--text-body-min));
+    line-height: 20px;
+  }
 }
 
 /* 粗糙指针（触控屏）下将小尺寸图标按钮点击热区外扩到 ≥44px，视觉尺寸不变。
@@ -1182,16 +1275,31 @@ html[data-privacy="true"] .mp-privacy-block:focus-within {
   }
   .mp-hover-lift {
     transition:
-      border-color 180ms var(--mp-motion-ease-standard),
-      box-shadow 180ms var(--mp-motion-ease-standard);
+      border-color var(--mp-dur-fast) var(--mp-ease-std),
+      box-shadow var(--mp-dur-fast) var(--mp-ease-std);
   }
-  .mp-hover-area:hover > .mp-hover-lift,
-  .mp-hover-lift:hover {
+  .mp-hover-area:hover .mp-hover-lift {
     transform: none;
   }
+  /* 抑制封面悬浮缩放与按钮按压缩放，降级为纯色/透明度清晰反馈 */
+  [class*="group-hover:scale-"] {
+    transition-property: opacity, background-color, border-color, color, box-shadow !important;
+  }
+  .group:hover [class*="group-hover:scale-"],
+  [class*="group-hover:scale-"]:hover {
+    transform: none !important;
+    scale: none !important;
+  }
+  [class*="active:scale-"]:active {
+    transform: none !important;
+    scale: none !important;
+    opacity: 0.88;
+  }
+  [class*="mp-anim-"],
   .mp-anim-fade-in,
   .mp-anim-fade-out,
   .mp-anim-dialog-in,
+  .mp-anim-dialog-out,
   .mp-anim-popover-in,
   .mp-anim-tooltip-in,
   .mp-anim-tab-in,
@@ -1207,6 +1315,7 @@ html[data-privacy="true"] .mp-privacy-block:focus-within {
   .mp-anim-drawer-left,
   .mp-anim-drawer-left-out,
   .mp-anim-drawer-bottom,
+  .mp-anim-drawer-bottom-out,
   .mp-anim-toast-in,
   .mp-anim-toast-out,
   .mp-toast-progress,

@@ -59,7 +59,7 @@ export interface StoragePathPickerDialogProps {
   allowClear?: boolean
   /** 禁止选择根目录 /（如 115 分享转存必须选择子目录） */
   disallowRoot?: boolean
-  onSelect: (result: { storage: string; path: string }) => boolean | void
+  onSelect: (result: { storage: string; path: string; fileid?: string }) => boolean | void
 }
 
 function normalizeBrowsePath(p?: string): string {
@@ -126,6 +126,7 @@ export function StoragePathPickerDialog({
   const [currentPath, setCurrentPath] = useState<string>('/')
   const [currentFileId, setCurrentFileId] = useState<string>('')
   const [selectedPath, setSelectedPath] = useState<string>('/')
+  const [selectedFileId, setSelectedFileId] = useState<string>('')
   const [search, setSearch] = useState('')
   const [creatingDir, setCreatingDir] = useState(false)
   const [newDirName, setNewDirName] = useState('')
@@ -145,6 +146,7 @@ export function StoragePathPickerDialog({
     setCurrentPath(initPath)
     setCurrentFileId('')
     setSelectedPath(initPath)
+    setSelectedFileId('')
     setSearch('')
     setCreatingDir(false)
     setNewDirName('')
@@ -194,6 +196,7 @@ export function StoragePathPickerDialog({
       setCreatingDir(false)
       setNewDirName('')
       setSelectedPath(created)
+      setSelectedFileId('')
       void listQ.refetch()
     },
     onError: err => toast.error(err instanceof Error ? err.message : '创建目录失败'),
@@ -239,9 +242,11 @@ export function StoragePathPickerDialog({
 
   const navigateInto = (path: string, fileid?: string) => {
     const norm = normalizeBrowsePath(path)
+    const cleanFileId = norm === '/' ? '' : (fileid || '').trim()
     setCurrentPath(norm)
-    setCurrentFileId(norm === '/' ? '' : (fileid || '').trim())
+    setCurrentFileId(cleanFileId)
     setSelectedPath(norm)
+    setSelectedFileId(cleanFileId)
     setSearch('')
   }
 
@@ -250,6 +255,7 @@ export function StoragePathPickerDialog({
     setCurrentPath('/')
     setCurrentFileId('')
     setSelectedPath('/')
+    setSelectedFileId('')
     setSearch('')
     setCreatingDir(false)
   }
@@ -262,7 +268,7 @@ export function StoragePathPickerDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent size="lg" className="max-w-2xl">
         <DialogHeader>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
               {activeStorage === 'u115' || activeStorage === 'u139' ? <Cloud className="h-4 w-4" /> : <FolderOpen className="h-4 w-4" />}
             </span>
@@ -305,7 +311,7 @@ export function StoragePathPickerDialog({
                   type="button"
                   onClick={() => navigateInto('/')}
                   className={cn(
-                    'mp-touch-target inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--tile-hover-bg)] cursor-pointer shrink-0 transition-colors',
+                    'mp-touch-target inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-[var(--tile-hover-bg)] cursor-pointer shrink-0 transition-colors',
                     currentPath === '/' ? 'text-[var(--fg-primary)] font-medium' : 'text-[var(--fg-secondary)]',
                   )}
                 >
@@ -321,7 +327,7 @@ export function StoragePathPickerDialog({
                         type="button"
                         onClick={() => navigateInto(crumb.path)}
                         className={cn(
-                          'mp-touch-target px-1.5 py-0.5 rounded hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors max-w-[160px] truncate mp-privacy',
+                          'mp-touch-target px-1.5 py-0.5 rounded-md hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors max-w-[160px] truncate mp-privacy',
                           isLast ? 'text-[var(--fg-primary)] font-medium' : 'text-[var(--fg-secondary)]',
                         )}
                         title={privacyMode ? undefined : crumb.path}
@@ -374,14 +380,14 @@ export function StoragePathPickerDialog({
             {/* 归属当前存储的系统快捷目录条（单行横滑防多行杂乱堆叠，无匹配自动隐藏） */}
             {matchedPresets.length > 0 && (
               <div className="px-3 py-1.5 border-b border-[var(--mp-hairline)] flex items-center gap-1.5 overflow-x-auto mp-no-scrollbar bg-[var(--bg-surface)]/25">
-                <span className="text-[11px] text-[var(--fg-muted)] shrink-0">常用目录：</span>
+                <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">常用目录：</span>
                 {matchedPresets.slice(0, 6).map(preset => (
                   <button
                     key={`${preset.storage || ''}-${preset.value}`}
                     type="button"
                     onClick={() => navigateInto(preset.value)}
                     className={cn(
-                      'mp-touch-target px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[200px] truncate mp-privacy',
+                      'mp-touch-target px-2 py-0.5 rounded-md mp-text-ui transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[200px] truncate mp-privacy',
                       selectedPath === normalizeBrowsePath(preset.value)
                         ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
                         : 'bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)]',
@@ -405,7 +411,7 @@ export function StoragePathPickerDialog({
                   className="pl-8 h-7.5 text-xs"
                 />
               </div>
-              <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+              <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
                 {dirs.length} 个文件夹{fileCount > 0 ? ` · ${fileCount} 个文件` : ''}
               </span>
             </div>
@@ -476,9 +482,9 @@ export function StoragePathPickerDialog({
                   <div className="text-xs font-medium text-[var(--fg-secondary)]">
                     {search.trim() ? '无匹配子文件夹' : '当前目录下无子文件夹'}
                   </div>
-                  <div className="text-[11px] text-[var(--fg-muted)]">
+                  <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                     {fileCount > 0
-                      ? `包含 ${fileCount} 个文件，可直接点击右下角「选择此目录」`
+                      ? `含 ${fileCount} 个文件`
                       : '可直接选择当前目录，或点击上方新建文件夹'}
                   </div>
                 </div>
@@ -506,9 +512,12 @@ export function StoragePathPickerDialog({
                           type="button"
                           aria-label={`选择目录 ${dir.name}`}
                           aria-pressed={isSelected}
-                          onClick={() => setSelectedPath(normDir)}
+                          onClick={() => {
+                            setSelectedPath(normDir)
+                            setSelectedFileId((dir.fileid || '').trim())
+                          }}
                           onDoubleClick={() => navigateInto(normDir, dir.fileid)}
-                          className="flex items-center gap-2 min-w-0 flex-1 h-full px-1 text-left rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
+                          className="flex items-center gap-2 min-w-0 flex-1 h-full px-1 text-left rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
                         >
                           <Folder className="h-4 w-4 text-[var(--status-warn)] shrink-0" />
                           <span className="truncate mp-privacy">{dir.name}</span>
@@ -520,7 +529,7 @@ export function StoragePathPickerDialog({
                             title={privacyMode ? '进入下级目录' : `进入 ${dir.name}`}
                             aria-label={`进入 ${dir.name}`}
                             onClick={() => navigateInto(normDir, dir.fileid)}
-                            className="mp-touch-target h-6 px-1.5 rounded text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] inline-flex items-center gap-0.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
+                            className="mp-touch-target h-6 px-1.5 rounded-md mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--bg-surface)] inline-flex items-center gap-0.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
                           >
                             <span>进入</span>
                             <ChevronRight className="h-3 w-3" />
@@ -564,7 +573,7 @@ export function StoragePathPickerDialog({
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  onSelect({ storage: '', path: '' })
+                  onSelect({ storage: '', path: '', fileid: '' })
                   onOpenChange(false)
                 }}
               >
@@ -585,7 +594,11 @@ export function StoragePathPickerDialog({
               title={disallowRoot && selectedPath === '/' ? '不支持选择根目录 /，请选择或进入子目录' : undefined}
               onClick={() => {
                 if (disallowRoot && selectedPath === '/') return
-                const res = onSelect({ storage: activeStorage, path: selectedPath })
+                const res = onSelect({
+                  storage: activeStorage,
+                  path: selectedPath,
+                  fileid: selectedFileId || undefined,
+                })
                 if (res !== false) {
                   onOpenChange(false)
                 }

@@ -252,7 +252,7 @@ export function MediaIdSelectorDialog({
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] mp-privacy">
+                        <span className="text-sm font-semibold text-[var(--fg-primary)] mp-privacy">
                           {item.title}
                         </span>
                         {item.type && <Badge tone="accent">{item.type}</Badge>}

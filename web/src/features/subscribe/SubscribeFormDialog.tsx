@@ -508,9 +508,9 @@ function FilterGroupCombobox({
               value.map((name, idx) => (
                 <span
                   key={name}
-                  className="inline-flex items-center gap-0.5 min-h-[24px] py-0.5 pl-1.5 pr-0.5 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
+                  className="inline-flex items-center gap-0.5 min-h-[24px] py-0.5 pl-1.5 pr-0.5 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
                 >
-                  <span className="text-[11px] tabular-nums opacity-85 shrink-0">{idx + 1}.</span>
+                  <span className="mp-text-ui tabular-nums opacity-85 shrink-0">{idx + 1}.</span>
                   <span className="truncate px-0.5">{name}</span>
                   {value.length > 1 && (
                     <>
@@ -523,7 +523,7 @@ function FilterGroupCombobox({
                           e.stopPropagation()
                           moveGroup(idx, -1)
                         }}
-                        className="mp-touch-target h-5 w-5 rounded hover:bg-black/15 disabled:opacity-30 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer shrink-0"
+                        className="mp-touch-target h-5 w-5 rounded-md hover:bg-black/15 disabled:opacity-30 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <ChevronLeft className="h-3 w-3" />
                       </button>
@@ -536,7 +536,7 @@ function FilterGroupCombobox({
                           e.stopPropagation()
                           moveGroup(idx, 1)
                         }}
-                        className="mp-touch-target h-5 w-5 rounded hover:bg-black/15 disabled:opacity-30 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer shrink-0"
+                        className="mp-touch-target h-5 w-5 rounded-md hover:bg-black/15 disabled:opacity-30 disabled:cursor-not-allowed inline-flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <ChevronRight className="h-3 w-3" />
                       </button>
@@ -549,7 +549,7 @@ function FilterGroupCombobox({
                       e.stopPropagation()
                       toggleGroup(name)
                     }}
-                    className="mp-touch-target h-5 w-5 rounded hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
+                    className="mp-touch-target h-5 w-5 rounded-md hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -567,7 +567,7 @@ function FilterGroupCombobox({
                   e.stopPropagation()
                   onChange([])
                 }}
-                className="mp-touch-target h-5 w-5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
+                className="mp-touch-target h-5 w-5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -618,7 +618,7 @@ function FilterGroupCombobox({
             <>
               {grouped.normal.length > 0 && (
                 <>
-                  <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                  <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">
                     常规规则组（{grouped.normal.length}）
                   </div>
                   {grouped.normal.map((name, idx) => {
@@ -654,7 +654,7 @@ function FilterGroupCombobox({
                           <span className="truncate">{name}</span>
                         </span>
                         {active && (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
+                          <span className="mp-text-ui px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
                             #{orderIdx + 1}
                           </span>
                         )}
@@ -666,7 +666,7 @@ function FilterGroupCombobox({
 
               {grouped.wash.length > 0 && (
                 <>
-                  <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                  <div className="px-2 pt-1.5 pb-1 mp-text-ui font-medium text-[var(--fg-muted)]">
                     洗版规则组（{grouped.wash.length}）
                   </div>
                   {grouped.wash.map((name, idx) => {
@@ -703,7 +703,7 @@ function FilterGroupCombobox({
                           <span className="truncate">{name}</span>
                         </span>
                         {active && (
-                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
+                          <span className="mp-text-ui px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
                             #{orderIdx + 1}
                           </span>
                         )}
@@ -715,14 +715,14 @@ function FilterGroupCombobox({
             </>
           )}
         </div>
-        <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+        <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between mp-text-ui text-[var(--fg-muted)]">
           <span>{value.length > 0 ? `已选 ${value.length} 个规则组` : footerEmptyText}</span>
           <div className="flex items-center gap-1.5">
             {value.length > 0 && (
               <button
                 type="button"
                 onClick={() => onChange([])}
-                className="px-2 py-0.5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
+                className="px-2 py-0.5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
               >
                 清空
               </button>
@@ -730,7 +730,7 @@ function FilterGroupCombobox({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium cursor-pointer"
+              className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium cursor-pointer"
             >
               完成
             </button>
@@ -2161,7 +2161,7 @@ export function SubscribeFormDialog({
           mediaType !== '电影' && episodeGroups.length > 0 ? (
             <span
               title={`检测到 ${episodeGroups.length} 个可选剧集组，可在高级中切换`}
-              className="px-1.5 py-0 rounded bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] font-medium leading-4"
+              className="px-1.5 py-0 rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium leading-4"
             >
               剧集组
             </span>
@@ -2196,8 +2196,8 @@ export function SubscribeFormDialog({
       <DialogContent className="max-w-[736px] max-sm:w-screen max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none">
         {/* 头栏：主色图标 + 标题 + 副标题（移动端叠加安全区顶部留白） */}
         <DialogHeader className="py-3.5 px-5.5 pr-12 border-b-0 pb-2.5 max-sm:pt-[calc(14px+var(--safe-top)+var(--pwa-top-buffer,0px))]">
-          <div className="flex items-center justify-between gap-2.5 min-w-0">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
                 <ClipboardList className="h-4.5 w-4.5" />
               </span>
@@ -2258,7 +2258,7 @@ export function SubscribeFormDialog({
             <div key="sub-tab-basic" className="space-y-4 mp-anim-tab-in">
               {/* 独立新建态：搜索影视直填区 */}
               {isStandaloneCreate && (
-                <div className="mp-well p-3.5 space-y-3">
+                <div className="mp-well p-4 space-y-3">
                   <div className="space-y-1.5">
                     <Label htmlFor={`${formId}-search`}>搜索影视直填</Label>
                     <div className="flex items-center gap-2">
@@ -2320,11 +2320,11 @@ export function SubscribeFormDialog({
                                 type="button"
                                 onClick={() => handleSelectSearchMedia(item)}
                                 className={cn(
-                                  'w-full text-left px-3 py-2 flex items-center gap-2.5 cursor-pointer transition-colors hover:bg-[var(--tile-hover-bg)]',
+                                  'w-full text-left px-3 py-2 flex items-center gap-2 cursor-pointer transition-colors hover:bg-[var(--tile-hover-bg)]',
                                   isPicked && 'bg-[var(--accent-soft)]',
                                 )}
                               >
-                                <div className="w-8 h-12 rounded overflow-hidden bg-[var(--bg-sidebar)] border border-[var(--border-hairline)] shrink-0">
+                                <div className="w-8 h-12 rounded-md overflow-hidden bg-[var(--bg-sidebar)] border border-[var(--border-hairline)] shrink-0">
                                   {item.poster_path ? (
                                     <img
                                       src={item.poster_path}
@@ -2344,7 +2344,7 @@ export function SubscribeFormDialog({
                                       {item.title || item.original_title || '未命名'}
                                     </span>
                                     {item.year && (
-                                      <span className="text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0">
+                                      <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0">
                                         {item.year}
                                       </span>
                                     )}
@@ -2354,12 +2354,12 @@ export function SubscribeFormDialog({
                                       {mType}
                                     </Badge>
                                     {itemIds.tmdb_id ? (
-                                      <span className="text-[11px] font-mono text-[var(--fg-muted)]">
+                                      <span className="mp-text-ui font-mono text-[var(--fg-muted)]">
                                         TMDB #{itemIds.tmdb_id}
                                       </span>
                                     ) : null}
                                     {item.vote_average && item.vote_average > 0 ? (
-                                      <span className="inline-flex items-center gap-0.5 text-[11px] tabular-nums text-[var(--fg-secondary)]">
+                                      <span className="inline-flex items-center gap-0.5 mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                                         <Star className="h-2.5 w-2.5 text-[var(--status-warn)]" />
                                         {item.vote_average.toFixed(1)}
                                       </span>
@@ -2375,22 +2375,22 @@ export function SubscribeFormDialog({
                   </div>
 
                   {pickedMedia && (
-                    <div className="rounded-lg border border-[var(--accent-primary)]/35 bg-[var(--accent-soft)] px-2.5 py-2 flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="rounded-lg border border-[var(--accent-primary)]/35 bg-[var(--accent-soft)] px-2.5 py-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         {pickedMedia.poster_path && (
                           <img
                             src={pickedMedia.poster_path}
                             alt={pickedMedia.title || ''}
                             loading="lazy"
                             decoding="async"
-                            className="w-7 h-10 rounded object-cover border border-[var(--border-hairline)] shrink-0"
+                            className="w-7 h-10 rounded-lg object-cover border border-[var(--border-hairline)] shrink-0"
                           />
                         )}
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-[var(--fg-primary)] truncate">
                             已绑定：{pickedMedia.title} {pickedMedia.year ? `(${pickedMedia.year})` : ''}
                           </div>
-                          <div className="text-[11px] text-[var(--fg-secondary)] flex items-center gap-2 flex-wrap">
+                          <div className="mp-text-ui text-[var(--fg-secondary)] flex items-center gap-2 flex-wrap">
                             <span>{normalizeMediaTypeValue(pickedMedia.type)}</span>
                             {activeMediaIds.tmdb_id ? <span className="font-mono">TMDB #{activeMediaIds.tmdb_id}</span> : null}
                             {episodeGroupsQuery.isFetching && <span>正在探测剧集组...</span>}
@@ -2432,7 +2432,7 @@ export function SubscribeFormDialog({
                         )}
                       />
                       {nameEmptyError && (
-                        <p id={`${formId}-name-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                        <p id={`${formId}-name-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                           {nameEmptyError}
                         </p>
                       )}
@@ -2478,7 +2478,7 @@ export function SubscribeFormDialog({
                     <button
                       type="button"
                       onClick={() => setEpisodeGroupTipExpanded(v => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 mp-text-ui text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer"
                     >
                       <span>{episodeGroupTipExpanded ? '收起' : '展开选择'}</span>
                       {episodeGroupTipExpanded ? (
@@ -2587,7 +2587,7 @@ export function SubscribeFormDialog({
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <div className="block text-xs font-medium text-[var(--fg-secondary)]">优先级过滤规则组（L1-L3）</div>
-                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                     {profilesQuery.isLoading
                       ? '加载中...'
                       : filterGroups.length > 0
@@ -2644,7 +2644,7 @@ export function SubscribeFormDialog({
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <div className="block text-xs font-medium text-[var(--fg-secondary)]">订阅站点</div>
-                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                     {selectedSites.length > 0
                       ? `已指定 ${selectedSites.length} 站`
                       : configuredRssCount > 0
@@ -2699,7 +2699,7 @@ export function SubscribeFormDialog({
                               <span
                                 key={id}
                                 className={cn(
-                                  'inline-flex items-center gap-1 min-h-[24px] py-0.5 pl-2 pr-0.5 rounded-md text-[11px] font-medium max-w-full',
+                                  'inline-flex items-center gap-1 min-h-[24px] py-0.5 pl-2 pr-0.5 rounded-md mp-text-ui font-medium max-w-full',
                                   inactive
                                     ? 'bg-[var(--tile-bg)] text-[var(--fg-muted)] border border-[var(--border-hairline)]'
                                     : 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
@@ -2713,7 +2713,7 @@ export function SubscribeFormDialog({
                                     e.stopPropagation()
                                     toggleSite(id)
                                   }}
-                                  className="mp-touch-target h-5 w-5 rounded hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
+                                  className="mp-touch-target h-5 w-5 rounded-md hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
                                 >
                                   <X className="h-3 w-3" />
                                 </button>
@@ -2732,7 +2732,7 @@ export function SubscribeFormDialog({
                               e.stopPropagation()
                               setSelectedSites([])
                             }}
-                            className="mp-touch-target h-5 w-5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
+                            className="mp-touch-target h-5 w-5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -2786,7 +2786,7 @@ export function SubscribeFormDialog({
                       ) : (
                         <>
                           {rssSiteIds.length > 0 && filteredSiteLists.primary.length > 0 && (
-                            <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                            <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">
                               系统已配置订阅站点（{filteredSiteLists.primary.length}）
                             </div>
                           )}
@@ -2822,7 +2822,7 @@ export function SubscribeFormDialog({
                                   <span className="truncate mp-privacy">{site.name}</span>
                                 </span>
                                 {!site.is_active && (
-                                  <span className="text-[11px] text-[var(--fg-muted)] shrink-0">已停用</span>
+                                  <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">已停用</span>
                                 )}
                               </button>
                             )
@@ -2848,7 +2848,7 @@ export function SubscribeFormDialog({
                           {filteredSiteLists.other.length > 0 && (
                             <>
                               {filteredSiteLists.searching && (
-                                <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                                <div className="px-2 pt-1.5 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">
                                   其他站点（{filteredSiteLists.other.length}）
                                 </div>
                               )}
@@ -2885,7 +2885,7 @@ export function SubscribeFormDialog({
                                       </span>
                                       <span className="truncate mp-privacy">{site.name}</span>
                                     </span>
-                                    <span className="text-[11px] text-[var(--fg-muted)] shrink-0">
+                                    <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">
                                       {!site.is_active ? '已停用' : '非订阅站'}
                                     </span>
                                   </button>
@@ -2896,7 +2896,7 @@ export function SubscribeFormDialog({
                         </>
                       )}
                     </div>
-                    <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+                    <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between mp-text-ui text-[var(--fg-muted)]">
                       <span>
                         {selectedSites.length > 0 ? `已选 ${selectedSites.length} 个站点` : '留空遵循系统配置'}
                       </span>
@@ -2905,7 +2905,7 @@ export function SubscribeFormDialog({
                           <button
                             type="button"
                             onClick={() => setSelectedSites([])}
-                            className="px-2 py-0.5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
+                            className="px-2 py-0.5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
                           >
                             清空
                           </button>
@@ -2913,7 +2913,7 @@ export function SubscribeFormDialog({
                         <button
                           type="button"
                           onClick={() => setSitesPopoverOpen(false)}
-                          className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium cursor-pointer"
+                          className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium cursor-pointer"
                         >
                           完成
                         </button>
@@ -2991,7 +2991,7 @@ export function SubscribeFormDialog({
 
                           {filteredSavePathCandidates.dirs.length > 0 && (
                             <>
-                              <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                              <div className="px-2 pt-1.5 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">
                                 常用下载目录
                               </div>
                               {filteredSavePathCandidates.dirs.map(dir => {
@@ -3014,7 +3014,7 @@ export function SubscribeFormDialog({
                                     {aliasTitle ? (
                                       <>
                                         <span className="text-xs leading-4 truncate">{aliasTitle}</span>
-                                        <span className="text-[11px] font-mono leading-3.5 text-[var(--fg-muted)] truncate mp-privacy">
+                                        <span className="mp-text-ui font-mono leading-3.5 text-[var(--fg-muted)] truncate mp-privacy">
                                           {dir.value}
                                         </span>
                                       </>
@@ -3029,7 +3029,7 @@ export function SubscribeFormDialog({
 
                           {filteredSavePathCandidates.recent.length > 0 && (
                             <>
-                              <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                              <div className="px-2 pt-1.5 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">
                                 最近路径
                               </div>
                               {filteredSavePathCandidates.recent.map(recentPath => (
@@ -3058,7 +3058,7 @@ export function SubscribeFormDialog({
                                       e.stopPropagation()
                                       setRecentSavePaths(removeRecentSavePath(recentPath))
                                     }}
-                                    className="mp-touch-target h-5 w-5 rounded opacity-60 group-hover:opacity-100 hover:bg-black/15 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                    className="mp-touch-target h-5 w-5 rounded-md opacity-60 group-hover:opacity-100 hover:bg-black/15 text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center shrink-0 cursor-pointer"
                                   >
                                     <X className="h-3 w-3" />
                                   </button>
@@ -3070,7 +3070,7 @@ export function SubscribeFormDialog({
                           {savePath.trim() !== '' &&
                             filteredSavePathCandidates.dirs.length === 0 &&
                             filteredSavePathCandidates.recent.length === 0 && (
-                              <div className="px-2 py-2 text-[11px] text-[var(--fg-muted)]">
+                              <div className="px-2 py-2 mp-text-ui text-[var(--fg-muted)]">
                                 无匹配候选，将直接使用当前输入路径
                               </div>
                             )}
@@ -3097,14 +3097,14 @@ export function SubscribeFormDialog({
               </div>
 
               {/* 洗版策略（渐进披露：常显主开关，开启后平滑展开洗版方式与子策略开关） */}
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <label
                   htmlFor={`${formId}-best-version`}
-                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer select-none"
+                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer select-none"
                 >
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-[var(--fg-primary)] leading-snug">洗版</div>
-                    <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-snug">
+                    <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
                       自动监控并升级更高质量资源
                     </div>
                   </div>
@@ -3123,7 +3123,7 @@ export function SubscribeFormDialog({
                 </label>
 
                 {showBestVersionSub && (
-                  <div className="pl-3 border-l-2 border-[var(--accent-primary)]/35 space-y-2.5 mp-anim-tab-in">
+                  <div className="pl-3 border-l-2 border-[var(--accent-primary)]/35 space-y-3 mp-anim-tab-in">
                     {/* 第一层：洗版方式（仅电视剧/非电影时显示，无框轻排布） */}
                     {mediaType !== '电影' && (
                       <div
@@ -3148,7 +3148,7 @@ export function SubscribeFormDialog({
                             className="self-start sm:self-auto"
                           />
                         </div>
-                        <p className="text-[11px] text-[var(--fg-muted)] leading-snug">
+                        <p className="text-xs text-[var(--fg-muted)] leading-snug">
                           {!bestVersion
                             ? '开启上方「洗版」后可选择按集洗版或仅整季合集包'
                             : bestVersionFull
@@ -3159,11 +3159,11 @@ export function SubscribeFormDialog({
                     )}
 
                     {/* 第二层：独立子策略开关卡 */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <label
                         htmlFor={`${formId}-replace-old-on-upgrade`}
                         className={cn(
-                          'mp-switch-card px-3 py-2.5 flex items-start justify-between gap-2.5 select-none transition-opacity',
+                          'mp-switch-card px-3 py-2.5 flex items-start justify-between gap-2 select-none transition-opacity',
                           bestVersion ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed',
                         )}
                       >
@@ -3171,7 +3171,7 @@ export function SubscribeFormDialog({
                           <div className="text-[13px] font-medium text-[var(--fg-primary)] leading-snug">
                             洗版自动替旧
                           </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-snug">
+                          <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
                             新版入库后自动清理同集旧文件与 STRM，不动下载保种源文件；多版本订阅自动隔离防互删
                           </div>
                         </div>
@@ -3186,13 +3186,13 @@ export function SubscribeFormDialog({
 
                       <label
                         htmlFor={`${formId}-hold-best-version`}
-                        className="mp-switch-card px-3 py-2.5 flex items-start justify-between gap-2.5 cursor-pointer select-none"
+                        className="mp-switch-card px-3 py-2.5 flex items-start justify-between gap-2 cursor-pointer select-none"
                       >
                         <div className="min-w-0">
                           <div className="text-[13px] font-medium text-[var(--fg-primary)] leading-snug">
                             完结转洗版待机
                           </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-snug">
+                          <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
                             集齐后转待机低频守候高画质
                           </div>
                         </div>
@@ -3242,7 +3242,7 @@ export function SubscribeFormDialog({
                     )}
                   />
                   {releaseGroupError && (
-                    <p id={`${formId}-release-group-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-release-group-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {releaseGroupError}
                     </p>
                   )}
@@ -3262,7 +3262,7 @@ export function SubscribeFormDialog({
                     )}
                   />
                   {episodeOffsetError && (
-                    <p id={`${formId}-episode-offset-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-episode-offset-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {episodeOffsetError}
                     </p>
                   )}
@@ -3286,7 +3286,7 @@ export function SubscribeFormDialog({
                     )}
                   />
                   {includeRegexError && (
-                    <p id={`${formId}-include-regex-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-include-regex-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {includeRegexError}
                     </p>
                   )}
@@ -3306,7 +3306,7 @@ export function SubscribeFormDialog({
                     )}
                   />
                   {excludeRegexError && (
-                    <p id={`${formId}-exclude-regex-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-exclude-regex-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {excludeRegexError}
                     </p>
                   )}
@@ -3349,7 +3349,7 @@ export function SubscribeFormDialog({
 
               {/* 综艺专属：衍生内容变体白名单（仅综艺节目展示） */}
               {showVariantSection && (
-                <div className="mp-well p-3.5 space-y-3">
+                <div className="mp-well p-4 space-y-3">
                   <label
                     htmlFor={`${formId}-include-variants`}
                     className="flex items-center justify-between gap-3 cursor-pointer select-none"
@@ -3404,14 +3404,14 @@ export function SubscribeFormDialog({
               )}
 
               {/* 低频运维开关：按 IMDb 搜索 / 跳过媒体库检查 */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                 <label
                   htmlFor={`${formId}-search-imdb`}
-                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer select-none"
+                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer select-none"
                 >
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-[var(--fg-primary)] leading-snug">按 IMDb 编号搜索</div>
-                    <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-snug">
+                    <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
                       优先使用 IMDb ID 精准检索
                     </div>
                   </div>
@@ -3424,11 +3424,11 @@ export function SubscribeFormDialog({
 
                 <label
                   htmlFor={`${formId}-skip-library`}
-                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer select-none"
+                  className="mp-switch-card px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer select-none"
                 >
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-[var(--fg-primary)] leading-snug">跳过媒体库检查</div>
-                    <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-snug">
+                    <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
                       仅依据订阅记录判定缺集状态
                     </div>
                   </div>
@@ -3442,7 +3442,7 @@ export function SubscribeFormDialog({
             </div>
           ) : (
             /* ==================== 多版本 Tab（单一无边框 mp-well 分区 + 紧凑规则组 Combobox + 确认防误删） ==================== */
-            <div key="sub-tab-versions" className="space-y-3.5 mp-anim-tab-in">
+            <div key="sub-tab-versions" className="space-y-4 mp-anim-tab-in">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5">
                   <Layers className="h-3.5 w-3.5 text-[var(--accent-text)]" />
@@ -3471,7 +3471,7 @@ export function SubscribeFormDialog({
                       <div
                         key={vid}
                         className={cn(
-                          'mp-well p-3.5 space-y-3 transition-opacity',
+                          'mp-well p-4 space-y-3 transition-opacity',
                           !isEnabled && 'opacity-70',
                           isHighlighted && 'ring-2 ring-[var(--accent-primary)]/45',
                         )}
@@ -3479,7 +3479,7 @@ export function SubscribeFormDialog({
                         {/* 顶栏：序号 + 版本名 + 独立洗版/启用/复制/删除 */}
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2 flex-1 min-w-[160px]">
-                            <span className="h-6 px-1.5 rounded bg-[var(--tile-bg)] text-[11px] font-medium text-[var(--fg-muted)] inline-flex items-center tabular-nums shrink-0">
+                            <span className="h-6 px-1.5 rounded-md bg-[var(--tile-bg)] mp-text-ui font-medium text-[var(--fg-muted)] inline-flex items-center tabular-nums shrink-0">
                               #{idx + 1}
                             </span>
                             <Input
@@ -3490,10 +3490,10 @@ export function SubscribeFormDialog({
                               className="h-8 text-xs font-medium"
                             />
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="flex items-center gap-2 shrink-0">
                             <label
                               htmlFor={`${formId}-ver-${vid}-best-version`}
-                              className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer select-none"
+                              className="inline-flex items-center gap-1.5 mp-text-ui text-[var(--fg-secondary)] cursor-pointer select-none"
                             >
                               <span>独立洗版</span>
                               <Switch
@@ -3504,7 +3504,7 @@ export function SubscribeFormDialog({
                             </label>
                             <label
                               htmlFor={`${formId}-ver-${vid}-enabled`}
-                              className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer select-none"
+                              className="inline-flex items-center gap-1.5 mp-text-ui text-[var(--fg-secondary)] cursor-pointer select-none"
                             >
                               <span>启用</span>
                               <Switch
@@ -3537,9 +3537,9 @@ export function SubscribeFormDialog({
                         </div>
 
                         {/* 中部两列：制作组正则 + 独立保存路径（带目录浏览按钮） */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <Label htmlFor={`${formId}-ver-${vid}-release-group`} className="text-[11px]">
+                            <Label htmlFor={`${formId}-ver-${vid}-release-group`} className="mp-text-ui">
                               制作组 / 字幕组正则
                             </Label>
                             <Input
@@ -3559,14 +3559,14 @@ export function SubscribeFormDialog({
                               <p
                                 id={`${formId}-ver-${vid}-release-group-error`}
                                 role="alert"
-                                className="mt-1 text-[11px] text-[var(--status-err)]"
+                                className="mt-1 mp-text-ui text-[var(--status-err)]"
                               >
                                 {verReleaseGroupError}
                               </p>
                             )}
                           </div>
                           <div>
-                            <Label htmlFor={`${formId}-ver-${vid}-save-path`} className="text-[11px]">
+                            <Label htmlFor={`${formId}-ver-${vid}-save-path`} className="mp-text-ui">
                               独立保存路径
                             </Label>
                             <div className="flex items-center gap-1.5">
@@ -3598,8 +3598,8 @@ export function SubscribeFormDialog({
                         {/* 紧凑可搜索过滤规则组 Combobox（与主表单规则组交互完全一致） */}
                         <div className="space-y-1.5 pt-0.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-medium text-[var(--fg-secondary)]">过滤规则组</span>
-                            <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                            <span className="mp-text-ui font-medium text-[var(--fg-secondary)]">过滤规则组</span>
+                            <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                               {ruleGroups.length > 0
                                 ? `已选 ${ruleGroups.length} 组（按顺位匹配）`
                                 : '未选则继承主订阅规则'}
@@ -3747,7 +3747,7 @@ export function SubscribeFormDialog({
           '停止该影片的自动追踪与下载',
           '不会删除媒体库和下载器中已有文件',
         ]}
-        confirmText="确认取消订阅"
+        confirmText="取消订阅"
         cancelText="取消"
         loading={deleteMut.isPending}
         onConfirm={() => deleteMut.mutate()}

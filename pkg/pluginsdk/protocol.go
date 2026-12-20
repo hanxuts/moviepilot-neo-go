@@ -22,8 +22,15 @@ const (
 	HeaderRole          = "X-MP-Role" // admin | user
 	HeaderIsSuperuser   = "X-MP-Is-Superuser"
 	HeaderTraceID       = "X-MP-Trace-ID"
-	HeaderCallerPlugin  = "X-MP-Caller-Plugin"
-	HeaderCallDepth     = "X-MP-Call-Depth"
+	HeaderCallerPlugin     = "X-MP-Caller-Plugin"
+	HeaderCallDepth        = "X-MP-Call-Depth"
+	HeaderHostRejectReason = "X-MP-Host-Reject-Reason" // 区分宿主 403 拒绝类型：auth（权限/令牌）| policy（SSRF/安全策略）
+)
+
+// 宿主能力桥 403 拒绝原因标准枚举（写入 HeaderHostRejectReason）。
+const (
+	HostRejectReasonAuth   = "auth"
+	HostRejectReasonPolicy = "policy"
 )
 
 // APIResponse 是 MoviePilot 插件动作标准响应信封。
@@ -331,7 +338,7 @@ type SubscribeExistsRequest struct {
 	EpisodeGroup string `json:"episode_group,omitempty"`
 }
 
-// AddSubscribeRequest 请求宿主正式提交订阅（带 skip_intercept 防止递归审批）。
+// AddSubscribeRequest 请求宿主正式提交订阅（带 skip_intercept 防止递归审批，带 skip_notify 可跳过核心 subscribeAdded 默认通知）。
 type AddSubscribeRequest struct {
 	Title               string   `json:"title"`
 	Year                string   `json:"year,omitempty"`
@@ -377,6 +384,7 @@ type AddSubscribeRequest struct {
 	ExistOK             bool     `json:"exist_ok"`
 	OwnerScope          bool     `json:"owner_scope"`
 	SkipIntercept       bool     `json:"skip_intercept"`
+	SkipNotify          bool     `json:"skip_notify,omitempty"`
 }
 
 // SetSubscribeStateRequest 批量暂停或恢复指定订阅 ID。

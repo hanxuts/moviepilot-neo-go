@@ -764,7 +764,7 @@ export default function ProfilePage() {
                         className="h-full w-full object-cover mp-privacy-media"
                       />
                     ) : (
-                      <span className="text-[32px] font-semibold text-[var(--accent-text)] select-none mp-privacy">
+                      <span className="mp-type-hero font-semibold text-[var(--accent-text)] select-none mp-privacy">
                         {avatarInitial}
                       </span>
                     )}
@@ -774,7 +774,7 @@ export default function ProfilePage() {
                     onClick={() => fileInputRef.current?.click()}
                     title="上传新头像"
                     aria-label="上传新头像"
-                    className="mp-touch-target absolute right-0 bottom-0 h-7 w-7 rounded-full bg-[var(--accent-primary)] text-white border-2 border-[var(--bg-surface)] inline-flex items-center justify-center hover:brightness-110 transition-all cursor-pointer"
+                    className="mp-touch-target absolute right-0 bottom-0 h-7 w-7 rounded-full bg-[var(--accent-primary)] text-white border-2 border-[var(--bg-surface)] inline-flex items-center justify-center hover:brightness-110 transition-[filter,background-color] cursor-pointer"
                   >
                     <Camera className="h-3.5 w-3.5" />
                   </button>
@@ -788,7 +788,7 @@ export default function ProfilePage() {
                   />
                 </div>
 
-                <h2 className="mt-3.5 text-[17px] font-semibold text-[var(--fg-primary)] mp-privacy">{displayName}</h2>
+                <h2 className="mt-3.5 text-base font-semibold text-[var(--fg-primary)] mp-privacy">{displayName}</h2>
                 <div className="mt-1 flex items-center justify-center gap-1.5 flex-wrap">
                   <span className="text-xs font-mono text-[var(--fg-muted)] mp-privacy">@{activeUser?.name || 'admin'}</span>
                   {activeUser?.is_superuser ? (
@@ -825,7 +825,7 @@ export default function ProfilePage() {
                     </Button>
                   )}
                 </div>
-                <p className="mt-2 text-xs text-[var(--fg-secondary)]">支持 PNG / JPG / WebP，最大 2MB</p>
+                <p className="mt-2 text-xs text-[var(--fg-secondary)] tabular-nums">PNG / JPG / WebP · 最大 2MB</p>
               </div>
 
               {/* 快捷外观与退出入口 */}
@@ -854,7 +854,7 @@ export default function ProfilePage() {
                 saveProfileMut.mutate()
               }}
             >
-              <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2.5 flex-wrap">
+              <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
                   <UserIcon className="h-4 w-4 text-[var(--fg-secondary)] shrink-0" />
                   <h2 className="text-sm font-semibold text-[var(--fg-primary)]">个人资料</h2>
@@ -874,7 +874,7 @@ export default function ProfilePage() {
               <div className="p-[18px] space-y-4">
                 {userInitialLoading ? (
                   <div className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <Skeleton className="h-14 w-full" />
                       <Skeleton className="h-14 w-full" />
                     </div>
@@ -882,7 +882,7 @@ export default function ProfilePage() {
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <Label htmlFor={`${uid}-username`}>用户名</Label>
                         <Input id={`${uid}-username`} value={activeUser?.name || 'admin'} disabled className="font-mono mp-privacy" />
@@ -925,9 +925,9 @@ export default function ProfilePage() {
                     <div className="pt-3.5 border-t border-[var(--mp-hairline)] space-y-3">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)]">
                         <MessageSquare className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                        通知渠道账号绑定（用于精准定向推送）
+                        通知渠道账号绑定
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <Label htmlFor={`${uid}-wechat-userid`}>企业微信用户 ID</Label>
                           <Input
@@ -968,7 +968,7 @@ export default function ProfilePage() {
                 updatePasswordMut.mutate()
               }}
             >
-              <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2.5 flex-wrap">
+              <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
                   <Lock className="h-4 w-4 text-[var(--fg-secondary)] shrink-0" />
                   <h2 className="text-sm font-semibold text-[var(--fg-primary)]">修改登录密码</h2>
@@ -1061,7 +1061,7 @@ export default function ProfilePage() {
 
           {/* Card 2: API Key 与 mpm_ MCP 个人令牌 */}
           <Surface padding="none" className="overflow-hidden">
-            <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <KeyRound className="h-4 w-4 text-[var(--fg-secondary)] shrink-0" />
                 <h2 className="text-sm font-semibold text-[var(--fg-primary)]">API Key 与 MCP 令牌</h2>
@@ -1193,7 +1193,7 @@ export default function ProfilePage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[13px] font-medium text-[var(--fg-primary)]">{item.name}</span>
-                          <span className="rounded px-1.5 py-0.5 text-[11px] font-mono bg-[var(--bg-surface)] text-[var(--fg-secondary)] mp-privacy">
+                          <span className="rounded-md px-1.5 py-0.5 mp-text-ui font-mono bg-[var(--bg-surface)] text-[var(--fg-secondary)] mp-privacy">
                             {item.key_prefix}••••
                           </span>
                           {item.is_expired ? <Badge tone="err">已过期</Badge> : <Badge tone="ok">有效</Badge>}
@@ -1232,7 +1232,7 @@ export default function ProfilePage() {
 
           {/* Card 3: 账号安全（当前登录会话摘要 + OTP 与 Passkey 设备） */}
           <Surface padding="none" className="overflow-hidden">
-            <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)] flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <Shield className="h-4 w-4 text-[var(--fg-secondary)] shrink-0" />
                 <h2 className="text-sm font-semibold text-[var(--fg-primary)]">双重认证与 Passkey 设备</h2>
@@ -1265,10 +1265,10 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            <div className="p-[18px] space-y-3.5">
+            <div className="p-[18px] space-y-4">
               {/* 当前登录会话持久化状态摘要 */}
               <Well padding="sm" className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-start gap-2.5 min-w-0">
+                <div className="flex items-start gap-2 min-w-0">
                   <Monitor className="h-4 w-4 text-[var(--accent-text)] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -1372,7 +1372,7 @@ export default function ProfilePage() {
 
           {createdPlainKey ? (
             <>
-              <DialogBody className="space-y-3.5">
+              <DialogBody className="space-y-4">
                 <InlineNote tone="warn">
                   请立即复制并妥善保存下方令牌，关闭此窗口后将无法再次查看明文。
                 </InlineNote>
@@ -1482,7 +1482,7 @@ export default function ProfilePage() {
                 }
               }}
             >
-              <DialogBody className="space-y-3.5">
+              <DialogBody className="space-y-4">
                 <div>
                   <Label htmlFor={`${uid}-key-name`}>令牌名称</Label>
                   <Input
@@ -1534,7 +1534,7 @@ export default function ProfilePage() {
                             <Check className={cn('h-3 w-3 shrink-0 transition-opacity', checked ? 'opacity-100' : 'opacity-25')} />
                           )}
                           <span>{opt.label}</span>
-                          <span className="font-mono text-[11px] opacity-75">{opt.value}</span>
+                          <span className="font-mono mp-text-ui opacity-75">{opt.value}</span>
                         </button>
                       )
                     })}
@@ -1616,7 +1616,7 @@ export default function ProfilePage() {
         >
           <DialogHeader>
             <DialogTitle>绑定身份验证器 (OTP)</DialogTitle>
-            <DialogDescription>使用手机验证器扫描下方二维码或手动录入密钥，并输入 6 位动态验证码</DialogDescription>
+            <DialogDescription>扫码或录入密钥，输入 6 位动态码完成绑定</DialogDescription>
           </DialogHeader>
           <form
             onSubmit={e => {
@@ -1626,10 +1626,10 @@ export default function ProfilePage() {
               }
             }}
           >
-            <DialogBody className="space-y-3.5">
+            <DialogBody className="space-y-4">
               {otpUri && (
                 <div className="flex flex-col items-center gap-2">
-                  <div className="rounded-xl bg-white p-2.5 border border-[var(--border-subtle)] mp-privacy-media">
+                  <div className="rounded-xl bg-white p-3 border border-[var(--border-subtle)] mp-privacy-media">
                     <QrCodeSvg value={otpUri} size={184} aria-label="OTP 绑定二维码" />
                   </div>
                   <span className="text-xs text-[var(--fg-muted)]">支持 Google Authenticator / 1Password / Apple 密码</span>
@@ -1704,7 +1704,7 @@ export default function ProfilePage() {
               <Fingerprint className="h-4 w-4 text-[var(--accent-text)]" />
               注册 Passkey 通行密钥
             </DialogTitle>
-            <DialogDescription>绑定本机 Touch ID / Face ID / Windows Hello 或硬件安全密钥实现无密码登录</DialogDescription>
+            <DialogDescription>绑定本机生物识别或硬件密钥，支持无密码登录</DialogDescription>
           </DialogHeader>
           <form
             onSubmit={e => {
@@ -1714,7 +1714,7 @@ export default function ProfilePage() {
               }
             }}
           >
-            <DialogBody className="space-y-3.5">
+            <DialogBody className="space-y-4">
               <InlineNote tone="warn">
                 通行密钥严格绑定当前访问域名（RP ID），更换访问域名或改用裸 IP 将无法使用该凭证登录。
               </InlineNote>
@@ -1830,7 +1830,7 @@ export default function ProfilePage() {
         onOpenChange={setLogoutOpen}
         title="退出登录"
         description="确定退出当前账号会话并返回登录页？"
-        confirmText="确认退出"
+        confirmText="退出登录"
         cancelText="取消"
         tone="danger"
         onConfirm={async () => {

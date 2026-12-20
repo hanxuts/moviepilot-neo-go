@@ -92,10 +92,10 @@ type PluginDetail struct {
 	IframeEntry        string                         `json:"iframe_entry,omitempty"`
 	MountProtocol      string                         `json:"mount_protocol,omitempty"`
 	AssetsVersion      string                         `json:"assets_version,omitempty"`
-	TrustLevel         string                         `json:"trust_level"`                   // official | verified | community
+	TrustLevel         string                         `json:"trust_level"` // official | verified | community
 	Publisher          string                         `json:"publisher,omitempty"`
 	RegistryID         string                         `json:"registry_id,omitempty"`
-	GrantStatus        string                         `json:"grant_status"`                  // granted | pending_grant
+	GrantStatus        string                         `json:"grant_status"` // granted | pending_grant
 	GrantedPermissions []string                       `json:"granted_permissions,omitempty"`
 	PendingPermissions []string                       `json:"pending_permissions,omitempty"`
 	MissingBinaries    []string                       `json:"missing_binaries,omitempty"`
@@ -117,12 +117,12 @@ type PluginDetail struct {
 
 // RegisteredWorkflowAction 描述插件注册给 L3 工作流引擎的自定义节点（类型名：plugin.<ID>.<ActionID>）。
 type RegisteredWorkflowAction struct {
-	Type        string                       `json:"type"` // plugin.<PluginID>.<ActionID>
-	PluginID    string                       `json:"plugin_id"`
-	PluginName  string                       `json:"plugin_name"`
-	Running     bool                         `json:"running"`
-	Enabled     bool                         `json:"enabled"`
-	Spec        pluginsdk.WorkflowActionSpec `json:"spec"`
+	Type       string                       `json:"type"` // plugin.<PluginID>.<ActionID>
+	PluginID   string                       `json:"plugin_id"`
+	PluginName string                       `json:"plugin_name"`
+	Running    bool                         `json:"running"`
+	Enabled    bool                         `json:"enabled"`
+	Spec       pluginsdk.WorkflowActionSpec `json:"spec"`
 }
 
 // RegisteredMCPTool 描述插件注册给 L4 MCP Server 的动态工具（名称：plugin_<id>_<tool>，≤64 字符）。
@@ -206,8 +206,10 @@ type Manager struct {
 
 	safetySnapshots *transferSafetySnapshotStore
 
-	httpClientOnce    sync.Once
-	defaultHTTPClient *http.Client
+	httpClientMu       sync.Mutex
+	cachedHTTPClient   *http.Client
+	cachedHTTPTrans    *http.Transport
+	cachedHTTPProxyKey string
 }
 
 // NewManager 创建插件宿主，启动宿主侧 /host/v1/* UDS 能力桥，回收上次残留孤儿进程组并清理过期临时文件。
@@ -1070,6 +1072,7 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	if m.hostSocketPath != "" {
 		_ = os.Remove(m.hostSocketPath)
 	}
+	m.RefreshProxyConfig()
 	return nil
 }
 

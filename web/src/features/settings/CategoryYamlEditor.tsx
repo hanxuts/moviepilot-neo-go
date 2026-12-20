@@ -155,7 +155,7 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
   const entries = Object.entries(currentData[section])
 
   return (
-    <div className="space-y-3.5 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
+    <div className="space-y-4 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-semibold text-[var(--fg-primary)]">二级分类规则</span>
@@ -243,9 +243,9 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
                     <Trash2 className="h-3.5 w-3.5 text-[var(--status-err)]" />
                   </Button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <Label htmlFor={`cat-${section}-${catName}-genre`} className="text-[11px] mb-1" title="TMDB genre_ids">
+                    <Label htmlFor={`cat-${section}-${catName}-genre`} className="mp-text-ui mb-1" title="TMDB genre_ids">
                       类型 ID
                     </Label>
                     <Input
@@ -259,7 +259,7 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
                   <div>
                     <Label
                       htmlFor={`cat-${section}-${catName}-country`}
-                      className="text-[11px] mb-1"
+                      className="mp-text-ui mb-1"
                       title={section === 'tv' ? 'TMDB origin_country' : 'TMDB production_countries'}
                     >
                       出品国家
@@ -273,7 +273,7 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
                     />
                   </div>
                   <div>
-                    <Label htmlFor={`cat-${section}-${catName}-lang`} className="text-[11px] mb-1" title="TMDB original_language">
+                    <Label htmlFor={`cat-${section}-${catName}-lang`} className="mp-text-ui mb-1" title="TMDB original_language">
                       原始语言
                     </Label>
                     <Input

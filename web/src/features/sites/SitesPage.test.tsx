@@ -23,6 +23,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { useAuthStore } from '@/stores/authStore'
 import type { SiteItem } from '@/lib/api/types'
 import { SiteCard } from './SiteCard'
 import { SiteTableView } from './SiteTableView'
@@ -377,5 +378,72 @@ describe('SiteFavicon 图标解码占位与缓存同步', () => {
       expect(container.querySelector('img')).toBeNull()
       expect(container.textContent).toContain('X')
     })
+  })
+})
+
+describe('Batch UI 3：SitesPage 单屏唯一主按钮、空态内联按钮与 SiteCard tabular-nums', () => {
+  it('未完成站点认证且空态时，仅认证引导保留实底主按钮（<=1），空态文案精简并内联新增按钮', async () => {
+    useAuthStore.getState().setSession(
+      'tok-admin',
+      { id: 1, name: 'admin', is_active: true, is_superuser: true },
+      false,
+    )
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === 'system/global/user') {
+        return { data: { site_authenticated: false, site_auth_managed: true, site_auth_level: 1 } }
+      }
+      if (path === 'site/') return []
+      if (path === 'site/statistic') return []
+      if (path === 'site/userdata/latest') return []
+      return []
+    })
+
+    const qc = createQueryClient()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/sites']}>
+          <SitesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('手动添加站点或通过 CookieCloud 同步')).toBeInTheDocument()
+    expect(screen.queryByText(/点击右上角/)).toBeNull()
+    expect(screen.getAllByRole('button', { name: /新增站点/ }).length).toBeGreaterThanOrEqual(2)
+
+    await waitFor(() => {
+      const primaryBtns = Array.from(container.querySelectorAll('button')).filter(btn =>
+        btn.className.split(/\s+/).includes('bg-[var(--accent-primary)]'),
+      )
+      expect(primaryBtns).toHaveLength(1)
+      expect(primaryBtns[0]).toHaveTextContent('立即配置站点认证')
+    })
+  })
+
+  it('SiteCard 分享率大号数值包含 tabular-nums', () => {
+    const noop = () => {}
+    render(
+      <SiteCard
+        site={SAFE_SITE}
+        userData={{
+          domain: SAFE_SITE.domain,
+          upload: 1024 * 1024,
+          download: 512 * 1024,
+          ratio: 2.35,
+          seeding: 12,
+          bonus: 0,
+          leeching: 0,
+          seeding_size: 0,
+        }}
+        sortMode={false}
+        onOpenResource={noop}
+        onTest={noop}
+        onSync={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    )
+    const ratioEl = screen.getByText('2.35')
+    expect(ratioEl.className).toContain('tabular-nums')
   })
 })

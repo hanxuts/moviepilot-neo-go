@@ -138,6 +138,7 @@ export function Select({
 export interface SegmentedOption<T extends string = string> {
   value: T
   label: string
+  title?: string
   icon?: React.ReactNode
   badge?: number | string
   extra?: React.ReactNode
@@ -160,7 +161,7 @@ export function SegmentedControl<T extends string = string>({
   options: Array<SegmentedOption<T>>
   value: T
   onValueChange: (val: T) => void
-  size?: 'sm' | 'md'
+  size?: 'xs' | 'sm' | 'md'
   fullWidth?: boolean
   roleMode?: 'radio' | 'tab'
   className?: string
@@ -244,7 +245,7 @@ export function SegmentedControl<T extends string = string>({
       className={cn(
         'mp-tab-groove relative items-center gap-0.5 max-w-full overflow-x-auto mp-no-scrollbar',
         fullWidth ? 'grid' : 'inline-flex',
-        size === 'sm' ? 'p-[2px]' : 'p-[3px]',
+        size === 'xs' || size === 'sm' ? 'p-[2px]' : 'p-[3px]',
         className,
       )}
       style={fullWidth ? { gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` } : undefined}
@@ -273,13 +274,18 @@ export function SegmentedControl<T extends string = string>({
             }}
             type="button"
             role={roleMode === 'tab' ? 'tab' : 'radio'}
+            title={opt.title}
             aria-checked={roleMode === 'radio' ? active : undefined}
             aria-selected={roleMode === 'tab' ? active : undefined}
             disabled={opt.disabled}
             onClick={() => onValueChange(opt.value)}
             className={cn(
               'relative z-[1] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-[6px] border transition-colors duration-150 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40',
-              size === 'sm' ? 'h-[26px] px-2.5 text-[12px]' : 'h-[30px] px-3 text-[13px]',
+              size === 'xs'
+                ? 'h-5 px-2 gap-1 mp-text-ui'
+                : size === 'sm'
+                  ? 'h-[26px] px-2.5 text-xs'
+                  : 'h-[30px] px-3 text-[13px]',
               active
                 ? hasFloatingIndicator
                   ? 'bg-transparent text-[var(--fg-primary)] font-semibold border-transparent'
@@ -404,7 +410,7 @@ export function Slider({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       className={cn(
-        'group/slider relative flex h-6 w-full items-center select-none touch-none',
+        'group/slider relative flex h-9 sm:h-6 w-full items-center select-none touch-none',
         disabled && 'opacity-45 pointer-events-none',
         className,
       )}
@@ -565,7 +571,7 @@ export function NumberInput({
       className={cn(
         'mp-number-input group flex w-full items-center overflow-hidden rounded-lg bg-[var(--field-bg)] hover:bg-[var(--field-hover-bg)] [box-shadow:var(--field-inset-shadow)] border border-[var(--border-subtle)] hover:border-[var(--border-hairline)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/30 transition-colors duration-150',
         controls !== 'none' && 'min-w-[96px]',
-        size === 'sm' ? 'h-8' : 'h-8.5',
+        size === 'sm' ? 'h-9 sm:h-8' : 'h-9 sm:h-8.5',
         disabled && 'opacity-50 pointer-events-none',
         className,
       )}
@@ -633,7 +639,7 @@ export function NumberInput({
           }
         }}
         className={cn(
-          'min-w-0 flex-1 bg-transparent tabular-nums text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none',
+          'h-full min-h-[36px] sm:min-h-0 min-w-0 flex-1 bg-transparent tabular-nums text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none',
           controls === 'stepper' ? 'px-2 text-center' : size === 'sm' ? 'px-1.5' : 'px-2.5',
           size === 'sm' ? 'text-xs' : 'text-[13px]',
           inputClassName,

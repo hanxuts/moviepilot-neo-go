@@ -196,17 +196,20 @@ export interface SearchInputProps extends Omit<React.InputHTMLAttributes<HTMLInp
   onValueChange: (val: string) => void
   onClear?: () => void
   size?: 'sm' | 'md'
+  /** 空输入态在右侧展示轻量快捷键徽标（如 `/`），有内容时自动隐去避免与清空按钮重叠 */
+  shortcutHint?: string
 }
 
 /**
  * 对应 DESIGN.md `.mp-search-field`：常态无生硬描边凹槽搜索框，内置放大镜、一键清空与 Esc 清空。
  */
 export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
-  ({ value, onValueChange, onClear, size = 'md', className, onKeyDown, ...props }, ref) => {
+  ({ value, onValueChange, onClear, size = 'md', shortcutHint, className, onKeyDown, ...props }, ref) => {
     const handleClear = () => {
       onValueChange('')
       onClear?.()
     }
+    const showShortcutHint = Boolean(!value && shortcutHint)
     return (
       <div className={cn('relative flex items-center', className)}>
         <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--fg-muted)]" />
@@ -224,21 +227,28 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           }}
           className={cn(
             'w-full rounded-lg bg-[var(--field-bg)] hover:bg-[var(--field-hover-bg)] [box-shadow:var(--field-inset-shadow)] pl-8 text-[13px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] border border-[var(--border-subtle)] hover:border-[var(--border-hairline)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/30 transition-[background-color,border-color,box-shadow] duration-150',
-            value ? 'pr-8' : 'pr-2.5',
+            value || showShortcutHint ? 'pr-8' : 'pr-2.5',
             size === 'sm' ? 'h-8 text-xs' : 'h-8.5',
           )}
           {...props}
         />
-        {value && (
+        {value ? (
           <button
             type="button"
             aria-label="清空搜索"
             onClick={handleClear}
-            className="mp-touch-target absolute right-1 h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
+            className="mp-touch-target absolute right-1 h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
           >
             <X className="h-3 w-3" />
           </button>
-        )}
+        ) : showShortcutHint ? (
+          <kbd
+            aria-hidden="true"
+            className="pointer-events-none hidden sm:inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 h-[18px] min-w-[18px] px-1 rounded-[4px] bg-[var(--tile-bg)] border border-[var(--border-subtle)] font-mono mp-text-ui text-[var(--fg-muted)]"
+          >
+            {shortcutHint}
+          </kbd>
+        ) : null}
       </div>
     )
   },
@@ -365,7 +375,7 @@ export function Surface({ className, padding = 'md', interactive = false, recess
         recessed && interactive && 'transition-colors duration-150 hover:bg-[var(--tile-hover-bg)]',
         {
           'p-0': padding === 'none',
-          'p-3.5': padding === 'sm',
+          'p-4': padding === 'sm',
           'p-4 sm:p-5': padding === 'md',
           'p-5 sm:p-6': padding === 'lg',
         },
@@ -393,7 +403,7 @@ export function Well({ className, padding = 'sm', interactive = false, selected 
         selected && 'is-selected',
         {
           'p-0': padding === 'none',
-          'p-2.5': padding === 'xs',
+          'p-2': padding === 'xs',
           'p-3': padding === 'sm',
           'p-4': padding === 'md',
           'p-5': padding === 'lg',
@@ -415,9 +425,9 @@ export interface PageHeaderProps {
 
 export function PageHeader({ title, description, actions, meta, className }: PageHeaderProps) {
   return (
-    <div className={cn('flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between', className)}>
+    <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between', className)}>
       <div className="min-w-0">
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] leading-7">{title}</h1>
           {meta}
         </div>
@@ -442,7 +452,7 @@ export function SectionHeader({
   return (
     <div className={cn('flex items-center justify-between gap-3', className)}>
       <div className="min-w-0">
-        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--fg-primary)] leading-5">{title}</h2>
+        <h2 className="text-sm font-semibold tracking-[-0.01em] text-[var(--fg-primary)] leading-5">{title}</h2>
         {description && <p className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">{description}</p>}
       </div>
       {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}

@@ -224,7 +224,7 @@ export function TransferQueueList({
           return (
             <div key={item.key} className={cn(compact ? 'px-3 py-2.5 space-y-2' : 'px-4 py-3 space-y-2')}>
               {/* 第一行：标题 + 阶段徽标 + 快捷操作 */}
-              <div className="flex items-center justify-between gap-2.5 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-w-0">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span
                     className={cn(
@@ -256,7 +256,7 @@ export function TransferQueueList({
                       </span>
                       <span
                         className={cn(
-                          'px-1.5 py-[1px] rounded text-[11px] font-medium shrink-0 whitespace-nowrap',
+                          'px-1.5 py-[1px] rounded-md mp-text-ui font-medium shrink-0 whitespace-nowrap',
                           badge.className,
                         )}
                       >
@@ -265,7 +265,7 @@ export function TransferQueueList({
                       {item.local_strm_ready && (
                         <span
                           title="等待上传期间已生成本地临时 STRM，媒体服可直接播放"
-                          className="hidden sm:inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-[11px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] shrink-0"
+                          className="hidden sm:inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md mp-text-ui bg-[var(--status-ok-soft)] text-[var(--status-ok)] shrink-0"
                         >
                           <HardDrive className="h-2.5 w-2.5" />
                           本地临时 STRM 可播
@@ -339,7 +339,7 @@ export function TransferQueueList({
               </div>
 
               {/* 第三行：速率、字节、分片或等待秒传倒计时详情 */}
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--fg-muted)] tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
                   {hasBytes && (
                     <span>
@@ -359,7 +359,7 @@ export function TransferQueueList({
                   {isWaiting && item.upload_at && <span>超时转上传 {item.upload_at}</span>}
                 </div>
                 {item.dest && (
-                  <span className="truncate max-w-[260px] text-[11px] mp-privacy" title={safeTitle(item.dest)}>
+                  <span className="truncate max-w-[260px] mp-text-ui mp-privacy" title={safeTitle(item.dest)}>
                     {item.dest}
                   </span>
                 )}
@@ -383,7 +383,7 @@ export function TransferQueueList({
               </span>
             ) : undefined
           }
-          confirmText="确认取消"
+          confirmText="取消上传"
           tone="danger"
           loading={cancelMut.isPending}
           onConfirm={() => {
@@ -455,7 +455,7 @@ export function TransferQueueNavbarIndicator() {
             <>
               <CloudUpload className="h-3.5 w-3.5 shrink-0" />
               <span>{Math.round(uploadingItem.progress || 0)}%</span>
-              {totalSpeed > 0 && <span className="hidden md:inline text-[11px]">{formatSpeed(totalSpeed)}</span>}
+              {totalSpeed > 0 && <span className="hidden md:inline mp-text-ui">{formatSpeed(totalSpeed)}</span>}
             </>
           ) : (
             <>
@@ -482,7 +482,7 @@ export function TransferQueueNavbarIndicator() {
             <Link
               to="/history"
               onClick={() => setOpen(false)}
-              className="text-[11px] text-[var(--accent-text)] hover:underline"
+              className="mp-text-ui text-[var(--accent-text)] hover:underline"
             >
               前往整理记录
             </Link>
@@ -506,7 +506,7 @@ export function TransferQueueNavbarIndicator() {
             </span>
           ) : undefined
         }
-        confirmText="确认取消"
+        confirmText="取消上传"
         tone="danger"
         loading={cancelMut.isPending}
         onConfirm={() => {

@@ -27,7 +27,7 @@ func (s *Server) registerSubscribeRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/subscribe", s.RequireUser(s.handleUpdateSubscribe))
 	s.mux.HandleFunc("PUT /api/v1/subscribe/{$}", s.RequireUser(s.handleUpdateSubscribe))
 	s.mux.HandleFunc("PUT /api/v1/subscribe/{id}", s.RequireUser(s.handleUpdateSubscribe))
-	s.mux.HandleFunc("GET /api/v1/subscribe/refresh", s.RequireUser(s.handleSubscribeRefresh))
+	s.mux.HandleFunc("GET /api/v1/subscribe/refresh", s.RequireAdmin(s.handleSubscribeRefresh))
 	s.mux.HandleFunc("GET /api/v1/subscribe/search-statuses", s.RequireUser(s.handleSubscribeSearchStatuses))
 	s.mux.HandleFunc("GET /api/v1/subscribe/calendar", s.RequireUser(s.handleSubscribeCalendar))
 	s.mux.HandleFunc("GET /api/v1/subscribe/popular", s.RequireUser(s.handleSubscribePopular))
@@ -325,7 +325,10 @@ func (s *Server) handleSubscribeRefresh(w http.ResponseWriter, r *http.Request) 
 	reaped := []string{}
 	rssFetched := 0
 	rssMatched := 0
+	skippedPrivate := 0
+	hasActiveSubs := false
 	subMode := s.resolveSubscribeMode(r.Context())
+	siteAuthenticated, _, _, siteAuthManaged := s.siteAuthSummary(r.Context())
 	if s.deps.SubscribeChain != nil {
 		if rHashes, _ := s.deps.SubscribeChain.ReapStalledDownloads(r.Context()); len(rHashes) > 0 {
 			reaped = rHashes
@@ -333,9 +336,13 @@ func (s *Server) handleSubscribeRefresh(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.deps.SiteChain != nil && s.deps.SubscribeChain != nil && s.deps.SubscribeRepo != nil {
 		if subs, err := s.listActiveSubscribesLite(r.Context()); err == nil && len(subs) > 0 {
+			hasActiveSubs = true
 			rssSiteIDs, explicitEmpty := s.readRssSiteIDs(r.Context())
 			if !explicitEmpty || len(rssSiteIDs) > 0 {
 				targetSiteIDs, hasActive := chain.CollectSubscribedRSSSiteIDs(subs, rssSiteIDs)
+				if siteAuthManaged && !siteAuthenticated {
+					skippedPrivate = s.deps.SiteChain.CountAuthSkippedSites(r.Context(), targetSiteIDs, subMode != "spider")
+				}
 				if hasActive {
 					var (
 						torrents []domain.TorrentInfo
@@ -351,7 +358,11 @@ func (s *Server) handleSubscribeRefresh(w http.ResponseWriter, r *http.Request) 
 						rssMatched, _ = s.deps.SubscribeChain.ProcessRSSBatchWithSubs(r.Context(), torrents, subs)
 					}
 				}
+			} else if siteAuthManaged && !siteAuthenticated {
+				skippedPrivate = s.deps.SiteChain.CountAuthSkippedSites(r.Context(), nil, subMode != "spider")
 			}
+		} else if siteAuthManaged && !siteAuthenticated {
+			skippedPrivate = s.deps.SiteChain.CountAuthSkippedSites(r.Context(), nil, subMode != "spider")
 		}
 	}
 	s.invalidateSubscribeCalendarCache()
@@ -361,18 +372,32 @@ func (s *Server) handleSubscribeRefresh(w http.ResponseWriter, r *http.Request) 
 			"reaped_count", len(reaped),
 			"rss_fetched", rssFetched,
 			"rss_matched", rssMatched,
+			"site_authenticated", siteAuthenticated,
+			"skipped_private_sites", skippedPrivate,
 		)
+	}
+	respMsg := "订阅巡检刷新完成"
+	respData := map[string]any{
+		"mode":                  subMode,
+		"reaped_count":          len(reaped),
+		"reaped_hashes":         reaped,
+		"rss_fetched":           rssFetched,
+		"rss_matched":           rssMatched,
+		"site_authenticated":    siteAuthenticated,
+		"skipped_private_sites": skippedPrivate,
+	}
+	if siteAuthManaged && !siteAuthenticated && rssFetched == 0 && (skippedPrivate > 0 || (hasActiveSubs && (s.deps.SiteChain == nil || !s.deps.SiteChain.HasAnyActiveSite(r.Context(), nil)))) {
+		respData["code"] = errCodeSiteAuthRequired
+		if skippedPrivate > 0 {
+			respMsg = fmt.Sprintf("尚未完成站点认证，已跳过 %d 个私有站点订阅刷新，请先前往「站点 → 站点配置」完成站点认证", skippedPrivate)
+		} else {
+			respMsg = "尚未完成站点认证，私有站点订阅刷新暂不可用，请先前往「站点 → 站点配置」完成站点认证"
+		}
 	}
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
-		Message: "订阅巡检刷新完成",
-		Data: map[string]any{
-			"mode":          subMode,
-			"reaped_count":  len(reaped),
-			"reaped_hashes": reaped,
-			"rss_fetched":   rssFetched,
-			"rss_matched":   rssMatched,
-		},
+		Message: respMsg,
+		Data:    respData,
 	})
 }
 
@@ -820,6 +845,15 @@ func decodeSubscribeRecordWithMask(r *http.Request) (chain.SubscribeRecord, map[
 	normalizeSubscribeExternalIDAliases(raw, present)
 
 	var manualTotalEp *bool
+	var skipNotify bool
+	if rawSN, hasSN := raw["skip_notify"]; hasSN {
+		b, ok := coerceFlexBool(rawSN)
+		if !ok {
+			return chain.SubscribeRecord{}, nil, errors.New("skip_notify 参数无效")
+		}
+		skipNotify = b
+		delete(raw, "skip_notify")
+	}
 	if rawYear, hasYear := raw["year"]; hasYear && rawYear != nil {
 		switch yv := rawYear.(type) {
 		case float64:
@@ -945,6 +979,7 @@ func decodeSubscribeRecordWithMask(r *http.Request) (chain.SubscribeRecord, map[
 		}
 		rec.Note["manual_total_episode"] = *manualTotalEp
 	}
+	rec.SkipNotify = skipNotify
 	return rec, present, nil
 }
 
@@ -2314,22 +2349,22 @@ func (s *Server) handleSubscribePopular(w http.ResponseWriter, r *http.Request) 
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		out = append(out, map[string]any{
-			"source":        it.Source,
-			"type":          it.Type,
-			"title":         it.Title,
-			"name":          it.Title,
+			"source":         it.Source,
+			"type":           it.Type,
+			"title":          it.Title,
+			"name":           it.Title,
 			"original_title": it.OriginalTitle,
-			"year":          it.Year,
-			"tmdbid":        it.TMDBID,
-			"tmdb_id":       it.TMDBID,
-			"poster_path":   it.PosterPath,
-			"poster":        it.PosterPath,
-			"backdrop_path": it.BackdropPath,
-			"overview":      it.Overview,
-			"vote_average":  it.VoteAverage,
-			"vote":          it.VoteAverage,
-			"count":         it.VoteCount,
-			"subscribed":    subTMDB[it.TMDBID],
+			"year":           it.Year,
+			"tmdbid":         it.TMDBID,
+			"tmdb_id":        it.TMDBID,
+			"poster_path":    it.PosterPath,
+			"poster":         it.PosterPath,
+			"backdrop_path":  it.BackdropPath,
+			"overview":       it.Overview,
+			"vote_average":   it.VoteAverage,
+			"vote":           it.VoteAverage,
+			"count":          it.VoteCount,
+			"subscribed":     subTMDB[it.TMDBID],
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -2471,6 +2506,14 @@ func (s *Server) handleSubscribeSearchWithTrigger(w http.ResponseWriter, r *http
 		writeDetailError(w, http.StatusForbidden, "无权搜索他人订阅")
 		return
 	}
+	if blocked, skipped, msg := s.isSiteAuthBlockedForSearch(r.Context(), sub.Sites); blocked {
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: msg,
+			Data:    s.siteAuthRequiredData(skipped),
+		})
+		return
+	}
 
 	actor := actorFromContext(r.Context())
 	syncMode := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("sync")), "true") ||
@@ -2561,6 +2604,14 @@ func (s *Server) handleSubscribeBatchSearch(w http.ResponseWriter, r *http.Reque
 	}
 	if len(uniqIDs) == 0 {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "请选择至少一条有效订阅"})
+		return
+	}
+	if blocked, skipped, msg := s.isSiteAuthBlockedForSearch(r.Context(), nil); blocked {
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: msg,
+			Data:    s.siteAuthRequiredData(skipped),
+		})
 		return
 	}
 

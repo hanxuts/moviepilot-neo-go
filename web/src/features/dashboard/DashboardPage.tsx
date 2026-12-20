@@ -48,6 +48,7 @@ import type {
   TransferHistoryItem,
 } from '@/lib/api/types'
 import { type BentoWidgetId, DEFAULT_BENTO_WIDGETS, useUIStore } from '@/stores/uiStore'
+import { SiteAuthRequiredNotice } from '@/features/sites/SiteAuthRequiredNotice'
 import {
   AiringTodayWidget,
   Cloud115Widget,
@@ -148,7 +149,7 @@ class WidgetErrorBoundary extends React.Component<WidgetErrorBoundaryProps, Widg
       return (
         <div
           role="alert"
-          className="mp-card h-full min-h-[168px] p-4 flex flex-col items-center justify-center text-center gap-2.5"
+          className="mp-card h-full min-h-[168px] p-4 flex flex-col items-center justify-center text-center gap-3"
         >
           <span className="h-9 w-9 rounded-xl bg-[var(--status-err-soft)] text-[var(--status-err)] inline-flex items-center justify-center">
             <AlertTriangle className="h-4.5 w-4.5" />
@@ -1728,7 +1729,7 @@ export default function DashboardPage() {
             {refreshedTimeLabel && (
               <span
                 data-testid="dashboard-last-refreshed"
-                className="hidden md:inline-flex items-center text-[11px] text-[var(--fg-muted)] tabular-nums"
+                className="hidden md:inline-flex items-center mp-text-ui text-[var(--fg-muted)] tabular-nums"
               >
                 更新于 {refreshedTimeLabel}
               </span>
@@ -1760,13 +1761,21 @@ export default function DashboardPage() {
         }
       />
 
+      {!editLayout && (
+        <SiteAuthRequiredNotice
+          variant="compact"
+          description="站点管理、资源搜索与自动订阅等功能需完成站点认证后方可使用。"
+          actionLabel="前往认证"
+        />
+      )}
+
       {/* 布局变更撤销浮动 Toast（支持一键回滚预设 / 自动排版 / 恢复默认） */}
       {undoToast && (
         <div
           role="status"
           aria-live="polite"
           data-testid="dashboard-undo-toast"
-          className="fixed bottom-[calc(var(--safe-bottom)+74px)] lg:bottom-[calc(var(--safe-bottom)+18px)] left-1/2 xl:left-[calc(50%+var(--mp-sidebar-offset,0px)/2)] -translate-x-1/2 z-[var(--z-toast)] mp-anim-toast-in flex items-center gap-2.5 rounded-full pl-3.5 pr-2 py-1.5 bg-[var(--bg-elevated)] border border-[var(--border-strong)] [box-shadow:var(--menu-shadow)] text-[12.5px] max-w-[calc(100vw-24px)]"
+          className="fixed bottom-[calc(var(--safe-bottom)+74px)] lg:bottom-[calc(var(--safe-bottom)+18px)] left-1/2 xl:left-[calc(50%+var(--mp-sidebar-offset,0px)/2)] -translate-x-1/2 z-[var(--z-toast)] mp-anim-toast-in flex items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 bg-[var(--bg-elevated)] border border-[var(--border-strong)] [box-shadow:var(--menu-shadow)] text-[13px] max-w-[calc(100vw-24px)]"
         >
           <span className="font-medium text-[var(--fg-primary)] truncate">{undoToast.message}</span>
           <button
@@ -1790,7 +1799,7 @@ export default function DashboardPage() {
 
       {/* 一体化所见即所得编辑工具条 */}
       {editLayout && (
-        <div className="mp-card px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 border-[var(--tile-selected-border)]">
+        <div className="mp-card px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-[var(--tile-selected-border)]">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-medium text-[var(--fg-secondary)]">布局预设</span>
             <div className="mp-tab-groove inline-flex items-center gap-0.5 p-[2px]">
@@ -1808,7 +1817,7 @@ export default function DashboardPage() {
             <Badge tone="neutral">
               已启用 {visibleWidgets.length} / {orderedWidgets.length}
             </Badge>
-            <span className="hidden md:inline text-[11px] text-[var(--fg-muted)]">按 Esc 退出编辑</span>
+            <span className="hidden md:inline mp-text-ui text-[var(--fg-muted)]">按 Esc 退出编辑</span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
             {hiddenWidgets.length > 0 ? (
@@ -1819,10 +1828,10 @@ export default function DashboardPage() {
                     <span>添加卡片 ({hiddenWidgets.length})</span>
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" className="w-[min(336px,calc(100vw-24px))] sm:w-[388px] p-3 space-y-2.5">
+                <PopoverContent align="end" className="w-[min(336px,calc(100vw-24px))] sm:w-[388px] p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2 pb-1 border-b border-[var(--mp-hairline)]">
                     <span className="text-xs font-semibold text-[var(--fg-primary)]">可添加的卡片</span>
-                    <span className="text-[11px] text-[var(--fg-muted)]">点击加入画布顶部</span>
+                    <span className="mp-text-ui text-[var(--fg-muted)]">点击加入画布顶部</span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 max-h-[300px] overflow-y-auto pr-0.5">
                     {hiddenWidgets.map(w => {
@@ -1838,7 +1847,7 @@ export default function DashboardPage() {
                             <span className="text-xs font-medium text-[var(--fg-primary)] group-hover/add:text-[var(--accent-text)] truncate">
                               {w.label}
                             </span>
-                            <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                            <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                               推荐 {getColSpanLabel(recommendedSpan)}
                             </span>
                           </div>
@@ -1932,7 +1941,7 @@ export default function DashboardPage() {
                   setDragOverId(null)
                 }}
                 className={cn(
-                  'relative flex flex-col min-w-0 transition-all duration-150',
+                  'relative flex flex-col min-w-0 transition-[transform,opacity,border-color,box-shadow] duration-150',
                   getColSpanClass(span),
                   hasCustomHeight && 'self-start',
                   editLayout &&
@@ -1962,7 +1971,7 @@ export default function DashboardPage() {
                               updateWidgetSpan(w.id, opt.value)
                             }}
                             className={cn(
-                              'mp-touch-target h-6 min-w-6 px-1.5 rounded-[4px] text-[11px] tabular-nums cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1',
+                              'mp-touch-target h-6 min-w-6 px-1.5 rounded-[4px] mp-text-ui tabular-nums cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1',
                               span === opt.value
                                 ? 'bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold'
                                 : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
@@ -2040,7 +2049,7 @@ export default function DashboardPage() {
                 {isResizingThis && (
                   <span
                     data-testid="dashboard-resize-height-badge"
-                    className="pointer-events-none absolute right-4 bottom-10 z-[var(--z-dropdown)] inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold leading-tight tabular-nums shadow"
+                    className="pointer-events-none absolute right-4 bottom-10 z-[var(--z-dropdown)] inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold leading-tight tabular-nums shadow"
                   >
                     {explicitHeight}px
                   </span>
@@ -2062,7 +2071,7 @@ export default function DashboardPage() {
                     title="按住上下拖拽调节高度，双击恢复自动"
                     className="group/resize [@media(pointer:coarse)]:hidden mt-1.5 min-h-7 py-0.5 px-2 rounded-[7px] hover:bg-[var(--tile-hover-bg)] flex items-center justify-between gap-2 cursor-ns-resize select-none touch-none transition-colors"
                   >
-                    <span className="text-[11px] text-[var(--fg-muted)] shrink-0">高度</span>
+                    <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">高度</span>
                     <span
                       aria-hidden="true"
                       className="h-[3px] w-10 rounded-full bg-[var(--border-strong)] group-hover/resize:bg-[var(--accent-primary)] group-hover/resize:w-14 transition-[width,background-color]"
@@ -2092,7 +2101,7 @@ export default function DashboardPage() {
                         aria-label={hasCustomHeight ? `恢复 ${w.label} 自动高度` : `${w.label} 当前自动高度`}
                         title={hasCustomHeight ? '点击恢复自动高度' : '当前自动高度'}
                         className={cn(
-                          'mp-touch-target h-6 min-w-[44px] px-1.5 rounded-[4px] text-[11px] tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1',
+                          'mp-touch-target h-6 min-w-[44px] px-1.5 rounded-[4px] mp-text-ui tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1',
                           hasCustomHeight
                             ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-fg)] cursor-pointer font-semibold'
                             : 'text-[var(--fg-muted)] cursor-default',

@@ -47,7 +47,7 @@ export function DataTable<TData>({
     return (
       <div
         className={cn(
-          'rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] [box-shadow:var(--card-shadow)] p-4 space-y-2.5',
+          'rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] [box-shadow:var(--card-shadow)] p-4 space-y-3',
           className,
         )}
       >
@@ -98,7 +98,7 @@ export function DataTable<TData>({
                     scope="col"
                     aria-sort={ariaSort}
                     className={cn(
-                      'text-[11px] font-medium text-[var(--fg-muted)] whitespace-nowrap select-none',
+                      'mp-text-ui font-medium text-[var(--fg-muted)] whitespace-nowrap select-none',
                       compact ? 'px-3 py-2.5' : 'px-4 py-3',
                     )}
                   >
@@ -106,7 +106,7 @@ export function DataTable<TData>({
                       <button
                         type="button"
                         onClick={header.column.getToggleSortingHandler()}
-                        className="inline-flex items-center gap-1 rounded-[5px] text-left font-medium text-inherit hover:text-[var(--fg-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-[5px] text-left font-medium text-inherit hover:text-[var(--fg-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] transition-colors cursor-pointer"
                       >
                         {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                         {sorted === 'asc' ? (

@@ -1009,9 +1009,9 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(screen.queryByText('Emby 删片二次确认')).not.toBeInTheDocument()
     expect((screen.getByLabelText('反代监听端口') as HTMLInputElement).value).toBe('8197')
 
-    // 点击「跳过引导，直接进入」→ 弹出确认框点击「确认跳过」→ 调用 POST system/setup-wizard { skip: true }
+    // 点击「跳过引导」→ 弹出确认框点击「确认跳过」→ 调用 POST system/setup-wizard { skip: true }
     mockedPost.mockResolvedValueOnce({ success: true })
-    const skipButtons = screen.getAllByRole('button', { name: /跳过引导，直接进入/ })
+    const skipButtons = screen.getAllByRole('button', { name: /跳过引导/ })
     fireEvent.click(skipButtons[0])
     fireEvent.click(await screen.findByRole('button', { name: '确认跳过' }))
     await waitFor(() => {
@@ -1380,5 +1380,54 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
       window.removeEventListener('mp:site-icon-cache-cleared', onIconCleared)
     }
     r.unmount()
+  })
+
+  it('RecommendPage、DiscoverPage、MediaBrowsePage 均仅渲染唯一 h1，且榜单「更多」链接具备触控热区类', async () => {
+    mockedGet.mockImplementation(async (path: string) => {
+      if (path === 'user/config/Recommend') return { 'TMDB 流行趋势': true }
+      if (path === 'recommend/tmdb_trending') {
+        return [{ source: 'tmdb', type: '电影', tmdb_id: 1, title: '示例影片', year: '2025' }]
+      }
+      if (path.startsWith('media/search')) {
+        return [{ source: 'tmdb', type: '电影', tmdb_id: 1, title: '示例影片', year: '2025' }]
+      }
+      return []
+    })
+
+    const rRec = render(
+      <QueryClientProvider client={createClient()}>
+        <MemoryRouter initialEntries={['/recommend']}>
+          <RecommendPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const moreLink = await screen.findByRole('link', { name: /更多/ })
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(moreLink.className).toContain('mp-touch-target')
+    expect(moreLink.className).toContain('py-1')
+    expect(moreLink.className).toContain('px-1.5')
+    rRec.unmount()
+
+    const rDis = render(
+      <QueryClientProvider client={createClient()}>
+        <MemoryRouter initialEntries={['/discover']}>
+          <DiscoverPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    rDis.unmount()
+
+    const rBrowse = render(
+      <QueryClientProvider client={createClient()}>
+        <MemoryRouter initialEntries={['/browse/media/search?title=%E6%B5%8B%E8%AF%95']}>
+          <Routes>
+            <Route path="/browse/*" element={<MediaBrowsePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    rBrowse.unmount()
   })
 })

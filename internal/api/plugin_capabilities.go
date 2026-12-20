@@ -1009,17 +1009,23 @@ func buildTMDBMetadataResponse(mtype domain.MediaType, m domain.MediaInfo) *plug
 }
 
 func (a *pluginMetadataAdapter) GetTMDBRaw(ctx context.Context, resource string, id, season, episode int) (map[string]any, error) {
-	if a.tmdb == nil { return nil, fmt.Errorf("TMDB 网关未配置") }
+	if a.tmdb == nil {
+		return nil, fmt.Errorf("TMDB 网关未配置")
+	}
 	return a.tmdb.GetRawMetadata(domain.WithMetadataHookBypass(ctx), resource, id, season, episode)
 }
 
 func (a *pluginMetadataAdapter) GetTVDBReference(ctx context.Context, id int) (map[string]any, error) {
-	if a.tvdb == nil { return nil, fmt.Errorf("TVDB 网关未配置") }
+	if a.tvdb == nil {
+		return nil, fmt.Errorf("TVDB 网关未配置")
+	}
 	return a.tvdb.GetSeriesReference(ctx, id)
 }
 
 func (a *pluginMetadataAdapter) GetBangumiReference(ctx context.Context, title string) (map[string]any, error) {
-	if a.bangumi == nil { return nil, fmt.Errorf("Bangumi 网关未配置") }
+	if a.bangumi == nil {
+		return nil, fmt.Errorf("Bangumi 网关未配置")
+	}
 	return a.bangumi.GetSeriesReference(ctx, title)
 }
 
@@ -1613,6 +1619,7 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 		COALESCE(t.src_storage, ''),
 		COALESCE(t.dest, ''),
 		COALESCE(t.dest_storage, ''),
+		t.dest_fileitem,
 		COALESCE(t.mode, ''),
 		COALESCE(t.type, ''),
 		COALESCE(t.title, ''),
@@ -1624,10 +1631,7 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 		t.status,
 		COALESCE(t.errmsg, ''),
 		COALESCE(t.date, ''),
-		COALESCE(t.download_hash, ''),
-		COALESCE((SELECT s.strm_path FROM strm_record s WHERE s.transfer_id = t.id ORDER BY s.id ASC LIMIT 1), ''),
-		COALESCE((SELECT s.cloud_path FROM strm_record s WHERE s.transfer_id = t.id ORDER BY s.id ASC LIMIT 1), ''),
-		(SELECT s.cloud_uploaded FROM strm_record s WHERE s.transfer_id = t.id ORDER BY s.id ASC LIMIT 1)
+		COALESCE(t.download_hash, '')
 	FROM transferhistory t
 	WHERE t.id > ?
 	ORDER BY t.id ASC
@@ -1640,16 +1644,19 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 	defer rows.Close()
 
 	items := make([]pluginsdk.TransferHistoryEntry, 0, limit)
+	keys := make([]db.TransferHistoryStrmKey, 0, limit)
 	hasMore := false
 	for rows.Next() {
 		var it pluginsdk.TransferHistoryEntry
-		var statusBool, uploadedBool sql.NullBool
+		var destItemRaw sql.NullString
+		var statusBool sql.NullBool
 		if err := rows.Scan(
 			&it.ID,
 			&it.SrcPath,
 			&it.SrcStorage,
 			&it.DestPath,
 			&it.DestStorage,
+			&destItemRaw,
 			&it.Mode,
 			&it.Type,
 			&it.Title,
@@ -1662,22 +1669,41 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 			&it.ErrMsg,
 			&it.Date,
 			&it.DownloadHash,
-			&it.StrmPath,
-			&it.CloudPath,
-			&uploadedBool,
 		); err != nil {
 			return nil, false, err
 		}
 		it.Status = statusBool.Valid && statusBool.Bool
-		it.CloudUploaded = uploadedBool.Valid && uploadedBool.Bool
 		if len(items) == limit {
 			hasMore = true
 			break
 		}
+		keys = append(keys, db.TransferHistoryStrmKey{
+			ID:           it.ID,
+			Status:       it.Status,
+			Dest:         it.DestPath,
+			DestStorage:  it.DestStorage,
+			DestFileItem: destItemRaw.String,
+			Src:          it.SrcPath,
+		})
 		items = append(items, it)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, false, rowsErr
+	}
+	if len(keys) > 0 {
+		matchedStrms, merr := a.db.BatchFindMatchedStrmByTransferHistory(ctx, keys)
+		if merr != nil {
+			return nil, false, merr
+		}
+		for i := range items {
+			if rec := matchedStrms[items[i].ID]; rec != nil {
+				items[i].StrmPath = rec.StrmPath
+				items[i].CloudPath = rec.CloudPath
+				items[i].CloudUploaded = rec.CloudUploaded
+			}
+		}
 	}
 	return items, hasMore, nil
 }

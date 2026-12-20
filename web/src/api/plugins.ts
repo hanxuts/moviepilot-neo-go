@@ -88,6 +88,8 @@ export interface PluginRegistryFetchStatus {
 export interface PluginRegistriesPayload {
   registries: PluginRegistrySource[]
   download_proxy: string
+  effective_download_proxy?: string
+  download_proxy_source?: string
 }
 
 export interface PluginCatalogEntry {
@@ -543,6 +545,10 @@ export async function listPluginRegistries(): Promise<PluginRegistriesPayload> {
   return {
     registries,
     download_proxy: typeof obj.download_proxy === 'string' ? obj.download_proxy : '',
+    effective_download_proxy:
+      typeof obj.effective_download_proxy === 'string' ? obj.effective_download_proxy : undefined,
+    download_proxy_source:
+      typeof obj.download_proxy_source === 'string' ? obj.download_proxy_source : undefined,
   }
 }
 

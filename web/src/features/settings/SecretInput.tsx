@@ -96,7 +96,7 @@ export function SecretInput({
               title={copyLabel}
               aria-label={copyLabel}
               onClick={handleCopy}
-              className="mp-touch-target h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
+              className="mp-touch-target h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>

@@ -2784,7 +2784,14 @@ func collectUpgradeReplaceOldTargets(
 				snapDestStorage = ""
 			}
 			if (oldFID == "" || oldStrm == "" || snapDestStorage == "") && h.ID > 0 {
-				if strmRec, serr := deps.DB.GetStrmByTransferID(ctx, h.ID); serr == nil && strmRec != nil {
+				if strmRec, serr := deps.DB.GetMatchedStrmForTransferHistory(ctx, db.TransferHistoryStrmKey{
+					ID:           h.ID,
+					Status:       h.Status,
+					Dest:         firstNonEmptyWiring(h.CloudPath, h.Dest),
+					DestStorage:  h.DestStorage,
+					DestFileItem: h.DestFileItem,
+					Src:          h.Src,
+				}); serr == nil && strmRec != nil {
 					if oldFID == "" {
 						oldFID = strings.TrimSpace(strmRec.RemoteFileID)
 					}

@@ -252,13 +252,14 @@ func (r *DBSiteRepository) SaveSiteUserData(ctx context.Context, data *indexer.S
 			unreadContents = string(b)
 		}
 	}
+	userIDArg := r.db.SiteUserDataUserIDArg(ctx, data.UserID)
 	_, err := r.db.Exec(ctx, `
 		INSERT INTO siteuserdata (
 			domain, name, username, userid, user_level, join_at, bonus,
 			upload, download, ratio, seeding, leeching, seeding_size, leeching_size,
 			seeding_info, message_unread, message_unread_contents, err_msg, updated_day, updated_time
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		data.Domain, data.SiteName, data.Username, data.UserID, data.UserLevel, data.JoinAt, data.Bonus,
+		data.Domain, data.SiteName, data.Username, userIDArg, data.UserLevel, data.JoinAt, data.Bonus,
 		float64(data.Upload), float64(data.Download), data.Ratio, float64(data.Seeding), float64(data.Leeching),
 		float64(data.SeedingSize), float64(data.LeechingSize), string(seedingJSON), data.MessageUnread, unreadContents, data.ErrMsg,
 		now.Format("2006-01-02"), now.Format("15:04:05"),
@@ -578,7 +579,7 @@ func scanSubscribeRow(row interface{ Scan(...any) error }) (*SubscribeRecord, er
 func scanSubscribeRowWithMode(row interface{ Scan(...any) error }, mode subscribeScanMode) (*SubscribeRecord, error) {
 	var (
 		rec                                                                                                  SubscribeRecord
-		year, mtype, keyword, imdb, douban, mediaSource, mediaID, poster, backdrop, desc, customWords              sql.NullString
+		year, mtype, keyword, imdb, douban, mediaSource, mediaID, poster, backdrop, desc, customWords        sql.NullString
 		noteRaw, lastUpdate, createdDate, username, sitesRaw, downloader                                     sql.NullString
 		epPriRaw, verRulesRaw, verProgRaw, decSumRaw, verMode, savePath, incVarTypesRaw                      sql.NullString
 		inc, exc, qual, res, eff, mediaCat, filterGroupsRaw, epGroup                                         sql.NullString
@@ -1446,6 +1447,12 @@ func (s *DBTransferHistoryStore) InsertTransferHistory(ctx context.Context, rec 
 	err := s.db.WithTx(ctx, func(tx *db.Tx) error {
 		if srcTrim != "" {
 			if rec.Status {
+				if _, uerr := tx.Exec(ctx,
+					`UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IN (SELECT id FROM transferhistory WHERE src = ? AND COALESCE(NULLIF(LOWER(TRIM(src_storage)), ''), 'local') = ?)`,
+					srcTrim, normSrcStorage,
+				); uerr != nil {
+					return uerr
+				}
 				if _, derr := tx.Exec(ctx,
 					`DELETE FROM transferhistory WHERE src = ? AND COALESCE(NULLIF(LOWER(TRIM(src_storage)), ''), 'local') = ?`,
 					srcTrim, normSrcStorage,
@@ -1463,6 +1470,12 @@ func (s *DBTransferHistoryStore) InsertTransferHistory(ctx context.Context, rec 
 							rec.ErrMsg = db.FormatCloudGuardRetryErrMsg(rec.ErrMsg, prevCnt+1)
 						}
 					}
+				}
+				if _, uerr := tx.Exec(ctx,
+					`UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IN (SELECT id FROM transferhistory WHERE src = ? AND COALESCE(NULLIF(LOWER(TRIM(src_storage)), ''), 'local') = ? AND status = ?)`,
+					srcTrim, normSrcStorage, false,
+				); uerr != nil {
+					return uerr
 				}
 				if _, derr := tx.Exec(ctx,
 					`DELETE FROM transferhistory WHERE src = ? AND COALESCE(NULLIF(LOWER(TRIM(src_storage)), ''), 'local') = ? AND status = ?`,

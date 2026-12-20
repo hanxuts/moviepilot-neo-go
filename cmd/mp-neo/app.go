@@ -676,6 +676,12 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 	var pluginMgr *pluginhost.Manager
 	var pluginCaps pluginhost.Capabilities
 	if !opts.DisablePlugins {
+		proxyURLProvider := func(c context.Context) string {
+			return resolveEffectiveProxyURL(c, cfgMgr, database)
+		}
+		githubProxyProvider := func(c context.Context) string {
+			return resolveEffectiveGitHubProxy(c, cfgMgr, database)
+		}
 		pluginCaps = api.NewFullPluginCapabilities(api.PluginCapabilitiesDeps{
 			DB:                     database,
 			Logs:                   logMgr,
@@ -697,17 +703,17 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 			DefaultStrmRoot:        defaultStrmRoot,
 			DefaultRedirectBaseURL: defaultRedirectBaseURL,
 			StreamSignSecret:       boot.ResourceSecretKey,
-			ProxyURLProvider: func(c context.Context) string {
-				return resolveEffectiveProxyURL(c, cfgMgr, database)
-			},
+			ProxyURLProvider:       proxyURLProvider,
 		})
 		pm, pmErr := pluginhost.NewManager(pluginhost.Config{
-			PluginsDir:         filepath.Join(boot.ConfigDir, "plugins"),
-			ConfigDir:          boot.ConfigDir,
-			CoreVersion:        config.AppVersion,
-			Superuser:          boot.Superuser,
-			ProxySignSecret:    []byte(boot.ResourceSecretKey),
-			EnableInternalCron: true,
+			PluginsDir:          filepath.Join(boot.ConfigDir, "plugins"),
+			ConfigDir:           boot.ConfigDir,
+			CoreVersion:         config.AppVersion,
+			Superuser:           boot.Superuser,
+			ProxySignSecret:     []byte(boot.ResourceSecretKey),
+			EnableInternalCron:  true,
+			ProxyURLProvider:    proxyURLProvider,
+			GitHubProxyProvider: githubProxyProvider,
 		}, pluginCaps)
 		if pmErr != nil {
 			sysLog.WarnContext(ctx, "初始化插件宿主警告", "error", pmErr.Error())
@@ -749,21 +755,21 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		logger:   logMgr.Logger(domain.ScopeSubscribe),
 	}
 	subChain := chain.NewSubscribeChain(chain.SubscribeChainDeps{
-		Repo:           subRepo,
-		Dispatcher:     dlAdapter,
-		SearchChain:    searchChain,
-		MediaChain:     mediaChain,
-		LibraryChecker: libraryChecker,
-		Recognizer:     recognizer,
-		Filter:      torrentFilter,
-		StrmStore:   database,
-		PluginHooks: pluginHooks,
-		MediaCorrectionHooks: mediaCorrectionHooks,
+		Repo:                  subRepo,
+		Dispatcher:            dlAdapter,
+		SearchChain:           searchChain,
+		MediaChain:            mediaChain,
+		LibraryChecker:        libraryChecker,
+		Recognizer:            recognizer,
+		Filter:                torrentFilter,
+		StrmStore:             database,
+		PluginHooks:           pluginHooks,
+		MediaCorrectionHooks:  mediaCorrectionHooks,
 		Events:                bus,
 		SubLock:               subLock,
 		DetailSubtitleFetcher: spiderReg.FetchDetailSubtitle,
 		NowFunc:               subNowFunc,
-		Logger:      logMgr.Logger(domain.ScopeSubscribe),
+		Logger:                logMgr.Logger(domain.ScopeSubscribe),
 		DefaultSiteIDs: func(c context.Context) []int64 {
 			if ids, _ := loadRssSiteIDsFromDB(c, database, siteChain); len(ids) > 0 {
 				return ids
@@ -940,39 +946,39 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 
 	// 17. 初始化 MCP 2.0 Streamable HTTP 网关（mpm_ SHA-256 个人令牌实时权限裁剪）
 	baseDeps := api.Dependencies{
-		Config:            cfgMgr,
-		DB:                database,
-		Logs:              logMgr,
-		Cache:             lruCache,
-		CacheRegistry:     cacheReg,
-		Bus:               bus,
-		Auth:              authSvc,
-		Recognizer:        recognizer,
-		Filter:            torrentFilter,
-		LexEngine:         lexEngine,
-		FilterEngine:      filterEngine,
-		ExtModelClient:    extClient,
-		CategoryMatcher:   catMatcher,
-		LocalProber:       localProber,
-		SiteRegistry:      siteReg,
-		SiteAuthMgr:       siteAuthMgr,
-		SiteSentinel:      siteSentinel,
-		SearchEngine:      searchEng,
-		Downloader:        dlMgr,
-		Metadata:          metaAgg,
-		Notifier:          notifier,
-		TemplateSandbox:   tplSandbox,
-		TelegramClient:    tgClient,
-		TelegramHandler:   tgHandler,
-		SiteChain:         siteChain,
-		MediaChain:        mediaChain,
-		SearchChain:       searchChain,
-		TransferChain:     transferChain,
-		SubscribeChain:    subChain,
-		SubscribeRepo:     subRepo,
-		WorkflowEngine:    wfEngine,
-		WorkflowSim:       wfSim,
-		Scheduler:         sched,
+		Config:                 cfgMgr,
+		DB:                     database,
+		Logs:                   logMgr,
+		Cache:                  lruCache,
+		CacheRegistry:          cacheReg,
+		Bus:                    bus,
+		Auth:                   authSvc,
+		Recognizer:             recognizer,
+		Filter:                 torrentFilter,
+		LexEngine:              lexEngine,
+		FilterEngine:           filterEngine,
+		ExtModelClient:         extClient,
+		CategoryMatcher:        catMatcher,
+		LocalProber:            localProber,
+		SiteRegistry:           siteReg,
+		SiteAuthMgr:            siteAuthMgr,
+		SiteSentinel:           siteSentinel,
+		SearchEngine:           searchEng,
+		Downloader:             dlMgr,
+		Metadata:               metaAgg,
+		Notifier:               notifier,
+		TemplateSandbox:        tplSandbox,
+		TelegramClient:         tgClient,
+		TelegramHandler:        tgHandler,
+		SiteChain:              siteChain,
+		MediaChain:             mediaChain,
+		SearchChain:            searchChain,
+		TransferChain:          transferChain,
+		SubscribeChain:         subChain,
+		SubscribeRepo:          subRepo,
+		WorkflowEngine:         wfEngine,
+		WorkflowSim:            wfSim,
+		Scheduler:              sched,
 		Cloud115:               cloudClient,
 		Cloud139:               cloud139Client,
 		TreeSync:               treeSync,
@@ -986,12 +992,12 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		DefaultStrmRoot:        defaultStrmRoot,
 		DefaultRedirectBaseURL: defaultRedirectBaseURL,
 		MediaProxyCtrl:         neoWarpCtrl,
-		MediaServer:       msMgr,
-		WebhookProc:       webhookProc,
-		PluginManager:     pluginMgr,
-		PluginHost:        pluginMgr,
-		SiteAuth:          siteAuthMgr,
-		DashboardProvider: api.NewDashboardProvider(dlMgr, sched),
+		MediaServer:            msMgr,
+		WebhookProc:            webhookProc,
+		PluginManager:          pluginMgr,
+		PluginHost:             pluginMgr,
+		SiteAuth:               siteAuthMgr,
+		DashboardProvider:      api.NewDashboardProvider(dlMgr, sched),
 	}
 
 	mcpAuth := mcp.NewAuthenticator(mcp.AuthConfig{
@@ -1026,6 +1032,9 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 			tgCli := reloadNotifiersLocked(c)
 			syncTelegramClient(tgCli)
 			reloadMetadataLocked(c)
+			if pluginMgr != nil {
+				pluginMgr.RefreshProxyConfig()
+			}
 		case "TMDB_API_KEY", "Env:TMDB_API_KEY", "TMDB_API_DOMAIN", "Env:TMDB_API_DOMAIN",
 			"TMDB_IMAGE_DOMAIN", "Env:TMDB_IMAGE_DOMAIN", "TVDB_V4_API_KEY", "Env:TVDB_V4_API_KEY":
 			reloadMetadataLocked(c)
@@ -1109,6 +1118,7 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		reloadMetadataLocked,
 		msSnapshotSyncer,
 		tgPollCtrl,
+		pluginMgr,
 	))
 	// 置于事件解绑之后关闭，确保停机阶段不再涌入新统计并完成最后一次刷盘（早于 DB TruncateAndClose）
 	eventUnsubs = append(eventUnsubs, siteStatFlush.Close)
@@ -1952,10 +1962,8 @@ func registerBuiltinSchedulerJobs(
 				}
 				if trDays > 0 {
 					cutoff := now.AddDate(0, 0, -trDays).Format("2006-01-02 15:04:05")
-					if res, err := database.Exec(ctx, `DELETE FROM transferhistory WHERE date IS NOT NULL AND date <> '' AND date < ?`, cutoff); err == nil {
-						if n, _ := res.RowsAffected(); n > 0 {
-							trDeleted = n
-						}
+					if n, err := database.PurgeTransferHistoryBefore(ctx, cutoff); err == nil && n > 0 {
+						trDeleted = n
 					}
 				}
 			}
@@ -2367,7 +2375,9 @@ func loadIndexerSiteIDsFromDB(ctx context.Context, database *db.DB, siteChain *c
 	return ids
 }
 
-func loadDownloadersFromDB(ctx context.Context, database *db.DB, mgr *downloader.MultiManager, sysLog interface{ WarnContext(context.Context, string, ...any) }) {
+func loadDownloadersFromDB(ctx context.Context, database *db.DB, mgr *downloader.MultiManager, sysLog interface {
+	WarnContext(context.Context, string, ...any)
+}) {
 	if database == nil || mgr == nil {
 		return
 	}
@@ -2470,7 +2480,9 @@ func loadDownloaderTagPoliciesFromDB(
 	database *db.DB,
 	_ *config.Manager,
 	mgr *downloader.MultiManager,
-	_ interface{ WarnContext(context.Context, string, ...any) },
+	_ interface {
+		WarnContext(context.Context, string, ...any)
+	},
 ) {
 	if mgr == nil {
 		return
@@ -2523,7 +2535,9 @@ func loadDownloaderTagPoliciesFromDB(
 	mgr.SetGlobalExcludeTags(globalExclude)
 }
 
-func loadMediaServersFromDB(ctx context.Context, database *db.DB, mgr *mediaserver.Manager, sysLog interface{ WarnContext(context.Context, string, ...any) }) {
+func loadMediaServersFromDB(ctx context.Context, database *db.DB, mgr *mediaserver.Manager, sysLog interface {
+	WarnContext(context.Context, string, ...any)
+}) {
 	if database == nil || mgr == nil {
 		return
 	}
@@ -2707,6 +2721,25 @@ func resolveEffectiveProxyURL(ctx context.Context, cfgMgr *config.Manager, datab
 		raw = "http://" + raw
 	}
 	return raw
+}
+
+// resolveEffectiveGitHubProxy 统一解析系统设置中的 GitHub 加速前缀（GITHUB_PROXY），
+// 优先读取配置管理器（DB Env:GITHUB_PROXY / GITHUB_PROXY / 进程环境变量，尊重 DB 显式清空）。
+func resolveEffectiveGitHubProxy(ctx context.Context, cfgMgr *config.Manager, database *db.DB) string {
+	if cfgMgr != nil {
+		return strings.TrimSpace(cfgMgr.GetString(ctx, "GITHUB_PROXY", ""))
+	}
+	if database != nil {
+		for _, k := range []string{"Env:GITHUB_PROXY", "GITHUB_PROXY"} {
+			if raw, ok, err := database.GetConfig(ctx, k); err == nil && ok {
+				if s, isStr := raw.(string); isStr {
+					return strings.TrimSpace(s)
+				}
+				return ""
+			}
+		}
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_PROXY"))
 }
 
 func isLoopbackHostname(host string) bool {
@@ -2962,7 +2995,9 @@ func loadGlobalDisabledSwitches(ctx context.Context, database *db.DB) map[string
 
 // loadNotifiersFromDB 从 systemconfig("Notifications") 加载全部已启用通知渠道并原子替换至 Dispatcher，
 // 同时同步渠道 switchs、NotificationSwitchs 与官方直连代理，返回首个已启用 TelegramClient 供 /api/v1/webhook/telegram 使用。
-func loadNotifiersFromDB(ctx context.Context, database *db.DB, dispatcher *notify.Dispatcher, sysLog interface{ WarnContext(context.Context, string, ...any) }, notifLog *slog.Logger) *notify.TelegramClient {
+func loadNotifiersFromDB(ctx context.Context, database *db.DB, dispatcher *notify.Dispatcher, sysLog interface {
+	WarnContext(context.Context, string, ...any)
+}, notifLog *slog.Logger) *notify.TelegramClient {
 	if database == nil || dispatcher == nil {
 		return nil
 	}
@@ -3489,7 +3524,7 @@ func bindNotificationEvents(bus *eventbus.Bus, database *db.DB, notifier *notify
 	unsubs := []func(){
 		bus.Subscribe(domain.EventSubscribeAdded, func(ctx context.Context, ev domain.Event) {
 			sub := extractSubscribePayload(ev.Payload)
-			if sub == nil {
+			if sub == nil || sub.SkipNotify {
 				return
 			}
 			titleYear := formatSubTitle(sub)
@@ -3723,6 +3758,7 @@ func bindConfigHotReload(
 	reloadMetadataFn func(context.Context),
 	msSnapshotSyncer *mediaServerSnapshotSyncer,
 	tgPollCtrl *telegramPollingController,
+	pluginMgr *pluginhost.Manager,
 ) func() {
 	if bus == nil {
 		return func() {}
@@ -3735,6 +3771,7 @@ func bindConfigHotReload(
 		reloadLex := false
 		reloadNotifiers := false
 		reloadMetadata := false
+		reloadPluginProxy := false
 		for _, key := range keys {
 			switch key {
 			case "Downloaders":
@@ -3759,6 +3796,7 @@ func bindConfigHotReload(
 			case "PROXY_HOST", "Env:PROXY_HOST":
 				reloadNotifiers = true
 				reloadMetadata = true
+				reloadPluginProxy = true
 			case "StructuredFilterProfiles":
 				if filterEngine != nil && database != nil {
 					filterEngine.SetProfiles(api.LoadStructuredFilterProfiles(ctx, database))
@@ -3799,6 +3837,9 @@ func bindConfigHotReload(
 		}
 		if reloadMetadata && reloadMetadataFn != nil {
 			reloadMetadataFn(ctx)
+		}
+		if reloadPluginProxy && pluginMgr != nil {
+			pluginMgr.RefreshProxyConfig()
 		}
 		if reloadLex && lexEngine != nil && database != nil {
 			lexEngine.UpdateOptions(api.LoadNeoLexOptions(ctx, database))
@@ -4041,7 +4082,9 @@ func parseStringListAny(raw any) []string {
 	return nil
 }
 
-func autoStartNeoWarpIfConfigured(ctx context.Context, database *db.DB, ctrl *neoWarpController, sysLog interface{ WarnContext(context.Context, string, ...any) }) {
+func autoStartNeoWarpIfConfigured(ctx context.Context, database *db.DB, ctrl *neoWarpController, sysLog interface {
+	WarnContext(context.Context, string, ...any)
+}) {
 	cfg := loadNeoWarpConfigFromDB(ctx, database)
 	if !cfg.Enabled || strings.TrimSpace(cfg.ListenAddr) == "" || strings.TrimSpace(cfg.UpstreamURL) == "" {
 		return
@@ -4067,7 +4110,9 @@ func loadNeoWarpConfigFromDB(ctx context.Context, database *db.DB) mediaproxy.Co
 }
 
 // syncNeoWarpFromConfig 根据最新持久化的 NeoWarpConfig 原子热启停 Neo-Warp 302 反代。
-func syncNeoWarpFromConfig(ctx context.Context, database *db.DB, ctrl *neoWarpController, sysLog interface{ WarnContext(context.Context, string, ...any) }) {
+func syncNeoWarpFromConfig(ctx context.Context, database *db.DB, ctrl *neoWarpController, sysLog interface {
+	WarnContext(context.Context, string, ...any)
+}) {
 	if ctrl == nil {
 		return
 	}
@@ -5513,7 +5558,7 @@ func (g *workflowTransferGateway) transferSingleFile(ctx context.Context, item w
 		media.Category = g.catMatcher.MatchMediaInfo(media)
 	}
 	dirPol := resolveDirectoryRuleForMediaSource(ctx, g.database, item.Path, media.Type, media.Category, g.defaultMediaRoot)
-	rel, relErr := buildStandardMediaRelPath(ctx, g.database, g.catMatcher, parsed, media, item.Path, g.renameHooks)
+	rel, relErr := buildStandardMediaRelPathWithFlags(ctx, g.database, g.catMatcher, parsed, media, item.Path, dirPol.HasFolderFlags, dirPol.UseTypeFolder, dirPol.UseCatFolder, g.renameHooks)
 	if relErr == nil && isBlurayDir {
 		partHint := ""
 		if parsed != nil {

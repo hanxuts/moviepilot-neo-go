@@ -76,7 +76,7 @@ function serializeSiteDraft(draft: SiteFormDraft | null, rateLimitEnabled: boole
 }
 
 const INLINE_COPY_BTN_CLS =
-  'mp-touch-target absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1'
+  'mp-touch-target absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1'
 
 // ==================== 1. 新增 / 编辑站点弹窗 ====================
 
@@ -253,17 +253,17 @@ export function SiteEditDialog({
                         </Badge>
                       )}
                       {latencyText && (
-                        <span className="text-[11px] tabular-nums text-[var(--fg-secondary)]">
+                        <span className="mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                           响应 {latencyText}
                         </span>
                       )}
                       {typeof stat?.consecutive_fails === 'number' && stat.consecutive_fails > 0 && (
-                        <span className="text-[11px] tabular-nums">
+                        <span className="mp-text-ui tabular-nums">
                           连续失败 {stat.consecutive_fails} 次
                         </span>
                       )}
                       {!stat && (
-                        <span className="text-[11px] text-[var(--fg-muted)]">尚无连通性检测记录</span>
+                        <span className="mp-text-ui text-[var(--fg-muted)]">尚无连通性检测记录</span>
                       )}
                     </div>
                     {stat?.circuit_open && editing.domain && onResetCircuit && (
@@ -280,7 +280,7 @@ export function SiteEditDialog({
                     )}
                   </div>
                   {stat?.last_error && (
-                    <div className="text-[11px] leading-4 break-all mp-privacy">
+                    <div className="mp-text-ui leading-4 break-all mp-privacy">
                       最近报错：{stat.last_error}
                     </div>
                   )}
@@ -288,7 +288,7 @@ export function SiteEditDialog({
               )}
 
               {/* 基础参数 */}
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-4">
                 <div className="sm:col-span-3">
                   <Label htmlFor={`${formId}-name`}>站点名称</Label>
                   <Input
@@ -308,7 +308,7 @@ export function SiteEditDialog({
                     className={fieldErrors.name ? 'border-[var(--status-err)] focus:border-[var(--status-err)]' : undefined}
                   />
                   {fieldErrors.name && (
-                    <p id={`${formId}-name-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-name-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {fieldErrors.name}
                     </p>
                   )}
@@ -357,7 +357,7 @@ export function SiteEditDialog({
                     )}
                   />
                   {fieldErrors.url && (
-                    <p id={`${formId}-url-error`} role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                    <p id={`${formId}-url-error`} role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                       {fieldErrors.url}
                     </p>
                   )}
@@ -413,7 +413,7 @@ export function SiteEditDialog({
               </div>
 
               {/* 凭据认证：Cookie / API（严守明文 + font-mono + .mp-privacy + 一键复制契约） */}
-              <div className="mp-well p-3.5 space-y-3">
+              <div className="mp-well p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <SegmentedControl
                     size="sm"
@@ -432,7 +432,7 @@ export function SiteEditDialog({
                         if (ok) toast.info('已复制 Cookie')
                         else toast.error('复制 Cookie 失败，请手动选中复制')
                       }}
-                      className="mp-touch-target text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1"
+                      className="mp-touch-target text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1"
                     >
                       <Copy className="h-3.5 w-3.5" />
                       复制 Cookie
@@ -529,7 +529,7 @@ export function SiteEditDialog({
               </div>
 
               {/* 访问频率流控（开关 1） */}
-              <div className="mp-well p-3.5">
+              <div className="mp-well p-4">
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor={`${formId}-rate-limit`}
@@ -580,7 +580,7 @@ export function SiteEditDialog({
               </div>
 
               {/* 独立开关区（齐平双列，开关 2~7 全部绑定 id/htmlFor；黑名单随表单统一落库） */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="mp-switch-card flex items-center justify-between h-9">
                   <label
                     htmlFor={`${formId}-is-active`}
@@ -735,27 +735,27 @@ export function SiteStatsDialog({
           <DialogTitle>站点数据统计</DialogTitle>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mp-privacy">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mp-privacy">
             <div className="mp-well p-3">
-              <div className="text-[11px] text-[var(--fg-muted)]">总上传</div>
+              <div className="mp-text-ui text-[var(--fg-muted)]">总上传</div>
               <div className="mt-1 text-base font-semibold text-[var(--status-ok)] tabular-nums">
                 {formatBytes(totals.upload)}
               </div>
             </div>
             <div className="mp-well p-3">
-              <div className="text-[11px] text-[var(--fg-muted)]">总下载</div>
+              <div className="mp-text-ui text-[var(--fg-muted)]">总下载</div>
               <div className="mt-1 text-base font-semibold text-[var(--status-info)] tabular-nums">
                 {formatBytes(totals.download)}
               </div>
             </div>
             <div className="mp-well p-3">
-              <div className="text-[11px] text-[var(--fg-muted)]">总做种数</div>
+              <div className="mp-text-ui text-[var(--fg-muted)]">总做种数</div>
               <div className="mt-1 text-base font-semibold text-[var(--fg-primary)] tabular-nums">
                 {totals.seeding}
               </div>
             </div>
             <div className="mp-well p-3">
-              <div className="text-[11px] text-[var(--fg-muted)]">保种体积</div>
+              <div className="mp-text-ui text-[var(--fg-muted)]">保种体积</div>
               <div className="mt-1 text-base font-semibold text-[var(--fg-primary)] tabular-nums">
                 {formatBytes(totals.seedingSize)}
               </div>
@@ -1009,7 +1009,7 @@ export function SiteImportDialog({
         }
       }
       if (created === 0 && failed > 0) {
-        toast.error(`导入失败：共 ${failed} 条全部写入失败，请检查配置格式或服务端状态后重试`)
+        toast.error(`${failed} 条站点导入失败，请检查格式后重试`)
         return
       }
       toast.success(`导入完成：新增 ${created}，跳过 ${skipped}${failed > 0 ? `，失败 ${failed}` : ''}`)

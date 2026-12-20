@@ -1233,15 +1233,15 @@ export default function MediaDetailPage() {
           </div>
 
           {/* 中信息区 */}
-          <div className="min-w-0 flex-1 flex flex-col items-center xl:items-start text-center xl:text-left gap-2.5">
+          <div className="min-w-0 flex-1 flex flex-col items-center xl:items-start text-center xl:text-left gap-3">
             {/* 已入库绿标与类型微标 */}
             <div className="flex flex-wrap items-center justify-center xl:justify-start gap-2">
               {existsInLibrary && (
                 <span
                   className={cn(
-                    'inline-flex items-center gap-1 h-[22px] px-2 rounded-full border text-[11px] font-semibold',
+                    'inline-flex items-center gap-1 h-[22px] px-2 rounded-full border mp-text-ui font-semibold',
                     hasBackdrop
-                      ? 'bg-[color-mix(in_srgb,var(--tone-emerald)_24%,var(--media-stage-bg))] border-[color-mix(in_srgb,var(--tone-emerald)_40%,transparent)] text-[color-mix(in_srgb,var(--tone-emerald)_52%,white)]'
+                      ? 'bg-[var(--media-stage-ok-soft)] border-[color-mix(in_srgb,var(--media-stage-ok)_40%,transparent)] text-[var(--media-stage-ok)]'
                       : 'bg-[var(--status-ok-soft)] border-[color-mix(in_srgb,var(--status-ok)_28%,transparent)] text-[var(--status-ok)]',
                   )}
                 >
@@ -1259,7 +1259,7 @@ export default function MediaDetailPage() {
               )}
               <span
                 className={cn(
-                  'inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] font-medium',
+                  'inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full mp-text-ui font-medium',
                   hasBackdrop ? 'bg-white/12 text-white/90' : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
                 )}
               >
@@ -1269,7 +1269,7 @@ export default function MediaDetailPage() {
               {certification && (
                 <span
                   className={cn(
-                    'inline-flex items-center h-[22px] px-2 rounded-full text-[11px] font-semibold tabular-nums',
+                    'inline-flex items-center h-[22px] px-2 rounded-full mp-text-ui font-semibold tabular-nums',
                     hasBackdrop ? 'bg-white/12 text-white/85' : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
                   )}
                 >
@@ -1280,11 +1280,11 @@ export default function MediaDetailPage() {
 
             {/* 片名 + 年份 */}
             <div className="flex flex-wrap items-baseline justify-center xl:justify-start gap-x-2.5 gap-y-1">
-              <h1 className="text-[23px] sm:text-[27px] font-bold tracking-[-0.02em] leading-tight">
+              <h1 className="mp-type-hero">
                 {media.title}
               </h1>
               {media.year && (
-                <span className={cn('text-[17px] font-medium tabular-nums', hasBackdrop ? 'text-white/65' : 'text-[var(--fg-muted)]')}>
+                <span className={cn('text-base font-medium tabular-nums', hasBackdrop ? 'text-white/65' : 'text-[var(--fg-muted)]')}>
                   ({media.year})
                 </span>
               )}
@@ -1403,8 +1403,12 @@ export default function MediaDetailPage() {
                 'mp-touch-target h-9 px-4 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 border transition-colors duration-150 cursor-pointer',
                 isSubscribed
                   ? heroSubHover
-                    ? 'bg-[var(--accent-soft)] border-[var(--tile-selected-border)] text-[var(--accent-text)]'
-                    : 'bg-[var(--status-ok-soft)] border-[color-mix(in_srgb,var(--status-ok)_42%,transparent)] text-[var(--status-ok)]'
+                    ? hasBackdrop
+                      ? 'bg-[color-mix(in_srgb,var(--accent-primary)_28%,var(--media-stage-bg))] border-[color-mix(in_srgb,var(--accent-primary)_48%,transparent)] text-[var(--media-stage-fg)]'
+                      : 'bg-[var(--accent-soft)] border-[var(--tile-selected-border)] text-[var(--accent-text)]'
+                    : hasBackdrop
+                      ? 'bg-[var(--media-stage-ok-soft)] border-[color-mix(in_srgb,var(--media-stage-ok)_42%,transparent)] text-[var(--media-stage-ok)]'
+                      : 'bg-[var(--status-ok-soft)] border-[color-mix(in_srgb,var(--status-ok)_42%,transparent)] text-[var(--status-ok)]'
                   : 'bg-[var(--accent-primary)] border-transparent text-[var(--accent-fg)] [box-shadow:var(--primary-btn-shadow)] hover:brightness-105',
               )}
             >
@@ -1452,10 +1456,10 @@ export default function MediaDetailPage() {
           {/* 剧情简介 + 主创网格 + 外链胶囊 */}
           <Well padding="none" className="p-[18px_20px] space-y-4">
             <div>
-              <h2 className="text-[13.5px] font-semibold text-[var(--fg-primary)] mb-2">剧情简介</h2>
+              <h2 className="text-sm font-semibold text-[var(--fg-primary)] mb-2">剧情简介</h2>
               <p
                 className={cn(
-                  'text-[13.5px] leading-[1.72] text-[var(--fg-secondary)]',
+                  'text-sm leading-[1.72] text-[var(--fg-secondary)]',
                   isLongOverview && !overviewExpanded && 'line-clamp-4 sm:line-clamp-none',
                 )}
               >
@@ -1476,12 +1480,12 @@ export default function MediaDetailPage() {
             {crewGroups.length > 0 && (
               <div className="pt-4 border-t border-[var(--mp-hairline)]">
                 <div
-                  className="grid gap-3.5"
+                  className="grid gap-4"
                   style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}
                 >
                   {crewGroups.map(group => (
                     <div key={group.role} className="min-w-0">
-                      <div className="text-[11px] font-medium text-[var(--fg-muted)]">{group.role}</div>
+                      <div className="mp-text-ui font-medium text-[var(--fg-muted)]">{group.role}</div>
                       <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[13px] font-medium text-[var(--fg-primary)]">
                         {group.members.map((m, idx) => {
                           const hasValidPersonId = isNavigablePersonId(m.id, m.name)
@@ -1539,7 +1543,7 @@ export default function MediaDetailPage() {
                     <Layers className="h-4 w-4 text-[var(--accent-text)]" />
                     <span>剧集组</span>
                   </div>
-                  <div className="flex gap-2.5 overflow-x-auto mp-no-scrollbar pb-1">
+                  <div className="flex gap-2 overflow-x-auto mp-no-scrollbar pb-1">
                     <button
                       type="button"
                       onClick={() => handleSelectEpisodeGroup('')}
@@ -1549,7 +1553,7 @@ export default function MediaDetailPage() {
                       )}
                     >
                       <div className="text-[13px] font-semibold text-[var(--fg-primary)] truncate">默认播出季</div>
-                      <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      <div className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                         {defaultSeasons.length} 季 · {defaultSeasons.reduce((a, s) => a + s.episode_count, 0)} 集
                       </div>
                     </button>
@@ -1564,7 +1568,7 @@ export default function MediaDetailPage() {
                         )}
                       >
                         <div className="text-[13px] font-semibold text-[var(--fg-primary)] truncate">{grp.name}</div>
-                        <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                        <div className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                           {grp.group_count} 组 · {grp.episode_count} 集
                         </div>
                       </button>
@@ -1627,7 +1631,7 @@ export default function MediaDetailPage() {
                               type="button"
                               aria-expanded={isOpen}
                               onClick={() => handleToggleSeason(season)}
-                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer flex-wrap sm:flex-nowrap"
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer flex-wrap sm:flex-nowrap"
                             >
                               {isOpen ? (
                                 <ChevronDown className="h-4 w-4 text-[var(--fg-muted)] shrink-0" />
@@ -1637,7 +1641,7 @@ export default function MediaDetailPage() {
                               <span className="text-xs font-semibold tabular-nums text-[var(--accent-text)] shrink-0">
                                 S{String(season.season_number).padStart(2, '0')}
                               </span>
-                              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                              <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                                 {season.name}
                               </span>
                               <Badge tone="neutral">{season.episode_count} 集</Badge>
@@ -1687,7 +1691,7 @@ export default function MediaDetailPage() {
 
                           {/* 展开单季逐集视图 */}
                           {isOpen && (
-                            <div className="border-t border-[var(--mp-hairline)] px-4 py-3 space-y-2.5">
+                            <div className="border-t border-[var(--mp-hairline)] px-4 py-3 space-y-3">
                               {(() => {
                                 const seasonOverview = stripHtmlToPlainText(season.overview)
                                 return seasonOverview ? (
@@ -1740,13 +1744,13 @@ export default function MediaDetailPage() {
                                             )}
                                             {ep.air_date && <Badge tone="neutral">{ep.air_date}</Badge>}
                                             {typeof ep.vote_average === 'number' && ep.vote_average > 0 && (
-                                              <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--tone-amber)] tabular-nums">
+                                              <span className="inline-flex items-center gap-0.5 mp-text-ui text-[var(--tone-amber)] tabular-nums">
                                                 <Star className="h-3 w-3 fill-current" />
                                                 {ep.vote_average.toFixed(1)}
                                               </span>
                                             )}
                                             {typeof ep.runtime === 'number' && ep.runtime > 0 && (
-                                              <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                                              <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                                                 {ep.runtime} 分钟
                                               </span>
                                             )}
@@ -1821,7 +1825,7 @@ export default function MediaDetailPage() {
                   </dt>
                   <dd className="text-[13px] font-medium text-[var(--fg-primary)] text-right break-all tabular-nums inline-flex items-center justify-end gap-1.5">
                     {row.badge && (
-                      <span className="px-1.5 h-[18px] rounded-[4px] bg-[var(--tile-bg)] text-[11px] font-semibold tabular-nums text-[var(--fg-secondary)] inline-flex items-center">
+                      <span className="px-1.5 h-[18px] rounded-[4px] bg-[var(--tile-bg)] mp-text-ui font-semibold tabular-nums text-[var(--fg-secondary)] inline-flex items-center">
                         {row.badge}
                       </span>
                     )}
@@ -1836,7 +1840,7 @@ export default function MediaDetailPage() {
 
       {/* 3. 演职员横滑轨道（2:3 肖像卡 + 姓名/角色 + 桌面端悬停翻页箭 + 头像破图兜底） */}
       {castList.length > 0 && (
-        <section className="space-y-2.5">
+        <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg-primary)]">演职员</h2>
             <span className="text-xs text-[var(--fg-muted)] tabular-nums">{castList.length} 人</span>
@@ -1864,7 +1868,7 @@ export default function MediaDetailPage() {
                 const subText = person.character || formatDepartmentLabel(person.known_for_department)
                 const cardContent = (
                   <>
-                    <div className="aspect-[2/3] w-full rounded-[10px] overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-hairline)] group-hover:border-[var(--border-strong)] transition-all flex items-center justify-center">
+                    <div className="aspect-[2/3] w-full rounded-[10px] overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-hairline)] group-hover:border-[var(--border-strong)] transition-[border-color] flex items-center justify-center">
                       {showAvatar ? (
                         <img
                           src={person.profile_path}
@@ -1884,14 +1888,14 @@ export default function MediaDetailPage() {
                     <div className="mt-2 text-center px-1">
                       <div
                         title={person.name}
-                        className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate group-hover:text-[var(--accent-text)] transition-colors"
+                        className="text-sm font-semibold text-[var(--fg-primary)] truncate group-hover:text-[var(--accent-text)] transition-colors"
                       >
                         {person.name}
                       </div>
                       {subText && (
                         <div
                           title={subText}
-                          className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate"
+                          className="mt-0.5 mp-text-ui text-[var(--fg-muted)] truncate"
                         >
                           {subText}
                         </div>

@@ -222,7 +222,6 @@ export function NetTestModal({ open, onOpenChange }: { open: boolean; onOpenChan
             <Wifi className="h-4 w-4 text-[var(--accent-text)]" />
             网络连通性测试
           </DialogTitle>
-          <DialogDescription>检测元数据服务、下载器、媒体服务器及外部接口连通性与耗时</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3 max-h-[64vh]">
           <Well padding="sm" className="flex items-center justify-between gap-3 flex-wrap">
@@ -263,7 +262,7 @@ export function NetTestModal({ open, onOpenChange }: { open: boolean; onOpenChan
             <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] divide-y divide-[var(--mp-hairline)] overflow-hidden">
               {rows.map(row => (
                 <div key={row.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span
                       className={cn(
                         'h-8 w-8 rounded-[8px] flex items-center justify-center shrink-0',
@@ -293,7 +292,7 @@ export function NetTestModal({ open, onOpenChange }: { open: boolean; onOpenChan
                       </div>
                       <div
                         className={cn(
-                          'mt-0.5 text-[11.5px] truncate',
+                          'mt-0.5 text-xs truncate',
                           row.status === 'fail' ? 'text-[var(--status-err)]' : 'text-[var(--fg-muted)]',
                         )}
                         title={row.message}
@@ -307,7 +306,7 @@ export function NetTestModal({ open, onOpenChange }: { open: boolean; onOpenChan
                     {typeof row.latencyMs === 'number' && (
                       <span
                         className={cn(
-                          'h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] text-[11.5px] font-semibold tabular-nums inline-flex items-center',
+                          'h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] mp-text-ui font-semibold tabular-nums inline-flex items-center',
                           getLatencyColorClass(row.latencyMs),
                         )}
                       >
@@ -549,11 +548,11 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
             <span>缓存管理</span>
             {!statsQ.isError && stats?.engine && <Badge tone="accent">{stats.engine}</Badge>}
           </DialogTitle>
-          <DialogDescription>查看实时内存缓存分桶命中率并按分区安全清理</DialogDescription>
+          <DialogDescription>清理缓存不影响数据库与已入库文件</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4 max-h-[68vh]">
           {statsQ.isLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {Array.from({ length: 4 }).map((_, i) => (
                 <Skeleton key={i} className="h-16 w-full rounded-[10px]" />
               ))}
@@ -563,7 +562,7 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
               获取缓存统计失败，请点击下方「刷新统计」重试。
             </InlineNote>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {[
                 {
                   label: onlyWeighted ? '边缘占用' : '缓存条目',
@@ -596,12 +595,12 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
                 },
               ].map(card => (
                 <Well key={card.label} padding="sm" className="space-y-1">
-                  <div className="text-[11px] text-[var(--fg-muted)]">{card.label}</div>
+                  <div className="mp-text-ui text-[var(--fg-muted)]">{card.label}</div>
                   <div className={cn('text-[16px] font-semibold tabular-nums truncate', card.tone)} title={card.value}>
                     {card.value}
                   </div>
                   {card.sub && (
-                    <div className="text-[11px] text-[var(--fg-muted)] tabular-nums truncate" title={card.sub}>
+                    <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums truncate" title={card.sub}>
                       {card.sub}
                     </div>
                   )}
@@ -615,7 +614,7 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[12px] font-semibold text-[var(--fg-secondary)]">分桶运行明细</span>
-                <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">{buckets.length} 个缓存桶</span>
+                <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">{buckets.length} 个缓存桶</span>
               </div>
               <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] divide-y divide-[var(--mp-hairline)] overflow-hidden">
                 {buckets.map(bucket => {
@@ -634,13 +633,13 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
                       className="px-3.5 py-2.5 flex items-center justify-between gap-2 sm:gap-3 flex-wrap sm:flex-nowrap"
                     >
                       <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                        <span className="text-[12.5px] font-medium text-[var(--fg-primary)] truncate">
+                        <span className="text-[13px] font-medium text-[var(--fg-primary)] truncate">
                           {bucket.label || bucket.name}
                         </span>
-                        <span className="text-[11px] font-mono text-[var(--fg-muted)] truncate">{bucket.name}</span>
+                        <span className="mp-text-ui font-mono text-[var(--fg-muted)] truncate">{bucket.name}</span>
                         {backendTag && <Badge tone="neutral">{backendTag}</Badge>}
                       </div>
-                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-3 gap-y-1 w-full sm:w-auto sm:shrink-0 text-[11.5px] tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-3 gap-y-1 w-full sm:w-auto sm:shrink-0 mp-text-ui tabular-nums">
                         <span className="text-[var(--fg-secondary)]" title="当前条目 / 容量">
                           {occupancy}
                         </span>
@@ -658,7 +657,7 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
                           {bHitPct}
                         </span>
                         <span
-                          className="text-[11px] text-[var(--fg-muted)] min-w-[54px] text-right"
+                          className="mp-text-ui text-[var(--fg-muted)] min-w-[54px] text-right"
                           title={`命中 ${bHits} / 未命中 ${bMisses}`}
                           aria-label={`命中 ${bHits} 次，未命中 ${bMisses} 次`}
                         >
@@ -689,7 +688,7 @@ export function CacheManagerModal({ open, onOpenChange }: { open: boolean; onOpe
                       <div id={scopeTitleId} className="text-[13px] font-semibold text-[var(--fg-primary)]">
                         {scope.label}
                       </div>
-                      <div className="mt-0.5 text-[11.5px] text-[var(--fg-muted)]">{scope.desc}</div>
+                      <div className="mt-0.5 text-xs text-[var(--fg-muted)]">{scope.desc}</div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                       {isConfirming ? (
@@ -870,7 +869,7 @@ export function ModuleHealthCheckPanel({ active }: { active: boolean }) {
 
   return (
     <div className="space-y-3">
-      <Well padding="sm" className="space-y-2.5">
+      <Well padding="sm" className="space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <span
@@ -897,23 +896,23 @@ export function ModuleHealthCheckPanel({ active }: { active: boolean }) {
         {/* 进度条 */}
         <div className="h-1.5 w-full rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
           <div
-            className="h-full rounded-full bg-[var(--accent-primary)] transition-all duration-300"
+            className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-300"
             style={{ width: `${progress}%` }}
           />
         </div>
 
         <div className="grid grid-cols-3 divide-x divide-[var(--mp-hairline)] text-center pt-1">
           <div>
-            <div className="text-[17px] font-semibold tabular-nums text-[var(--fg-primary)]">{modules.length}</div>
-            <div className="text-[11px] text-[var(--fg-muted)]">总模块</div>
+            <div className="text-base font-semibold tabular-nums text-[var(--fg-primary)]">{modules.length}</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">总模块</div>
           </div>
           <div>
-            <div className="text-[17px] font-semibold tabular-nums text-[var(--status-ok)]">{okCount}</div>
-            <div className="text-[11px] text-[var(--fg-muted)]">正常</div>
+            <div className="text-base font-semibold tabular-nums text-[var(--status-ok)]">{okCount}</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">正常</div>
           </div>
           <div>
-            <div className="text-[17px] font-semibold tabular-nums text-[var(--status-err)]">{errCount}</div>
-            <div className="text-[11px] text-[var(--fg-muted)]">异常</div>
+            <div className="text-base font-semibold tabular-nums text-[var(--status-err)]">{errCount}</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">异常</div>
           </div>
         </div>
       </Well>
@@ -934,7 +933,7 @@ export function ModuleHealthCheckPanel({ active }: { active: boolean }) {
                 mod.status === 'error' && 'bg-[color-mix(in_srgb,var(--status-err)_6%,transparent)]',
               )}
             >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <span className="shrink-0">
                   {mod.status === 'checking' ? (
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-text)]" />
@@ -950,7 +949,7 @@ export function ModuleHealthCheckPanel({ active }: { active: boolean }) {
                   <div className="text-[13px] font-semibold text-[var(--fg-primary)] truncate">{mod.name}</div>
                   <div
                     className={cn(
-                      'text-[11.5px] truncate',
+                      'text-xs truncate',
                       mod.status === 'error' ? 'text-[var(--status-err)]' : 'text-[var(--fg-muted)]',
                     )}
                     title={mod.message}
@@ -961,7 +960,7 @@ export function ModuleHealthCheckPanel({ active }: { active: boolean }) {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {typeof mod.latencyMs === 'number' && (
-                  <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">{mod.latencyMs}ms</span>
+                  <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">{mod.latencyMs}ms</span>
                 )}
                 <Badge
                   tone={

@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/4Nest/moviepilot-neo-go/internal/auth"
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
@@ -170,13 +171,30 @@ func (s *Server) handleSystemGlobal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, APIResponse{Success: true, Data: info})
 }
 
+func (s *Server) siteAuthSummary(ctx context.Context) (authenticated bool, authLevel int, primarySite string, managed bool) {
+	if s.deps.SiteChain != nil && s.deps.SiteChain.HasAuthManager() {
+		st := s.deps.SiteChain.AuthStatus()
+		return st.Authenticated, st.AuthLevel, strings.TrimSpace(st.PrimarySite), true
+	}
+	if s.deps.SiteAuth != nil {
+		lvl := s.deps.SiteAuth.AuthLevel(ctx)
+		return lvl >= 2, lvl, "", true
+	}
+	return true, 2, "", false
+}
+
 func (s *Server) handleSystemGlobalUser(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tvFmt := s.deps.Config.GetString(ctx, "TV_RENAME_FORMAT", "")
+	siteAuthenticated, siteAuthLevel, primarySite, siteAuthManaged := s.siteAuthSummary(ctx)
 	info := map[string]any{
-		"RECOGNIZE_SOURCE":            s.deps.Config.GetString(ctx, "RECOGNIZE_SOURCE", "themoviedb"),
-		"SEARCH_SOURCE":               s.deps.Config.GetString(ctx, "SEARCH_SOURCE", "themoviedb"),
+		"RECOGNIZE_SOURCE":             s.deps.Config.GetString(ctx, "RECOGNIZE_SOURCE", "themoviedb"),
+		"SEARCH_SOURCE":                s.deps.Config.GetString(ctx, "SEARCH_SOURCE", "themoviedb"),
 		"TV_RENAME_FORMAT_HAS_VARIANT": strings.Contains(tvFmt, "variant"),
+		"site_authenticated":           siteAuthenticated,
+		"site_auth_level":              siteAuthLevel,
+		"site_auth_primary_site":       primarySite,
+		"site_auth_managed":            siteAuthManaged,
 	}
 	writeJSON(w, http.StatusOK, APIResponse{Success: true, Data: info})
 }
@@ -246,6 +264,21 @@ func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if rawGHProxy, exists := normalizedEnv["GITHUB_PROXY"]; exists && rawGHProxy != nil {
+		ghProxyStr, ok := rawGHProxy.(string)
+		if !ok {
+			writeDetailError(w, http.StatusBadRequest, "GITHUB_PROXY 必须为字符串类型")
+			return
+		}
+		cleanGHProxy := strings.TrimSpace(ghProxyStr)
+		if cleanGHProxy != "" {
+			if err := validateStaticGitHubProxyPrefix(ctx, cleanGHProxy); err != nil {
+				writeDetailError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		normalizedEnv["GITHUB_PROXY"] = cleanGHProxy
 	}
 	succeeded, blocked, ignoredDeprecated, err := s.deps.Config.UpdateEnv(ctx, normalizedEnv)
 	if len(blocked) > 0 {
@@ -390,7 +423,8 @@ func (s *Server) readSettingValueForPrincipal(ctx context.Context, p *Principal,
 	}
 	if config.SensitiveReadBlocklist[normKey] || normKey == "APPPUSHCREDENTIALS" ||
 		normKey == "CLOUD115PENDINGRESUMES" || normKey == "CLOUD115UPLOADHASHCACHE" ||
-		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" {
+		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" ||
+		normKey == strings.ToUpper(auth.RevokedTokensConfigKey) {
 		return nil, http.StatusForbidden, "敏感安全配置不支持直接读取"
 	}
 	if config.IsDeprecatedKey(normKey) {
@@ -476,7 +510,8 @@ func (s *Server) handleSetSetting(w http.ResponseWriter, r *http.Request) {
 	}
 	if config.SensitiveWriteBlocklist[normKey] ||
 		normKey == "CLOUD115PENDINGRESUMES" || normKey == "CLOUD115UPLOADHASHCACHE" ||
-		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" {
+		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" ||
+		normKey == strings.ToUpper(auth.RevokedTokensConfigKey) {
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "修改受保护系统配置被拒绝",
 				"key", key,
@@ -1717,9 +1752,9 @@ func (s *Server) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRuleTestPK(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
-		ProfileName   string                           `json:"profile_name"`
-		Profile       *domain.StructuredFilterProfile  `json:"profile,omitempty"`
-		InlineProfile *domain.StructuredFilterProfile  `json:"inline_profile,omitempty"`
+		ProfileName   string                          `json:"profile_name"`
+		Profile       *domain.StructuredFilterProfile `json:"profile,omitempty"`
+		InlineProfile *domain.StructuredFilterProfile `json:"inline_profile,omitempty"`
 		Candidates    []struct {
 			Title       string  `json:"title"`
 			Subtitle    string  `json:"subtitle,omitempty"`
@@ -2992,6 +3027,47 @@ func (s *Server) handleGetSetupWizard(w http.ResponseWriter, r *http.Request) {
 		activeProfile = profiles[0].Name
 	}
 
+	siteAuthSummary := map[string]any{
+		"authenticated":   false,
+		"auth_level":      1,
+		"primary_site":    "",
+		"backup_site":     "",
+		"in_grace_mode":   false,
+		"sites":           map[string]any{},
+		"available_sites": []any{},
+	}
+	if s.deps.SiteChain != nil {
+		st := s.deps.SiteChain.AuthStatus()
+		authSites := s.deps.SiteChain.GetAuthSites()
+		avail := make([]map[string]any, 0, len(authSites))
+		for key, spec := range authSites {
+			avail = append(avail, map[string]any{
+				"key":   key,
+				"name":  spec.Name,
+				"label": spec.Name,
+			})
+		}
+		sort.Slice(avail, func(i, j int) bool {
+			return fmt.Sprint(avail[i]["key"]) < fmt.Sprint(avail[j]["key"])
+		})
+		siteAuthSummary = map[string]any{
+			"authenticated":    st.Authenticated,
+			"auth_level":       st.AuthLevel,
+			"primary_site":     st.PrimarySite,
+			"backup_site":      st.BackupSite,
+			"in_grace_mode":    st.InGraceMode,
+			"grace_until":      st.GraceUntil,
+			"last_verified_at": st.LastVerifiedAt,
+			"last_message":     st.LastMessage,
+			"sites":            authSites,
+			"available_sites":  avail,
+		}
+	} else if authenticated, authLevel, primarySite, managed := s.siteAuthSummary(ctx); managed {
+		siteAuthSummary["authenticated"] = authenticated
+		siteAuthSummary["auth_level"] = authLevel
+		siteAuthSummary["primary_site"] = primarySite
+	}
+
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
 		Data: map[string]any{
@@ -3007,6 +3083,7 @@ func (s *Server) handleGetSetupWizard(w http.ResponseWriter, r *http.Request) {
 				"tmdb_api_key_masked":     config.MaskSecretValue(rawTMDBKey),
 				"site_count":              siteCount,
 				"active_site_count":       activeSiteCount,
+				"site_auth":               siteAuthSummary,
 				"downloaders":             dlSummaries,
 				"media_servers":           msSummaries,
 				"directories":             dirSummaries,
@@ -3957,4 +4034,39 @@ func (s *Server) handleTestSetupWizardTarget(w http.ResponseWriter, r *http.Requ
 	default:
 		writeDetailError(w, http.StatusBadRequest, "不支持的测试目标类型")
 	}
+}
+
+// validateStaticGitHubProxyPrefix 对系统设置 GITHUB_PROXY 执行静态安全校验（零外网 DNS 依赖，防 URL 注入与明显内网 SSRF）。
+func validateStaticGitHubProxyPrefix(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("GITHUB_PROXY 必须是有效的 http:// 或 https:// 地址: %q", raw)
+	}
+	if u.User != nil {
+		return errors.New("GITHUB_PROXY 禁止包含用户名或密码凭据")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("GITHUB_PROXY 禁止包含查询参数或锚点片段")
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return errors.New("GITHUB_PROXY 安全策略拦截：禁止配置本机或内网域名")
+	}
+	if addr, perr := netip.ParseAddr(host); perr == nil {
+		unmapped := addr.Unmap()
+		if domain.IsBlockedExternalIP(ctx, net.IP(unmapped.AsSlice())) {
+			return fmt.Errorf("GITHUB_PROXY 安全策略拦截：目标地址 %s 属于受限内网/保留网段", unmapped.String())
+		}
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if domain.IsBlockedExternalIP(ctx, ip) {
+			return fmt.Errorf("GITHUB_PROXY 安全策略拦截：目标地址 %s 属于受限内网/保留网段", ip.String())
+		}
+		return nil
+	}
+	if domain.IsNonCanonicalNumericIPv4Host(host) {
+		return fmt.Errorf("GITHUB_PROXY 安全策略拦截：禁止非规范数字 IP 主机名 %q", u.Hostname())
+	}
+	return nil
 }

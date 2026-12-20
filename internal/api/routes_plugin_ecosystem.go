@@ -272,11 +272,14 @@ func (s *Server) handleListPluginRegistries(w http.ResponseWriter, r *http.Reque
 		writeDetailError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	effectiveProxy, proxySource := s.deps.PluginManager.GetEffectiveDownloadProxy(r.Context())
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"registries":     regs,
-			"download_proxy": proxy,
+			"registries":               regs,
+			"download_proxy":           proxy,
+			"effective_download_proxy": effectiveProxy,
+			"download_proxy_source":    proxySource,
 		},
 	})
 }
@@ -325,13 +328,16 @@ func (s *Server) handleAddOrUpdatePluginRegistry(w http.ResponseWriter, r *http.
 	}
 
 	regs, proxy, _ := s.deps.PluginManager.ListRegistries(ctx)
+	effectiveProxy, proxySource := s.deps.PluginManager.GetEffectiveDownloadProxy(ctx)
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
 		Message: "插件源设置已保存",
 		Data: map[string]any{
-			"registry":       added,
-			"registries":     regs,
-			"download_proxy": proxy,
+			"registry":                 added,
+			"registries":               regs,
+			"download_proxy":           proxy,
+			"effective_download_proxy": effectiveProxy,
+			"download_proxy_source":    proxySource,
 		},
 	})
 }
@@ -393,12 +399,15 @@ func (s *Server) handleDeletePluginRegistry(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	regs, proxy, _ := s.deps.PluginManager.ListRegistries(ctx)
+	effectiveProxy, proxySource := s.deps.PluginManager.GetEffectiveDownloadProxy(ctx)
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
 		Message: "插件源已移除",
 		Data: map[string]any{
-			"registries":     regs,
-			"download_proxy": proxy,
+			"registries":               regs,
+			"download_proxy":           proxy,
+			"effective_download_proxy": effectiveProxy,
+			"download_proxy_source":    proxySource,
 		},
 	})
 }

@@ -527,14 +527,14 @@ function OrderedRuleGroupPicker({
           {help && <FieldHelpTip label={label} summary={help.summary} recommended={help.recommended} />}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+          <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
             {value.length > 0 ? `${value.length}/${allOptions.length}` : hint || '不限'}
           </span>
           {!allSelected && allOptions.length > 1 && (
             <button
               type="button"
               onClick={() => onChange([...value, ...unselectedOptions])}
-              className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+              className="mp-text-ui font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               全选
             </button>
@@ -543,7 +543,7 @@ function OrderedRuleGroupPicker({
             <button
               type="button"
               onClick={() => onChange([])}
-              className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+              className="mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
             >
               清空
             </button>
@@ -604,19 +604,19 @@ function OrderedRuleGroupPicker({
                     className="h-3.5 w-3.5 text-[var(--fg-muted)]/60 group-hover:text-[var(--fg-secondary)] shrink-0 transition-colors"
                   />
                 )}
-                <span className="w-5 text-right text-[11px] font-semibold tabular-nums text-[var(--accent-text)] shrink-0">
+                <span className="w-5 text-right mp-text-ui font-semibold tabular-nums text-[var(--accent-text)] shrink-0">
                   {String(idx + 1).padStart(2, '0')}
                 </span>
                 <span className="font-medium text-[var(--fg-primary)] truncate shrink-0 max-w-[68%]" title={name}>
                   {name}
                 </span>
                 {meta?.isPreFilter ? (
-                  <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                     前置
                   </span>
                 ) : meta?.scopeLabel && meta.scopeLabel !== name ? (
                   <span
-                    className="text-[11px] text-[var(--fg-muted)] truncate flex-1 min-w-0 hidden sm:inline"
+                    className="mp-text-ui text-[var(--fg-muted)] truncate flex-1 min-w-0 hidden sm:inline"
                     title={meta.scopeLabel}
                   >
                     {meta.scopeLabel}
@@ -670,7 +670,7 @@ function OrderedRuleGroupPicker({
       {unselectedOptions.length > 0 && (
         <div className="px-3 py-2 border-t border-[var(--mp-hairline)] bg-[var(--bg-surface)]/45">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[var(--fg-muted)] mr-0.5 shrink-0">添加：</span>
+            <span className="mp-text-ui text-[var(--fg-muted)] mr-0.5 shrink-0">添加：</span>
             {unselectedOptions.map(name => (
               <button
                 key={name}
@@ -1964,7 +1964,16 @@ export default function SettingsPage() {
       const mergedDirs = directories.map((d, i) => {
         const key = directoryStableKeys[i]
         const dirtyDraft = key ? dirtyDirDrafts[key] : undefined
-        return dirtyDraft ? { ...dirtyDraft, priority: i } : { ...d, priority: i }
+        const source = dirtyDraft || d
+        return {
+          ...source,
+          priority: i,
+          library_type_folder: Boolean(source.library_type_folder !== false),
+          library_category_folder: Boolean(source.library_category_folder !== false),
+          renaming: Boolean(source.renaming !== false),
+          scraping: Boolean(source.scraping !== false),
+          notify: Boolean(source.notify !== false),
+        }
       })
       tasks.push(
         persistSettingKey('Directories', mergedDirs, '').then(ok => {
@@ -2302,7 +2311,15 @@ export default function SettingsPage() {
     dirKey?: string,
   ): Promise<boolean> => {
     const nextList = [...directories]
-    nextList[idx] = { ...nextDir, priority: idx }
+    nextList[idx] = {
+      ...nextDir,
+      priority: idx,
+      library_type_folder: Boolean(nextDir.library_type_folder !== false),
+      library_category_folder: Boolean(nextDir.library_category_folder !== false),
+      renaming: Boolean(nextDir.renaming !== false),
+      scraping: Boolean(nextDir.scraping !== false),
+      notify: Boolean(nextDir.notify !== false),
+    }
     const ok = await persistSettingKey('Directories', nextList, `已保存目录 ${nextDir.name}`, `dir-${idx}`)
     if (ok) {
       setDirectories(nextList)
@@ -2860,14 +2877,14 @@ export default function SettingsPage() {
             setJumpHighlightIdx(0)
           }}
           aria-label="清空配置搜索"
-          className="mp-touch-target absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer"
+          className="mp-touch-target absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       ) : (
         <kbd
           aria-hidden="true"
-          className="pointer-events-none hidden sm:inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 h-5 min-w-5 px-1 rounded bg-[var(--tile-bg)] text-[11px] font-mono text-[var(--fg-muted)]"
+          className="pointer-events-none hidden sm:inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 h-5 min-w-5 px-1 rounded-md bg-[var(--tile-bg)] mp-text-ui font-mono text-[var(--fg-muted)]"
         >
           /
         </kbd>
@@ -2905,13 +2922,13 @@ export default function SettingsPage() {
                   >
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[var(--fg-primary)] truncate">{entry.title}</div>
-                      <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate">{entry.subtitle}</div>
+                      <div className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">{entry.subtitle}</div>
                       {entry.envKeys.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {entry.envKeys.slice(0, 3).map(k => (
                             <span
                               key={k}
-                              className="px-1.5 py-0.2 rounded bg-[var(--tile-bg)] font-mono text-[11px] text-[var(--fg-secondary)]"
+                              className="px-1.5 py-0.2 rounded-md bg-[var(--tile-bg)] font-mono mp-text-ui text-[var(--fg-secondary)]"
                             >
                               {k}
                             </span>
@@ -2942,7 +2959,7 @@ export default function SettingsPage() {
           role="alert"
           className="rounded-[12px] border border-[var(--status-err)]/30 bg-[var(--status-err-soft)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
-          <div className="flex items-start gap-2.5 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="h-4 w-4 text-[var(--status-err)] shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-0.5">
               <div className="text-[13px] font-semibold text-[var(--fg-primary)]">
@@ -3042,7 +3059,7 @@ export default function SettingsPage() {
                             generateRandomApiToken()
                           }
                         }}
-                        className="h-6 w-6 mp-touch-target rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
+                        className="h-6 w-6 mp-touch-target rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
                       </button>
@@ -3091,7 +3108,7 @@ export default function SettingsPage() {
                 </Button>
               }
             >
-              <div className="space-y-3.5">
+              <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <Label htmlFor="setting-tslm-endpoint">网关地址</Label>
@@ -3153,6 +3170,7 @@ export default function SettingsPage() {
                       max={1}
                       value={cfg.tslm_confidence}
                       onValueChange={v => setField('tslm_confidence', v)}
+                      className="min-h-[36px] sm:min-h-0"
                     />
                   </div>
                 </div>
@@ -3176,7 +3194,7 @@ export default function SettingsPage() {
           </div>
 
           {/* 行 2：下载器 | 媒体服务器 */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
             <SettingSectionCard
               id="sec-system-downloaders"
               icon={<Download />}
@@ -3237,7 +3255,7 @@ export default function SettingsPage() {
               icon={<Tv />}
               tone="ok"
               title="媒体服务器"
-              subtitle="实例增删与排序即时生效；下方防抖窗口随底栏统一保存"
+              subtitle="下方防抖窗口随底栏统一保存"
               instant={!dirtyFlags.mediaservers}
               count={mediaServers.length}
               dirty={dirtyFlags.mediaservers}
@@ -3310,7 +3328,7 @@ export default function SettingsPage() {
                     />
                   </div>
                   <p className="text-xs text-[var(--fg-muted)] sm:pb-1.5">
-                    Emby 同步删除与 Plex 局部刷新在对应服务器卡片内配置。
+                    同步删除与局部刷新请在各服务器卡片内配置
                   </p>
                 </div>
               </div>
@@ -3442,7 +3460,7 @@ export default function SettingsPage() {
                 </Button>
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {directories.map((dir, idx) => {
                   const dirKey = directoryStableKeys[idx]
                   return (
@@ -3680,7 +3698,7 @@ export default function SettingsPage() {
                         <span
                           aria-hidden={!active || undefined}
                           className={cn(
-                            'h-4 w-4 rounded text-[11px] tabular-nums inline-flex items-center justify-center shrink-0 transition-colors',
+                            'h-4 w-4 rounded-md mp-text-ui tabular-nums inline-flex items-center justify-center shrink-0 transition-colors',
                             active
                               ? 'bg-[var(--accent-primary)] text-white'
                               : 'border border-[var(--border-strong)] text-transparent',
@@ -3795,7 +3813,7 @@ export default function SettingsPage() {
                         <span
                           aria-hidden={!active || undefined}
                           className={cn(
-                            'h-4 w-4 rounded text-[11px] tabular-nums inline-flex items-center justify-center shrink-0 transition-colors',
+                            'h-4 w-4 rounded-md mp-text-ui tabular-nums inline-flex items-center justify-center shrink-0 transition-colors',
                             active
                               ? 'bg-[var(--accent-primary)] text-white'
                               : 'border border-[var(--border-strong)] text-transparent',
@@ -4116,7 +4134,7 @@ export default function SettingsPage() {
           >
             <div className="space-y-4">
               {/* 1. 分类自动填充规则列表 */}
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <div className="flex items-center gap-1.5">
                   <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">分类自动填充规则</div>
                   <FieldHelpTip
@@ -4185,13 +4203,13 @@ export default function SettingsPage() {
                             tags.map(tag => (
                               <span
                                 key={tag}
-                                className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] text-[11px] text-[var(--fg-secondary)] max-w-full truncate"
+                                className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] mp-text-ui text-[var(--fg-secondary)] max-w-full truncate"
                               >
                                 {tag}
                               </span>
                             ))
                           ) : (
-                            <span className="text-[11px] text-[var(--fg-muted)]">无覆盖项</span>
+                            <span className="mp-text-ui text-[var(--fg-muted)]">无覆盖项</span>
                           )}
                         </div>
                       </div>
@@ -4217,7 +4235,7 @@ export default function SettingsPage() {
               </div>
 
               {/* 2. 下载后自动回填（对齐原版 SubscribeDownloadBackfill：选中即生效，全取消即关闭） */}
-              <div className="pt-3 border-t border-[var(--mp-hairline)] space-y-2.5">
+              <div className="pt-3 border-t border-[var(--mp-hairline)] space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5">
                     <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">下载后自动回填</div>
@@ -4228,14 +4246,14 @@ export default function SettingsPage() {
                     />
                     <span
                       className={cn(
-                        'text-[11px] font-medium leading-none transition-colors',
+                        'mp-text-ui font-medium leading-none transition-colors',
                         instantSavedMap.backfill ? 'text-[var(--status-ok)]' : 'text-[var(--fg-muted)]',
                       )}
                     >
                       {instantSavedMap.backfill ? '✓ 已保存' : '即时生效'}
                     </span>
                   </div>
-                  <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                  <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                     {backfillFields.length > 0 ? `已选 ${backfillFields.length}/${SUBSCRIBE_BACKFILL_OPTIONS.length}` : '未开启'}
                   </span>
                 </div>
@@ -4261,7 +4279,7 @@ export default function SettingsPage() {
                     )
                   })}
                 </div>
-                <p className="text-[11px] text-[var(--fg-muted)] leading-5">
+                <p className="text-xs text-[var(--fg-muted)] leading-5">
                   同时开启流媒体平台和制作组时，将按标题先后顺序一并写入订阅的「包含」条件；仅对非洗版剧集生效且不覆盖已有设置。
                 </p>
               </div>
@@ -4369,10 +4387,10 @@ export default function SettingsPage() {
                       className="group mp-tile text-left min-h-[70px] px-3.5 py-3 cursor-pointer flex flex-col justify-between gap-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-semibold text-[var(--fg-primary)]">{meta.label}</span>
+                        <span className="text-sm font-semibold text-[var(--fg-primary)]">{meta.label}</span>
                         <Badge tone="neutral">{meta.variables.length} 变量</Badge>
                       </div>
-                      <div className="font-mono text-[11px] text-[var(--fg-secondary)] truncate bg-[var(--bg-surface)]/70 px-2 py-1 rounded">
+                      <div className="font-mono mp-text-ui text-[var(--fg-secondary)] truncate bg-[var(--bg-surface)]/70 px-2 py-1 rounded-md">
                         {entry?.title_template || meta.defaultTitle}
                       </div>
                     </button>
@@ -4401,7 +4419,7 @@ export default function SettingsPage() {
                   >
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[var(--fg-primary)]">{item.label}</div>
-                      <div className="text-[11px] text-[var(--fg-muted)]">{item.desc}</div>
+                      <div className="text-xs text-[var(--fg-muted)]">{item.desc}</div>
                     </div>
                     <SegmentedControl
                       size="sm"
@@ -4491,17 +4509,17 @@ export default function SettingsPage() {
               </Button>
             }
           >
-            <div className="space-y-3.5">
+            <div className="space-y-4">
               {(schedulesQ.data || []).length === 0 ? (
                 <div className="mp-well px-4 py-6 text-center text-xs text-[var(--fg-muted)]">暂无运行中的定时作业</div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                   {(schedulesQ.data || []).map(job => (
                     <div
                       key={job.id}
-                      className="mp-well px-3 py-2.5 flex items-center justify-between gap-2.5 min-w-0 hover:bg-[var(--tile-hover-bg)] transition-colors"
+                      className="mp-well px-3 py-2.5 flex items-center justify-between gap-2 min-w-0 hover:bg-[var(--tile-hover-bg)] transition-colors"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <StatusDot
                           status={job.status === 'running' ? 'accent' : 'ok'}
                           pulse={job.status === 'running'}
@@ -4511,7 +4529,7 @@ export default function SettingsPage() {
                             {job.name}
                           </div>
                           <div
-                            className="mt-0.5 text-[11px] text-[var(--fg-muted)] tabular-nums truncate"
+                            className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums truncate"
                             title={job.next_run}
                           >
                             {job.next_run || '—'}
@@ -4537,7 +4555,7 @@ export default function SettingsPage() {
                 <div className="space-y-2 pt-2 border-t border-[var(--mp-hairline)]">
                   <div className="flex items-center justify-between px-0.5">
                     <span className="text-xs font-medium text-[var(--fg-muted)]">最近执行记录</span>
-                    <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                    <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                       最近 {(scheduleHistoryQ.data || []).length} 条
                     </span>
                   </div>
@@ -4556,7 +4574,7 @@ export default function SettingsPage() {
                         <div
                           key={`${row.id ?? row.job_id ?? idx}-${idx}`}
                           className={cn(
-                            'mp-well px-3 py-2 flex items-center justify-between gap-2.5 text-xs min-w-0',
+                            'mp-well px-3 py-2 flex items-center justify-between gap-2 text-xs min-w-0',
                             failed && 'bg-[color-mix(in_srgb,var(--status-err)_6%,transparent)]',
                           )}
                         >
@@ -4570,13 +4588,13 @@ export default function SettingsPage() {
                                 {displayJobName}
                               </div>
                               {failed && row.error && (
-                                <div className="truncate text-[11px] text-[var(--status-err)]" title={row.error}>
+                                <div className="truncate mp-text-ui text-[var(--status-err)]" title={row.error}>
                                   {row.error}
                                 </div>
                               )}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                          <div className="flex items-center gap-2 shrink-0 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                             {typeof row.duration_ms === 'number' && <span>{row.duration_ms}ms</span>}
                             <span>{row.finished_at || row.started_at || '—'}</span>
                           </div>
@@ -4626,7 +4644,7 @@ export default function SettingsPage() {
                 点击右上角「运行自检」开始检测系统连通性
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {(healthModulesQ.data || []).map(mod => {
                   const st = moduleCheckMap[mod.id]
                   const status = st?.status || 'idle'
@@ -4634,13 +4652,13 @@ export default function SettingsPage() {
                     <div
                       key={mod.id}
                       className={cn(
-                        'mp-well px-3 py-2.5 flex items-center justify-between gap-2.5 min-w-0 transition-colors',
+                        'mp-well px-3 py-2.5 flex items-center justify-between gap-2 min-w-0 transition-colors',
                         status === 'error'
                           ? 'bg-[color-mix(in_srgb,var(--status-err)_6%,transparent)]'
                           : 'hover:bg-[var(--tile-hover-bg)]',
                       )}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span className="shrink-0">
                           {status === 'checking' ? (
                             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-text)]" />
@@ -4658,7 +4676,7 @@ export default function SettingsPage() {
                           </div>
                           <div
                             className={cn(
-                              'mt-0.5 text-[11px] truncate',
+                              'mt-0.5 mp-text-ui truncate',
                               status === 'error' ? 'text-[var(--status-err)]' : 'text-[var(--fg-muted)]',
                             )}
                             title={st?.message || (mod.configured ? '待检测' : '未配置')}
@@ -4669,7 +4687,7 @@ export default function SettingsPage() {
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {typeof st?.latencyMs === 'number' && (
-                          <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                          <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                             {st.latencyMs}ms
                           </span>
                         )}

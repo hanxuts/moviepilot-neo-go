@@ -37,12 +37,13 @@
 
 | 层级 | 字号 / 行高 | 字重 / 字距 | 标准类名 / 组件 | 使用场景 |
 | --- | --- | --- | --- | --- |
+| Hero 展示标题 | `24px` / `32px` | `700` / `-0.02em` | `.mp-type-hero` | 仅影视/人物详情页 Hero 主标题 |
 | 页面主标题（H1） | `20px` / `28px` | `600` / `-0.02em` | `PageHeader`（`text-[20px] font-semibold tracking-[-0.02em] leading-7`） | 仅主站顶层页面（插件页由宿主渲染，插件内部**禁止**再写 `<h1>`） |
-| 弹窗/抽屉标题 | `16px` / `24px` | `600` / `-0.01em` | `DialogTitle` | `Dialog`、`Drawer` 标题 |
-| 分区标题（H2） | `13.5px` / `20px` | `600` / `-0.01em` | `SectionHeader` | 卡片内部分组头、插件区块头 |
-| 正文与控件 | `13px` / `20px` | `400`（激活/按钮 `500`） | `text-[13px]`（`Button` / `Input` / `SettingRow`） | 列表主文本、输入值、按钮文案 |
-| 表单标签与说明 | `12px` / `18px` | `Label` `500`，说明 `400` | `Label`、`text-xs` | 字段标签、副标题、空态描述 |
-| 功能微标与表头 | `11px` / `16px` | `500` | `.mp-text-ui`、`Badge`、`DataTable` 表头 | 胶囊标签、状态微标、表头 |
+| 弹窗/抽屉标题 | `16px` / `24px` | `600` / `-0.01em` | `DialogTitle` / `text-base` | `Dialog`、`Drawer` 标题 |
+| 分区标题（H2） | `14px` / `20px` | `600` / `-0.01em` | `SectionHeader` / `text-sm` | 卡片内部分组头、插件区块头、卡片主标题 |
+| 正文与控件 | `13px` / `20px` | `400`（激活/按钮 `500`） | `text-[13px]` / `.mp-text-body` | 列表主文本、输入值、按钮文案 |
+| 表单标签与说明 | `12px` / `18px` | `Label` `500`，说明 `400` | `Label`、`text-xs` | 字段标签、副标题、空态描述、错误提示 |
+| 功能微标与表头 | `11px` / `16px` | `500` | `.mp-text-ui`、`Badge`、`DataTable` 表头 | 胶囊标签、状态微标、表头、时间戳 |
 | 指标数值 | `20px` / `28px` | `600` + `tabular-nums` | `MetricTile` | KPI 概览大数（必须 `tabular-nums`） |
 | 等宽代码/日志 | `12px` / `20px` | `400` + `font-mono` | `CodeBlock`、`font-mono text-xs` | Cron、正则、Webhook URL、路径、ID |
 
@@ -64,7 +65,7 @@
 | 卡片网格（KPI / 规则 / 表单双列） | `gap-3`（紧凑） / `gap-4`（标准表单） | `12px` / `16px` |
 | 工具栏 / 按钮组 / 操作行水平间距 | `gap-2` | `8px` |
 | 徽章组 / 芯片组 / 图标+文字间距 | `gap-1.5` | `6px` |
-| L2 卡片内边距 | `<Surface padding="md">`（标准 `16px/20px`）、`<Surface padding="sm">`（紧凑 `14px`） | `14px`–`20px` |
+| L2 卡片内边距 | `<Surface padding="md">`（标准 `16px/20px`）、`<Surface padding="sm">`（紧凑 `16px`） | `16px`–`20px` |
 | L3 凹槽内边距 | `<Well padding="sm">`（`12px`）、`<Well padding="md">`（`16px`） | `12px` / `16px` |
 
 ---

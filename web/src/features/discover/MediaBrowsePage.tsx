@@ -84,7 +84,7 @@ function BrowsePersonCard({ person, fallbackSource }: { person: PersonItem; fall
 
   return (
     <Link to={href} className="group flex flex-col w-full select-none">
-      <div className="relative aspect-[2/3] w-full rounded-[12px] overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] group-hover:-translate-y-0.5 group-hover:border-[var(--border-strong)] group-hover:[box-shadow:var(--card-hover-shadow)] transition-all duration-200 flex items-center justify-center">
+      <div className="relative aspect-[2/3] w-full rounded-[12px] overflow-hidden bg-[var(--surface-recessed)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] group-hover:-translate-y-0.5 group-hover:border-[var(--border-strong)] group-hover:[box-shadow:var(--card-hover-shadow)] transition-[transform,border-color,box-shadow] duration-200 flex items-center justify-center">
         {avatarUrl && !imgFailed ? (
           <img
             src={avatarUrl}
@@ -104,14 +104,14 @@ function BrowsePersonCard({ person, fallbackSource }: { person: PersonItem; fall
       <div className="mt-2 px-0.5 text-center">
         <div
           title={name}
-          className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate group-hover:text-[var(--accent-text)] transition-colors"
+          className="text-sm font-semibold text-[var(--fg-primary)] truncate group-hover:text-[var(--accent-text)] transition-colors"
         >
           {name}
         </div>
         {subtitle && (
           <div
             title={subtitle}
-            className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate"
+            className="mt-0.5 mp-text-ui text-[var(--fg-muted)] truncate"
           >
             {subtitle}
           </div>
@@ -249,6 +249,7 @@ export default function MediaBrowsePage() {
       {/* 仅在搜索路由渲染数据源切换 HeaderTab；榜单「更多」路由不展示无关切源栏 */}
       {isMediaSearchRoute && (
         <HeaderTab
+          heading={false}
           items={BROWSE_SOURCE_TABS}
           value={source}
           onChange={handleSourceChange}
@@ -264,8 +265,8 @@ export default function MediaBrowsePage() {
       )}
 
       {/* 简洁标题行 + 结果数徽章（榜单路由展示榜单名与返回推荐入口） */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           {!isMediaSearchRoute && (
             <Button
               size="sm"

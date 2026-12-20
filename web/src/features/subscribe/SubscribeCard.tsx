@@ -246,7 +246,7 @@ export function SubscribeCard({
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]'
 
   const menuGroupLabelClass =
-    'px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-[var(--fg-muted)] select-none'
+    'px-2.5 pt-1.5 pb-1 mp-text-ui font-medium text-[var(--fg-muted)] select-none'
 
   const renderDesktopActionMenu = () => (
     <DropdownMenu>
@@ -377,7 +377,7 @@ export function SubscribeCard({
       <div className="space-y-4">
         {/* 置顶高频操作 */}
         <div className="space-y-1">
-          <div className="px-3 text-[11px] font-medium text-[var(--fg-muted)]">快捷操作</div>
+          <div className="px-3 mp-text-ui font-medium text-[var(--fg-muted)]">快捷操作</div>
           <button
             type="button"
             onClick={() => runMobileSheetAction(() => onOpenDecision(sub))}
@@ -411,7 +411,7 @@ export function SubscribeCard({
 
         {/* 追踪与详情 */}
         <div className="space-y-1 pt-2 border-t border-[var(--border-subtle)]">
-          <div className="px-3 text-[11px] font-medium text-[var(--fg-muted)]">追踪与详情</div>
+          <div className="px-3 mp-text-ui font-medium text-[var(--fg-muted)]">追踪与详情</div>
           {onForceReSearch && (
             <button
               type="button"
@@ -477,7 +477,7 @@ export function SubscribeCard({
 
         {/* 维护与危险操作 */}
         <div className="space-y-1 pt-2 border-t border-[var(--border-subtle)]">
-          <div className="px-3 text-[11px] font-medium text-[var(--fg-muted)]">维护</div>
+          <div className="px-3 mp-text-ui font-medium text-[var(--fg-muted)]">维护</div>
           <button
             type="button"
             onClick={() => runMobileSheetAction(() => onToggleState(sub))}
@@ -697,7 +697,7 @@ export function SubscribeCard({
                   ) : hasBestVersion ? (
                     <span
                       className={cn(
-                        'pointer-events-auto inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] border text-[11px] font-medium leading-none text-white min-w-0 max-w-full',
+                        'pointer-events-auto inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] border mp-text-ui font-medium leading-none text-white min-w-0 max-w-full',
                         isBestVersionFull
                           ? 'bg-[var(--media-pill-hover-bg)] border-white/28'
                           : 'bg-[var(--media-pill-bg)] border-white/16',
@@ -711,7 +711,7 @@ export function SubscribeCard({
                 </div>
 
                 {lastUpdateText && (
-                  <span className="inline-flex items-center gap-1 rounded-[5px] bg-[var(--media-pill-bg)] border border-white/14 px-1.5 py-0.5 text-[11px] font-medium text-white/90 tabular-nums shrink-0 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1 rounded-[5px] bg-[var(--media-pill-bg)] border border-white/14 px-1.5 py-0.5 mp-text-ui font-medium text-white/90 tabular-nums shrink-0 whitespace-nowrap">
                     <Download className="h-2.5 w-2.5" />
                     {lastUpdateText}
                   </span>
@@ -723,10 +723,10 @@ export function SubscribeCard({
                 <div className="text-[13px] font-semibold leading-[1.3] text-white line-clamp-2 [text-shadow:0_1px_3px_rgba(0,0,0,0.88)]">
                   <span>{sub.name}</span>
                   {seasonBadge && (
-                    <span className="ml-1 text-[11px] font-medium tabular-nums text-white/80">{seasonBadge}</span>
+                    <span className="ml-1 mp-text-ui font-medium tabular-nums text-white/80">{seasonBadge}</span>
                   )}
                   {showMultiVersion && (
-                    <span className="ml-1 inline-flex items-center gap-0.5 rounded-[5px] bg-[var(--media-pill-hover-bg)] border border-white/16 px-1 text-[11px] font-semibold text-white align-middle">
+                    <span className="ml-1 inline-flex items-center gap-0.5 rounded-[5px] bg-[var(--media-pill-hover-bg)] border border-white/16 px-1 mp-text-ui font-semibold text-white align-middle">
                       <Layers className="h-2.5 w-2.5" />
                       {enabledVersions.length}
                     </span>
@@ -785,7 +785,7 @@ export function SubscribeCard({
                     {isSearching ? (
                       <span
                         title={`后台${searchBadgeLabel}`}
-                        className="pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] bg-[var(--status-info-soft)] text-[11px] font-medium text-[var(--status-info)] leading-none tabular-nums min-w-0 max-w-full"
+                        className="pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] bg-[var(--status-info-soft)] mp-text-ui font-medium text-[var(--status-info)] leading-none tabular-nums min-w-0 max-w-full"
                       >
                         <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin shrink-0" />
                         <span className="truncate">{searchBadgeLabel}</span>
@@ -793,7 +793,7 @@ export function SubscribeCard({
                     ) : inFlightRange.short ? (
                       <span
                         title={`在途 ${inFlightRange.full}`}
-                        className="pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--status-info-soft)] text-[11px] font-medium text-[var(--status-info)] leading-none tabular-nums min-w-0 max-w-full"
+                        className="pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--status-info-soft)] mp-text-ui font-medium text-[var(--status-info)] leading-none tabular-nums min-w-0 max-w-full"
                       >
                         <span className="truncate">在途 {inFlightRange.short}</span>
                       </span>
@@ -801,7 +801,7 @@ export function SubscribeCard({
                       <span
                         title={countdownTooltip}
                         className={cn(
-                          'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--tile-bg)] text-[11px] leading-none tabular-nums min-w-0 max-w-full',
+                          'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--tile-bg)] mp-text-ui leading-none tabular-nums min-w-0 max-w-full',
                           isAiringToday ? 'text-[var(--fg-primary)] font-medium' : 'text-[var(--fg-secondary)]',
                         )}
                       >
@@ -812,7 +812,7 @@ export function SubscribeCard({
                     {!isSearching && inFlightRange.short && countdownText && roundsCount === 0 && (
                       <span
                         title={countdownTooltip}
-                        className="pointer-events-auto inline-flex items-center gap-0.5 text-[11px] leading-none text-[var(--fg-muted)] tabular-nums min-w-0 shrink"
+                        className="pointer-events-auto inline-flex items-center gap-0.5 mp-text-ui leading-none text-[var(--fg-muted)] tabular-nums min-w-0 shrink"
                       >
                         <Clock className="h-2.5 w-2.5 shrink-0" />
                         <span className="truncate">{countdownText}</span>
@@ -829,7 +829,7 @@ export function SubscribeCard({
                       title={`查看决策追踪卡 (${roundsCount})`}
                       aria-label={`查看决策追踪卡 (${roundsCount})`}
                       className={cn(
-                        'pointer-events-auto mp-touch-target inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[11px] font-medium text-[var(--fg-primary)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+                        'pointer-events-auto mp-touch-target inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] mp-text-ui font-medium text-[var(--fg-primary)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-colors',
                         focusRingClass,
                       )}
                     >
@@ -938,7 +938,7 @@ export function SubscribeCard({
           >
             <span
               title="拖拽排序"
-              className="h-[22px] px-1.5 rounded-[5px] bg-[var(--sub-card-pill-bg)] border border-[var(--sub-card-pill-border)] text-[var(--sub-card-fg)] inline-flex items-center gap-0.5 text-[11px] pointer-events-none"
+              className="h-[22px] px-1.5 rounded-[5px] bg-[var(--sub-card-pill-bg)] border border-[var(--sub-card-pill-border)] text-[var(--sub-card-fg)] inline-flex items-center gap-0.5 mp-text-ui pointer-events-none"
             >
               <GripVertical className="h-3 w-3" />
               拖动
@@ -997,7 +997,7 @@ export function SubscribeCard({
           {/* 第 1 段：海报 + 年份/状态 + 2行片名 + 规则组与备注 */}
           <div
             className={cn(
-              'flex items-center gap-2.5 min-h-[72px] shrink-0 pr-[58px]',
+              'flex items-center gap-2 min-h-[72px] shrink-0 pr-[58px]',
               (batchMode || sortMode) && 'pl-6',
             )}
           >
@@ -1018,7 +1018,7 @@ export function SubscribeCard({
               <div className="flex items-center gap-1.5 min-w-0 h-[18px] shrink-0 overflow-hidden">
                 <StatusDot status={stateMeta.dot} pulse={stateMeta.pulse} />
                 {sub.year && (
-                  <span className="text-[11px] font-medium text-[var(--sub-card-fg-secondary)] tabular-nums leading-none shrink-0">
+                  <span className="mp-text-ui font-medium text-[var(--sub-card-fg-secondary)] tabular-nums leading-none shrink-0">
                     {sub.year}
                   </span>
                 )}
@@ -1026,7 +1026,7 @@ export function SubscribeCard({
                   <span
                     title={stateMeta.badgeText}
                     className={cn(
-                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] text-[11px] font-medium leading-none border min-w-0 max-w-full',
+                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] mp-text-ui font-medium leading-none border min-w-0 max-w-full',
                       stateMeta.isHold
                         ? 'bg-[var(--sub-card-warn-bg)] border-[var(--sub-card-warn-border)] text-[var(--sub-card-warn-fg)]'
                         : stateMeta.isPaused
@@ -1043,7 +1043,7 @@ export function SubscribeCard({
                 {isSearching && (
                   <span
                     title={`后台${searchBadgeLabel}`}
-                    className="pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-info-bg)] border border-[var(--sub-card-info-border)] text-[11px] font-medium text-[var(--sub-card-info-fg)] leading-none min-w-0 max-w-full"
+                    className="pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-info-bg)] border border-[var(--sub-card-info-border)] mp-text-ui font-medium text-[var(--sub-card-info-fg)] leading-none min-w-0 max-w-full"
                   >
                     <Loader2 aria-hidden="true" className="h-2.5 w-2.5 animate-spin shrink-0" />
                     <span className="truncate">{searchBadgeLabel}</span>
@@ -1058,7 +1058,7 @@ export function SubscribeCard({
               >
                 <span>{sub.name}</span>
                 {seasonBadge && (
-                  <span className="ml-1.5 text-[11px] font-medium tabular-nums text-[var(--sub-card-fg-secondary)]">{seasonBadge}</span>
+                  <span className="ml-1.5 mp-text-ui font-medium tabular-nums text-[var(--sub-card-fg-secondary)]">{seasonBadge}</span>
                 )}
               </div>
 
@@ -1069,7 +1069,7 @@ export function SubscribeCard({
                     <span
                       title={`过滤规则组：${filterGroups.join('、')}`}
                       className={cn(
-                        'pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-chip-bg)] border border-[var(--sub-card-chip-border)] text-[11px] leading-none text-[var(--sub-card-fg-secondary)] min-w-0',
+                        'pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-chip-bg)] border border-[var(--sub-card-chip-border)] mp-text-ui leading-none text-[var(--sub-card-fg-secondary)] min-w-0',
                         userNote ? 'max-w-[55%] shrink-0' : 'max-w-full',
                       )}
                     >
@@ -1082,7 +1082,7 @@ export function SubscribeCard({
                   {userNote && (
                     <span
                       title={privacyMode ? undefined : userNote}
-                      className="pointer-events-auto min-w-0 flex-1 text-[11px] leading-[18px] text-[var(--sub-card-fg-muted)] truncate mp-privacy"
+                      className="pointer-events-auto min-w-0 flex-1 mp-text-ui leading-[18px] text-[var(--sub-card-fg-muted)] truncate mp-privacy"
                     >
                       备注：{userNote}
                     </span>
@@ -1110,7 +1110,7 @@ export function SubscribeCard({
                     <span
                       title={countdownTooltip}
                       className={cn(
-                        'pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] border text-[11px] leading-none tabular-nums min-w-0 max-w-full',
+                        'pointer-events-auto inline-flex items-center gap-1 h-[18px] px-1.5 rounded-[4px] border mp-text-ui leading-none tabular-nums min-w-0 max-w-full',
                         isAiringToday
                           ? 'bg-[var(--sub-card-chip-bg)] border-[var(--sub-card-chip-border)] text-[var(--sub-card-fg)] font-medium'
                           : 'bg-[var(--sub-card-chip-bg)] border-[var(--sub-card-chip-border)] text-[var(--sub-card-fg-secondary)]',
@@ -1133,7 +1133,7 @@ export function SubscribeCard({
                       title={`查看决策追踪卡 (${roundsCount})`}
                       aria-label={`查看决策追踪卡 (${roundsCount})`}
                       className={cn(
-                        'pointer-events-auto inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--sub-card-chip-bg)] hover:bg-[var(--sub-card-chip-hover-bg)] border border-[var(--sub-card-chip-border)] text-[11px] font-medium text-[var(--sub-card-fg)] tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                        'pointer-events-auto inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--sub-card-chip-bg)] hover:bg-[var(--sub-card-chip-hover-bg)] border border-[var(--sub-card-chip-border)] mp-text-ui font-medium text-[var(--sub-card-fg)] tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                         focusRingClass,
                       )}
                     >
@@ -1145,13 +1145,13 @@ export function SubscribeCard({
               </div>
             )}
 
-            <div className="h-[18px] flex items-center justify-between gap-1.5 text-[11px] text-[var(--sub-card-fg-muted)] min-w-0">
+            <div className="h-[18px] flex items-center justify-between gap-1.5 mp-text-ui text-[var(--sub-card-fg-muted)] min-w-0">
               <div className="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
                 {hasBestVersion && (
                   <span
                     title={bestVersionTooltip}
                     className={cn(
-                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] border text-[11px] font-medium leading-none whitespace-nowrap shrink-0',
+                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] border mp-text-ui font-medium leading-none whitespace-nowrap shrink-0',
                       isBestVersionFull
                         ? 'bg-[var(--sub-card-warn-bg)] border-[var(--sub-card-warn-border)] text-[var(--sub-card-warn-fg)]'
                         : 'bg-[var(--sub-card-chip-bg)] border-[var(--sub-card-chip-border)] text-[var(--sub-card-fg-secondary)]',
@@ -1165,7 +1165,7 @@ export function SubscribeCard({
                 {inFlightRange.short && (
                   <span
                     title={`在途 ${inFlightRange.full}`}
-                    className="pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-info-bg)] border border-[var(--sub-card-info-border)] text-[11px] font-medium text-[var(--sub-card-info-fg)] leading-none tabular-nums min-w-0 max-w-[136px]"
+                    className="pointer-events-auto inline-flex items-center h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-info-bg)] border border-[var(--sub-card-info-border)] mp-text-ui font-medium text-[var(--sub-card-info-fg)] leading-none tabular-nums min-w-0 max-w-[136px]"
                   >
                     <span className="truncate">在途 {inFlightRange.short}</span>
                   </span>
@@ -1180,7 +1180,7 @@ export function SubscribeCard({
                     }}
                     title={`已启用 ${enabledVersions.length} 个版本，已完成 ${completedVersionCount} 个（点击管理多版本）`}
                     className={cn(
-                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-chip-bg)] hover:bg-[var(--sub-card-chip-hover-bg)] border border-[var(--sub-card-chip-border)] text-[11px] font-semibold text-[var(--sub-card-fg)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+                      'pointer-events-auto inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--sub-card-chip-bg)] hover:bg-[var(--sub-card-chip-hover-bg)] border border-[var(--sub-card-chip-border)] mp-text-ui font-semibold text-[var(--sub-card-fg)] tabular-nums whitespace-nowrap shrink-0 cursor-pointer transition-colors',
                       focusRingClass,
                     )}
                   >

@@ -323,10 +323,10 @@ export function SubscribeCategoryRuleModal({
 
           <DialogBody className="space-y-4">
             {/* 1. 适用分类 */}
-            <section className="mp-well p-3.5 space-y-3">
+            <section className="mp-well p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--fg-primary)]">适用分类</span>
-                <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                   已选 {draft.categories.length} 个二级分类
                 </span>
               </div>
@@ -376,10 +376,10 @@ export function SubscribeCategoryRuleModal({
             </section>
 
             {/* 2. 资源规格与过滤条件 */}
-            <section className="mp-well p-3.5 space-y-3">
+            <section className="mp-well p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--fg-primary)]">资源规格与过滤条件</span>
-                <span className="text-[11px] text-[var(--fg-muted)]">留空项沿用订阅默认</span>
+                <span className="mp-text-ui text-[var(--fg-muted)]">留空项沿用订阅默认</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -427,7 +427,7 @@ export function SubscribeCategoryRuleModal({
                     className={cn('font-mono text-xs', includeError && 'border-[var(--status-err)]')}
                   />
                   {includeError && (
-                    <p className="mt-1 text-[11px] text-[var(--status-err)] flex items-center gap-1">
+                    <p className="mt-1 text-xs text-[var(--status-err)] flex items-center gap-1">
                       <AlertCircle className="h-3 w-3 shrink-0" />
                       <span className="truncate">{includeError}</span>
                     </p>
@@ -447,7 +447,7 @@ export function SubscribeCategoryRuleModal({
                     className={cn('font-mono text-xs', excludeError && 'border-[var(--status-err)]')}
                   />
                   {excludeError && (
-                    <p className="mt-1 text-[11px] text-[var(--status-err)] flex items-center gap-1">
+                    <p className="mt-1 text-xs text-[var(--status-err)] flex items-center gap-1">
                       <AlertCircle className="h-3 w-3 shrink-0" />
                       <span className="truncate">{excludeError}</span>
                     </p>
@@ -461,7 +461,7 @@ export function SubscribeCategoryRuleModal({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">订阅站点</div>
-                    <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                    <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                       {selectedSites.length > 0 ? `已选 ${selectedSites.length} 站` : '跟随系统默认'}
                     </span>
                   </div>
@@ -499,7 +499,7 @@ export function SubscribeCategoryRuleModal({
                                   <span
                                     key={id}
                                     className={cn(
-                                      'inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-md text-[11px] font-medium max-w-full',
+                                      'inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-md mp-text-ui font-medium max-w-full',
                                       inactive
                                         ? 'bg-[var(--tile-bg)] text-[var(--fg-muted)]'
                                         : 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
@@ -513,7 +513,7 @@ export function SubscribeCategoryRuleModal({
                                         e.stopPropagation()
                                         toggleSite(id)
                                       }}
-                                      className="h-3.5 w-3.5 rounded hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
+                                      className="h-3.5 w-3.5 rounded-md hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
                                     >
                                       <X className="h-2.5 w-2.5" />
                                     </button>
@@ -521,7 +521,7 @@ export function SubscribeCategoryRuleModal({
                                 )
                               })}
                               {selectedSites.length > 3 && (
-                                <span className="inline-flex items-center h-[22px] px-1.5 rounded-md text-[11px] tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+                                <span className="inline-flex items-center h-[22px] px-1.5 rounded-md mp-text-ui tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
                                   +{selectedSites.length - 3}
                                 </span>
                               )}
@@ -537,7 +537,7 @@ export function SubscribeCategoryRuleModal({
                                 e.stopPropagation()
                                 setDraft(prev => (prev ? { ...prev, sites: undefined } : prev))
                               }}
-                              className="h-5 w-5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
+                              className="h-5 w-5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -563,7 +563,7 @@ export function SubscribeCategoryRuleModal({
                             onClick={() =>
                               setDraft(prev => (prev ? { ...prev, sites: sites.filter(s => !s.public).map(s => s.id) } : prev))
                             }
-                            className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
+                            className="px-2 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
                           >
                             仅 PT
                           </button>
@@ -572,7 +572,7 @@ export function SubscribeCategoryRuleModal({
                             onClick={() =>
                               setDraft(prev => (prev ? { ...prev, sites: sites.filter(s => Boolean(s.public)).map(s => s.id) } : prev))
                             }
-                            className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
+                            className="px-2 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] cursor-pointer"
                           >
                             仅公开站
                           </button>
@@ -580,7 +580,7 @@ export function SubscribeCategoryRuleModal({
                             <button
                               type="button"
                               onClick={() => setDraft(prev => (prev ? { ...prev, sites: undefined } : prev))}
-                              className="ml-auto px-1.5 py-0.5 rounded-md text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                              className="ml-auto px-1.5 py-0.5 rounded-md mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                             >
                               清空
                             </button>
@@ -599,7 +599,7 @@ export function SubscribeCategoryRuleModal({
                             .map(group => (
                               <div key={group.label || 'all'} className="space-y-0.5">
                                 {group.label && (
-                                  <div className="px-2 pt-1 pb-0.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                                  <div className="px-2 pt-1 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">
                                     {group.label}（{group.items.length}）
                                   </div>
                                 )}
@@ -633,7 +633,7 @@ export function SubscribeCategoryRuleModal({
                                         <span className="truncate">{site.name}</span>
                                       </span>
                                       {site.domain && (
-                                        <span className="text-[11px] text-[var(--fg-muted)] truncate max-w-[100px]">
+                                        <span className="mp-text-ui text-[var(--fg-muted)] truncate max-w-[100px]">
                                           {site.domain}
                                         </span>
                                       )}
@@ -644,7 +644,7 @@ export function SubscribeCategoryRuleModal({
                             ))
                         )}
                       </div>
-                      <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+                      <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between mp-text-ui text-[var(--fg-muted)]">
                         <span>{selectedSites.length > 0 ? `已选 ${selectedSites.length} 站` : '留空跟随系统默认'}</span>
                         <button
                           type="button"
@@ -664,7 +664,7 @@ export function SubscribeCategoryRuleModal({
                     <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">
                       过滤规则组（可多选）
                     </div>
-                    <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                    <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                       {selectedGroups.length > 0 ? `已选 ${selectedGroups.length} 组` : '跟随全局默认'}
                     </span>
                   </div>
@@ -697,9 +697,9 @@ export function SubscribeCategoryRuleModal({
                               {selectedGroups.slice(0, 3).map((name, idx) => (
                                 <span
                                   key={name}
-                                  className="inline-flex items-center gap-1 h-[22px] pl-1.5 pr-1 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
+                                  className="inline-flex items-center gap-1 h-[22px] pl-1.5 pr-1 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
                                 >
-                                  <span className="text-[11px] tabular-nums opacity-80">{idx + 1}.</span>
+                                  <span className="mp-text-ui tabular-nums opacity-80">{idx + 1}.</span>
                                   <span className="truncate">{name}</span>
                                   <button
                                     type="button"
@@ -708,14 +708,14 @@ export function SubscribeCategoryRuleModal({
                                       e.stopPropagation()
                                       toggleFilterGroup(name)
                                     }}
-                                    className="h-3.5 w-3.5 rounded hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
+                                    className="h-3.5 w-3.5 rounded-md hover:bg-black/15 inline-flex items-center justify-center cursor-pointer shrink-0"
                                   >
                                     <X className="h-2.5 w-2.5" />
                                   </button>
                                 </span>
                               ))}
                               {selectedGroups.length > 3 && (
-                                <span className="inline-flex items-center h-[22px] px-1.5 rounded-md text-[11px] tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+                                <span className="inline-flex items-center h-[22px] px-1.5 rounded-md mp-text-ui tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
                                   +{selectedGroups.length - 3}
                                 </span>
                               )}
@@ -731,7 +731,7 @@ export function SubscribeCategoryRuleModal({
                                 e.stopPropagation()
                                 setDraft(prev => (prev ? { ...prev, filter_groups: undefined } : prev))
                               }}
-                              className="h-5 w-5 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
+                              className="h-5 w-5 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -787,7 +787,7 @@ export function SubscribeCategoryRuleModal({
                                   </span>
                                 </span>
                                 {active && (
-                                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
+                                  <span className="mp-text-ui px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums shrink-0">
                                     #{orderIdx + 1}
                                   </span>
                                 )}
@@ -796,7 +796,7 @@ export function SubscribeCategoryRuleModal({
                           })
                         )}
                       </div>
-                      <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+                      <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between mp-text-ui text-[var(--fg-muted)]">
                         <span>{selectedGroups.length > 0 ? `已选 ${selectedGroups.length} 组` : '留空跟随全局默认'}</span>
                         <button
                           type="button"
@@ -813,7 +813,7 @@ export function SubscribeCategoryRuleModal({
             </section>
 
             {/* 3. 下载目标 */}
-            <section className="mp-well p-3.5 space-y-3">
+            <section className="mp-well p-4 space-y-3">
               <span className="text-xs font-semibold text-[var(--fg-primary)] block">下载目标</span>
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
                 <div className="sm:col-span-4">
@@ -854,7 +854,7 @@ export function SubscribeCategoryRuleModal({
                           </Button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="w-72 p-1.5 space-y-0.5">
-                          <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                          <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">
                             已配置下载目录
                           </div>
                           {directoryPresets.map(dir => (
@@ -868,7 +868,7 @@ export function SubscribeCategoryRuleModal({
                               className="w-full px-2 py-1.5 rounded-md text-left hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
                             >
                               <div className="text-xs font-medium text-[var(--fg-primary)] truncate">{dir.label}</div>
-                              <div className="text-[11px] font-mono text-[var(--fg-muted)] truncate">{dir.path}</div>
+                              <div className="mp-text-ui font-mono text-[var(--fg-muted)] truncate">{dir.path}</div>
                             </button>
                           ))}
                         </PopoverContent>

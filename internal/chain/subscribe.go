@@ -301,6 +301,7 @@ type SubscribeRecord struct {
 	UserNote            string                     `json:"user_note,omitempty"`
 	InFlightEpisodes    []int                      `json:"in_flight_episodes,omitempty"`
 	SearchStatus        string                     `json:"search_status,omitempty"` // "" | "queued" | "running"（运行期内存态，不落库）
+	SkipNotify          bool                       `json:"-"`                       // 运行期内存态：为 true 时跳过核心 subscribeAdded 默认通知，不落库也不暴露到 API JSON
 	Date                string                     `json:"date,omitempty"`
 	LastUpdate          string                     `json:"last_update,omitempty"`
 }
@@ -2346,8 +2347,8 @@ func (c *SubscribeChain) ResolveSeasonEpisodeCount(ctx context.Context, sub *Sub
 // 规则：
 //   - 无活跃订阅（排除暂停 S / 待定 P）：返回空切片与 hasActive=false，调用方跳过 RSS 抓取；
 //   - 每个活跃订阅收集自身 Sites 与启用多版本规则 Sites：
-//     * 若未限制站点：回退并入全部 globalRSSSiteIDs（若全局未配置则返回 nil 表示抓取全部启用 RSS 站点）；
-//     * 若指定了站点：当全局 globalRSSSiteIDs 非空时取交集，交集为空则回退全局 globalRSSSiteIDs；全局为空则直接并入该订阅站点。
+//   - 若未限制站点：回退并入全部 globalRSSSiteIDs（若全局未配置则返回 nil 表示抓取全部启用 RSS 站点）；
+//   - 若指定了站点：当全局 globalRSSSiteIDs 非空时取交集，交集为空则回退全局 globalRSSSiteIDs；全局为空则直接并入该订阅站点。
 func CollectSubscribedRSSSiteIDs(subs []*SubscribeRecord, globalRSSSiteIDs []int64) (siteIDs []int64, hasActive bool) {
 	globalSet := make(map[int64]struct{}, len(globalRSSSiteIDs))
 	for _, id := range globalRSSSiteIDs {
@@ -9549,9 +9550,9 @@ func (c *SubscribeChain) hasActiveDerivativeLease(subID int64, now time.Time) bo
 }
 
 // shouldDeferArchiveForVariants 判断开启衍生变体的订阅在正片集齐后是否应暂缓自动归档：
-// 1) 存在任意活跃衍生变体在途租约时，严禁提前归档；
-// 2) 首次观测到正片集齐时写入 Note["main_completed_at"] 锚点并保留 DefaultVariantGracePeriod 宽限期，
-//    宽限期内继续保留活跃订阅以便捕捉随后发布的 Pure/Plus/Special 等衍生内容。
+//  1. 存在任意活跃衍生变体在途租约时，严禁提前归档；
+//  2. 首次观测到正片集齐时写入 Note["main_completed_at"] 锚点并保留 DefaultVariantGracePeriod 宽限期，
+//     宽限期内继续保留活跃订阅以便捕捉随后发布的 Pure/Plus/Special 等衍生内容。
 func (c *SubscribeChain) shouldDeferArchiveForVariants(sub *SubscribeRecord, now time.Time) (bool, string) {
 	if sub == nil || !sub.IncludeVariants {
 		return false, ""

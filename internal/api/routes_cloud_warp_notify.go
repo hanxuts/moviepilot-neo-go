@@ -715,6 +715,34 @@ func (s *Server) handleCloudOfflineTasks(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// resolveCloud115OfflineSavePathCID 将用户显式指定的自定义保存路径解析为非根 115 目录 CID。
+// 任何解析失败均返回明确错误，绝不静默回退到默认目录。
+func (s *Server) resolveCloud115OfflineSavePathCID(ctx context.Context, cleanPath string) (string, error) {
+	if s.deps.Cloud115 == nil {
+		return "", errors.New("115 客户端未初始化")
+	}
+	if s.deps.Cloud115.HasOpenAPIChannel() {
+		folder, ferr := s.deps.Cloud115.EnsureFolder(ctx, cleanPath)
+		if ferr != nil {
+			return "", fmt.Errorf("定位或创建 115 离线保存目录失败: %w", ferr)
+		}
+		if folder == nil || !folder.IsDir {
+			return "", fmt.Errorf("离线保存目录 %s 不是有效的 115 文件夹", cleanPath)
+		}
+		normCID, isRoot, valid := parseCloud115TargetCID(folder.FileID)
+		if !valid || isRoot {
+			return "", fmt.Errorf("无法解析 115 离线保存目录 %s 的有效 CID，请重新选择子目录", cleanPath)
+		}
+		return normCID, nil
+	}
+	if cached := s.lookupCloud115CachedNode(ctx, cleanPath); cached != nil && cached.IsDir {
+		if normCID, isRoot, valid := parseCloud115TargetCID(cached.RemoteFileID); valid && !isRoot {
+			return normCID, nil
+		}
+	}
+	return "", fmt.Errorf("当前仅启用 115 Cookie 通道且未缓存目录 %s，请先在目录选择器中浏览目标目录或配置 115 OpenAPI", cleanPath)
+}
+
 func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Cloud115 == nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "115 客户端未初始化"})
@@ -723,6 +751,7 @@ func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request
 	var req struct {
 		URL       string   `json:"url"`
 		URLs      []string `json:"urls"`
+		SavePath  string   `json:"save_path"`
 		WPPathID  string   `json:"wp_path_id"`
 		WPPath    string   `json:"wp_path"`
 		TargetCID string   `json:"target_cid"`
@@ -745,46 +774,45 @@ func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// 严格解析离线落地目录 CID（修复历史参数错位：优先 wp_path_id -> wp_path -> 兼容 target_cid -> 默认 u115 下载目录）
+	// 前置严格校验自定义路径与目录 CID（非法输入统一返回 400 Bad Request，绝不触发远端 115 API 调用）
 	wpPathID := strings.TrimSpace(req.WPPathID)
 	targetCID := strings.TrimSpace(req.TargetCID)
+	rawSavePath := strings.TrimSpace(req.SavePath)
+	if rawSavePath == "" {
+		rawSavePath = strings.TrimSpace(req.WPPath)
+	}
+	cleanedSavePath := ""
+	if rawSavePath != "" {
+		cleaned, validPath := sanitizeCloudShareTargetPath(rawSavePath)
+		if !validPath || cleaned == "" || cleaned == "/" {
+			writeDetailError(w, http.StatusBadRequest, "离线保存目录路径非法，请填写合法的 115 子目录路径（不能为根目录或包含 .. / 控制字符）")
+			return
+		}
+		cleanedSavePath = cleaned
+	}
+
+	// 解析离线落地目录 CID：
+	// 优先级：显式合法 wp_path_id > 自定义 save_path/wp_path（严格解析，失败即报错绝不静默回退） > 兼容 target_cid > 系统默认 u115 下载目录
 	if wpPathID != "" {
 		normCID, isRoot, valid := parseCloud115TargetCID(wpPathID)
 		if !valid || isRoot {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "离线保存目录 CID 无效，请选择具体子目录"})
+			writeDetailError(w, http.StatusBadRequest, "离线保存目录 CID 无效，请选择具体子目录")
 			return
 		}
 		wpPathID = normCID
-	} else if rawPath := strings.TrimSpace(req.WPPath); rawPath != "" {
-		cleaned, validPath := sanitizeCloudShareTargetPath(rawPath)
-		if !validPath || cleaned == "" || cleaned == "/" {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "离线保存目录路径非法，请选择具体子目录"})
+	} else if cleanedSavePath != "" {
+		resolvedCID, rerr := s.resolveCloud115OfflineSavePathCID(r.Context(), cleanedSavePath)
+		if rerr != nil {
+			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: rerr.Error()})
 			return
 		}
-		if s.deps.Cloud115.HasOpenAPIChannel() {
-			folder, ferr := s.deps.Cloud115.EnsureFolder(r.Context(), cleaned)
-			if ferr != nil || folder == nil || !folder.IsDir {
-				msg := "定位或创建 115 离线保存目录失败"
-				if ferr != nil {
-					msg += ": " + ferr.Error()
-				}
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: msg})
-				return
-			}
-			if normCID, isRoot, valid := parseCloud115TargetCID(folder.FileID); valid && !isRoot {
-				wpPathID = normCID
-			}
-		} else if cached := s.lookupCloud115CachedNode(r.Context(), cleaned); cached != nil && cached.IsDir {
-			if normCID, isRoot, valid := parseCloud115TargetCID(cached.RemoteFileID); valid && !isRoot {
-				wpPathID = normCID
-			}
-		}
+		wpPathID = resolvedCID
 	} else if targetCID != "" {
 		if normCID, isRoot, valid := parseCloud115TargetCID(targetCID); valid && !isRoot {
 			wpPathID = normCID
 			targetCID = normCID
 		} else {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "目标目录 CID 无效"})
+			writeDetailError(w, http.StatusBadRequest, "目标目录 CID 无效")
 			return
 		}
 	} else if defPath := s.defaultCloud115OfflineDownloadPath(r.Context()); defPath != "" {
@@ -819,6 +847,9 @@ func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request
 	s.scheduleDelayedOfflineSync(10 * time.Second)
 
 	msg := "已提交 115 离线任务"
+	if cleanedSavePath != "" {
+		msg = "已提交 115 离线任务至 " + cleanedSavePath
+	}
 	if len(failed) > 0 {
 		msg = "部分离线任务提交成功（" + strconv.Itoa(len(results)) + "/" + strconv.Itoa(len(links)) + "）"
 	}
@@ -1044,21 +1075,34 @@ func (s *Server) defaultCloud115ShareTargetPath(ctx context.Context) string {
 	return fallbackLibrary
 }
 
-// sanitizeCloudShareTargetPath 在规范化前拒绝 HTTP(S) URL、控制字符、.. 穿越段与纯空白路径段。
+const (
+	maxCloudTargetPathBytes    = 1024
+	maxCloudTargetSegmentBytes = 255
+)
+
+// sanitizeCloudShareTargetPath 在规范化前拒绝 HTTP(S) URL、控制字符、过长路径、.. 穿越段与纯空白路径段。
 func sanitizeCloudShareTargetPath(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", true
 	}
+	if len(trimmed) > maxCloudTargetPathBytes {
+		return "", false
+	}
 	if domain.AssertNotHTTPURL(trimmed) != nil {
 		return "", false
 	}
-	if strings.ContainsAny(trimmed, "\x00\r\n") || domain.HasDotDotSegment(trimmed) {
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	if domain.HasDotDotSegment(trimmed) {
 		return "", false
 	}
 	slashed := strings.ReplaceAll(trimmed, "\\", "/")
 	for _, seg := range strings.Split(slashed, "/") {
-		if seg != "" && strings.TrimSpace(seg) == "" {
+		if seg != "" && (strings.TrimSpace(seg) == "" || len(seg) > maxCloudTargetSegmentBytes) {
 			return "", false
 		}
 	}
@@ -1066,7 +1110,7 @@ func sanitizeCloudShareTargetPath(raw string) (string, bool) {
 		slashed = "/" + slashed
 	}
 	cleaned := path.Clean(slashed)
-	if cleaned == "." {
+	if cleaned == "." || len(cleaned) > maxCloudTargetPathBytes {
 		return "", false
 	}
 	return cleaned, true

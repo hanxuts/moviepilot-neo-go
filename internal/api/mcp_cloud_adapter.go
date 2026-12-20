@@ -605,10 +605,13 @@ func (a *mcpCloudAdapter) resolveCloud115FolderCID(ctx context.Context, rawPath 
 	if trimmed == "" || trimmed == "/" || trimmed == "0" {
 		return "0", nil
 	}
-	if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-		return trimmed, nil
+	if normCID, isRoot, valid := parseCloud115TargetCID(trimmed); valid && !isRoot {
+		return normCID, nil
 	}
-	clean := cleanCloudDisplayPath(trimmed)
+	clean, ok := sanitizeCloudShareTargetPath(trimmed)
+	if !ok || clean == "" || clean == "/" {
+		return "", fmt.Errorf("云盘目录路径非法: %q", rawPath)
+	}
 	if cached := a.lookupCloud115CachedNodeByPath(ctx, clean); cached != nil && strings.TrimSpace(cached.RemoteFileID) != "" {
 		return strings.TrimSpace(cached.RemoteFileID), nil
 	}

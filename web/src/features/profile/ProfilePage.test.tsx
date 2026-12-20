@@ -18,7 +18,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: createMemStorage() })
 })
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
@@ -310,5 +310,24 @@ describe('ProfilePage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /签发 mpm_ 令牌/ }))
     expect(await screen.findByRole('checkbox', { name: '只读查询 (read)' })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: '系统管理 (admin)' })).not.toBeInTheDocument()
+  })
+
+  it('Batch UI 3：精简上传说明与通知绑定标题、补齐 tabular-nums，退出登录确认框使用具体动宾按钮', async () => {
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/profile']}>
+          <ProfilePage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const avatarHint = await screen.findByText('PNG / JPG / WebP · 最大 2MB')
+    expect(avatarHint.className).toContain('tabular-nums')
+    expect(screen.getByText('通知渠道账号绑定')).toBeInTheDocument()
+    expect(screen.queryByText(/用于精准定向推送/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /退出登录/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: '退出登录' })).toBeInTheDocument()
   })
 })

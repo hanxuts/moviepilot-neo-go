@@ -208,7 +208,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                   alt={detailSub.name}
                   loading="lazy"
                   decoding="async"
-                  className="w-9 aspect-[2/3] rounded object-cover border border-[var(--mp-hairline)] shrink-0"
+                  className="w-9 aspect-[2/3] rounded-md object-cover border border-[var(--mp-hairline)] shrink-0"
                 />
               ) : (
                 <span className="h-9 w-9 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
@@ -222,7 +222,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                   <Badge tone={stateMeta.badgeTone}>{stateMeta.label}</Badge>
                 </div>
                 <DialogDescription className="truncate">
-                  逐集核对下载目录与媒体库入库路径，快速定位缺集
+                  核对已下载与已入库集数
                 </DialogDescription>
               </div>
             </div>
@@ -242,7 +242,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
         <DialogBody className="space-y-4">
           {filesQuery.isLoading ? (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Skeleton className="h-16 rounded-xl" />
                 <Skeleton className="h-16 rounded-xl" />
                 <Skeleton className="h-16 rounded-xl" />
@@ -263,10 +263,10 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
           ) : (
             <>
               {/* 顶部 3 格统计汇总 */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="mp-well p-3 flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[11px] text-[var(--fg-muted)]">已入库（媒体库）</div>
+                    <div className="mp-text-ui text-[var(--fg-muted)]">已入库（媒体库）</div>
                     <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--status-ok)]">
                       {libraryCount}
                       <span className="text-xs font-normal text-[var(--fg-muted)]"> / {totalCount}</span>
@@ -277,7 +277,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
 
                 <div className="mp-well p-3 flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[11px] text-[var(--fg-muted)]">下载目录命中</div>
+                    <div className="mp-text-ui text-[var(--fg-muted)]">下载目录命中</div>
                     <div className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--status-info)]">
                       {downloadedCount}
                       <span className="text-xs font-normal text-[var(--fg-muted)]"> / {totalCount}</span>
@@ -288,7 +288,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
 
                 <div className="mp-well p-3 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-[var(--fg-muted)]">缺失集数</div>
+                    <div className="mp-text-ui text-[var(--fg-muted)]">缺失集数</div>
                     <div className="mt-0.5 flex items-baseline gap-1.5">
                       <span
                         className={cn(
@@ -300,7 +300,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                       </span>
                       {!isMovie && missingLabel && (
                         <span
-                          className="text-[11px] tabular-nums text-[var(--status-warn)] truncate"
+                          className="mp-text-ui tabular-nums text-[var(--status-warn)] truncate"
                           title={missingLabel}
                         >
                           {missingLabel}
@@ -343,7 +343,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                   className="py-10"
                 />
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 min-h-[280px]">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 min-h-[280px]">
                   {/* 左栏：逐集槽位列表 */}
                   <div className="md:col-span-4 mp-well p-1.5 max-h-[380px] overflow-y-auto space-y-1">
                     {filteredSlots.map(slot => {
@@ -367,7 +367,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                             <span className="text-xs font-semibold tabular-nums shrink-0">{slot.label}</span>
                             <span className="text-xs truncate">{slot.title}</span>
                           </div>
-                          <span className="text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0">
+                          <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0">
                             库 {slot.library.length} · 下 {slot.download.length}
                           </span>
                         </button>
@@ -384,7 +384,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                             <Badge tone="accent" className="tabular-nums">
                               {activeSlot.label}
                             </Badge>
-                            <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                            <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                               {activeSlot.title}
                             </span>
                           </div>
@@ -428,7 +428,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                                         </Badge>
                                       )}
                                       {lf.itemid && (
-                                        <span className="text-[11px] font-mono text-[var(--fg-muted)]">
+                                        <span className="mp-text-ui font-mono text-[var(--fg-muted)]">
                                           ID: {lf.itemid}
                                         </span>
                                       )}
@@ -476,7 +476,7 @@ export function SubscribeFilesDialog({ open, onOpenChange, subscribe }: Subscrib
                                     )}
                                     {df.downloader && <Badge tone="neutral">{df.downloader}</Badge>}
                                     {df.hash && (
-                                      <span className="text-[11px] font-mono text-[var(--fg-muted)]">
+                                      <span className="mp-text-ui font-mono text-[var(--fg-muted)]">
                                         {df.hash.slice(0, 10)}
                                       </span>
                                     )}

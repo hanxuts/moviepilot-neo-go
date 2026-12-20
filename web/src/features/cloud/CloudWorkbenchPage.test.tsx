@@ -1040,4 +1040,159 @@ describe('CloudWorkbenchPage 与子页签防呆及可访问性校验', () => {
     expect(screen.getByText('通道正常')).toBeInTheDocument()
     rHealthy.unmount()
   })
+
+  it('Issue #140: 离线下载支持留空默认目录、手动自定义路径、目录选择回填、手改解绑旧 wp_path_id 与一键清空恢复默认', async () => {
+    mockDefaultCloudApis()
+    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'storage/list') {
+        return [
+          {
+            storage: 'u115',
+            type: 'dir',
+            fileid: '10086001',
+            name: 'anime',
+            path: '/offline/anime',
+            size: 0,
+          },
+        ]
+      }
+      if (endpoint === 'cloud/offline/submit') {
+        return { success: true, message: '已提交 115 离线任务' }
+      }
+      return { success: true }
+    }) as any)
+
+    renderCloud('/cloud')
+
+    const linksInput = await screen.findByLabelText('离线下载链接（每行一条）')
+    const savePathInput = screen.getByLabelText('离线保存目录（可选）') as HTMLInputElement
+    const submitBtn = screen.getByRole('button', { name: '提交离线' })
+
+    // 1. 留空提交 -> 不携带 save_path 与 wp_path_id（沿用默认目录）
+    fireEvent.change(linksInput, {
+      target: { value: 'magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=DefaultDir' },
+    })
+    fireEvent.click(submitBtn)
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('cloud/offline/submit', {
+        urls: ['magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=DefaultDir'],
+      })
+    })
+
+    // 2. 手动输入自定义路径 -> 仅携带 save_path，不带 wp_path_id
+    fireEvent.change(savePathInput, { target: { value: '/offline/movies' } })
+    fireEvent.change(linksInput, {
+      target: { value: 'magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=CustomMovies' },
+    })
+    fireEvent.click(submitBtn)
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenLastCalledWith('cloud/offline/submit', {
+        urls: ['magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=CustomMovies'],
+        save_path: '/offline/movies',
+      })
+    })
+
+    // 3. 通过云盘目录选择器选中目录 -> 自动回填路径并提交精确 save_path + wp_path_id
+    fireEvent.click(screen.getByRole('button', { name: '选择离线保存目录' }))
+    const dirItemBtn = await screen.findByRole('button', { name: '选择目录 anime' })
+    fireEvent.click(dirItemBtn)
+    fireEvent.click(screen.getByRole('button', { name: '选择此目录' }))
+
+    await waitFor(() => {
+      expect(savePathInput.value).toBe('/offline/anime')
+    })
+
+    fireEvent.change(linksInput, {
+      target: { value: 'magnet:?xt=urn:btih:3333333333333333333333333333333333333333&dn=PickedAnime' },
+    })
+    fireEvent.click(submitBtn)
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenLastCalledWith('cloud/offline/submit', {
+        urls: ['magnet:?xt=urn:btih:3333333333333333333333333333333333333333&dn=PickedAnime'],
+        save_path: '/offline/anime',
+        wp_path_id: '10086001',
+      })
+    })
+
+    // 4. 选取后手动改写文本 -> 自动清除旧的 wp_path_id，绝不错位提交旧 CID
+    fireEvent.change(savePathInput, { target: { value: '/offline/series' } })
+    fireEvent.change(linksInput, {
+      target: { value: 'magnet:?xt=urn:btih:4444444444444444444444444444444444444444&dn=EditedSeries' },
+    })
+    fireEvent.click(submitBtn)
+    await waitFor(() => {
+      const lastCall = postSpy.mock.calls.filter(([ep]) => ep === 'cloud/offline/submit').at(-1)
+      expect(lastCall?.[1]).toEqual({
+        urls: ['magnet:?xt=urn:btih:4444444444444444444444444444444444444444&dn=EditedSeries'],
+        save_path: '/offline/series',
+      })
+      expect((lastCall?.[1] as Record<string, unknown>).wp_path_id).toBeUndefined()
+    })
+
+    // 5. 一键清空自定义路径 -> 恢复默认目录提交
+    fireEvent.click(screen.getByRole('button', { name: '清空自定义保存目录' }))
+    expect(savePathInput.value).toBe('')
+    fireEvent.change(linksInput, {
+      target: { value: 'magnet:?xt=urn:btih:5555555555555555555555555555555555555555&dn=BackToDefault' },
+    })
+    fireEvent.click(submitBtn)
+    await waitFor(() => {
+      const lastCall = postSpy.mock.calls.filter(([ep]) => ep === 'cloud/offline/submit').at(-1)
+      expect(lastCall?.[1]).toEqual({
+        urls: ['magnet:?xt=urn:btih:5555555555555555555555555555555555555555&dn=BackToDefault'],
+      })
+    })
+  })
+
+  it('Batch UI 2: 卡片副标题升级 12px、消除留空复读与孤字折行、未配置说明不截断且中段采用无框 Well', async () => {
+    vi.spyOn(api, 'get').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'cloud/guard') {
+        return {
+          data: {
+            state: 'unconfigured',
+            has_openapi: false,
+            has_cookie: false,
+            p0_queue: 0,
+            p1_queue: 0,
+            p2_queue: 0,
+          },
+        }
+      }
+      if (endpoint === 'cloud/139/status') {
+        return { configured: false }
+      }
+      if (endpoint === 'cloud/offline/tasks') {
+        return { data: [] }
+      }
+      return { data: {} }
+    }) as any)
+
+    renderCloud('/cloud')
+
+    // 1. 顶部未配置状态说明精简且左侧文本容器具备 flex-1 min-w-0
+    const authHint = await screen.findByText('扫码或填写 OpenAPI / Cookie 授权')
+    expect(authHint.parentElement?.className).toContain('flex-1')
+    expect(authHint.parentElement?.className).toContain('min-w-0')
+
+    // 2. 卡片头副标题升级为 text-xs (12px)
+    const offlineSubtitle = screen.getByText('支持批量 magnet / ed2k 链接')
+    const shareSubtitle = screen.getByText('解析分享链接并直挂 STRM 或转存')
+    expect(offlineSubtitle.className).toContain('text-xs')
+    expect(shareSubtitle.className).toContain('text-xs')
+
+    // 3. 消除「留空沿用默认目录」上下复读并精简 placeholder
+    expect(screen.queryByText('留空沿用默认目录')).toBeNull()
+    const savePathInput = screen.getByLabelText('离线保存目录（可选）') as HTMLInputElement
+    expect(savePathInput.placeholder).toBe('默认离线目录（如 /离线下载/剧集）')
+    fireEvent.change(savePathInput, { target: { value: '/离线/剧集' } })
+    expect(screen.getByText('将离线到指定 115 目录')).toBeTruthy()
+
+    // 4. 空态精简文案防孤字折行
+    expect(screen.getByText('提交 magnet / ed2k 链接后在此追踪进度')).toBeTruthy()
+
+    // 5. 115 授权状态条中段使用无框 Well（mp-well）替代嵌套 border-x
+    const openApiPill = screen.getByRole('button', { name: /OpenAPI 未授权/ })
+    expect(openApiPill.parentElement?.className).toContain('mp-well')
+    expect(openApiPill.parentElement?.className).not.toContain('border-x')
+  })
 })

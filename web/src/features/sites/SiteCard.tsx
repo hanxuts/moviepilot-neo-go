@@ -155,7 +155,7 @@ export function SiteCard({
     >
       <article
         className={cn(
-          'mp-hover-lift group relative h-full min-h-[168px] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] flex flex-col justify-between overflow-hidden transition-all',
+          'mp-hover-lift group relative h-full min-h-[168px] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] flex flex-col justify-between overflow-hidden transition-[border-color,box-shadow,transform]',
           'hover:border-[var(--border-strong)]',
           sortMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
           site.is_active === false && 'opacity-55',
@@ -164,8 +164,8 @@ export function SiteCard({
         )}
       >
         {/* 1. 顶部身份区：站点图标 + 站名(Stretched-Link 主按钮)/域名 + 右上状态与延迟胶囊 */}
-        <div className="px-4 pt-3.5 pb-3 space-y-2.5">
-          <div className="flex items-start justify-between gap-2.5 min-w-0">
+        <div className="px-4 pt-3.5 pb-3 space-y-3">
+          <div className="flex items-start justify-between gap-2 min-w-0">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               {sortMode && (
                 <span title="拖拽调整优先级" className="-ml-1.5 text-[var(--fg-muted)] shrink-0">
@@ -179,7 +179,7 @@ export function SiteCard({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <h3 className="min-w-0 flex-1 leading-5">
                     {sortMode ? (
-                      <span className={cn('block text-[15px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate', !isPublic && 'mp-privacy')}>
+                      <span className={cn('block text-sm font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate', !isPublic && 'mp-privacy')}>
                         {site.name}
                       </span>
                     ) : (
@@ -188,7 +188,7 @@ export function SiteCard({
                         onClick={onOpenResource}
                         aria-label={`浏览 ${site.name} 资源`}
                         className={cn(
-                          'block max-w-full text-left text-[15px] font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2 after:content-[\'\'] after:absolute after:inset-0 after:z-[1]',
+                          'block max-w-full text-left text-sm font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2 after:content-[\'\'] after:absolute after:inset-0 after:z-[1]',
                           !isPublic && 'mp-privacy',
                         )}
                       >
@@ -202,7 +202,7 @@ export function SiteCard({
                     </Badge>
                   )}
                   {isPublic && (
-                    <span className="relative z-[2] inline-flex items-center h-[18px] px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] text-[11px] font-medium shrink-0">
+                    <span className="relative z-[2] inline-flex items-center h-[18px] px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] mp-text-ui font-medium shrink-0">
                       公开
                     </span>
                   )}
@@ -226,7 +226,7 @@ export function SiteCard({
                   {typeof site.pri === 'number' && site.pri > 0 && sortMode && (
                     <span
                       title={`优先级 ${site.pri}：数字越小，搜索与下载时越优先使用该站点`}
-                      className="text-[11px] px-1 rounded bg-[var(--tile-bg)] text-[var(--fg-muted)] tabular-nums shrink-0"
+                      className="mp-text-ui px-1 rounded-md bg-[var(--tile-bg)] text-[var(--fg-muted)] tabular-nums shrink-0"
                     >
                       #{site.pri}
                     </span>
@@ -238,7 +238,7 @@ export function SiteCard({
             {/* 右上角：状态微点 + 延迟/状态胶囊 */}
             <div
               className={cn(
-                'inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] font-medium tabular-nums shrink-0',
+                'inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full mp-text-ui font-medium tabular-nums shrink-0',
                 latencyBadgeCls,
               )}
               title={stat?.circuit_open ? '已熔断' : connLabel}
@@ -250,7 +250,7 @@ export function SiteCard({
 
           {/* 熔断单行告警条（含快捷解除熔断入口，报错内容纳入隐私保护） */}
           {stat?.circuit_open && (
-            <div className="relative z-[2] rounded-lg bg-[var(--status-err-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-err)] flex items-center justify-between gap-2">
+            <div className="relative z-[2] rounded-lg bg-[var(--status-err-soft)] px-2.5 py-1.5 mp-text-ui text-[var(--status-err)] flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate mp-privacy">{stat.last_error || '连续失败已熔断'}</span>
@@ -262,7 +262,7 @@ export function SiteCard({
                   loading={resettingCircuit}
                   onClick={onResetCircuit}
                   aria-label={`解除 ${site.name} 熔断`}
-                  className="mp-touch-target h-5 px-1.5 text-[11px] text-[var(--status-err)] hover:bg-[var(--status-err)]/15 shrink-0"
+                  className="mp-touch-target h-5 px-1.5 mp-text-ui text-[var(--status-err)] hover:bg-[var(--status-err)]/15 shrink-0"
                 >
                   <RotateCcw className="h-3 w-3" />
                   解除熔断
@@ -277,39 +277,39 @@ export function SiteCard({
           {isPublic ? (
             <div className="mp-well w-full px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
               <span className="text-[var(--fg-secondary)] truncate">公开索引源 · 免 Cookie 鉴权</span>
-              <span className="text-[11px] font-medium text-[var(--accent-text)] shrink-0">浏览资源 →</span>
+              <span className="mp-text-ui font-medium text-[var(--accent-text)] shrink-0">浏览资源 →</span>
             </div>
           ) : (
             <div className="mp-well w-full px-3 py-2.5 grid grid-cols-[1fr_auto] items-center gap-3">
               {/* 左侧主指标：上传 / 下载流量对比 */}
-              <div className="grid grid-cols-2 gap-2.5 min-w-0 tabular-nums">
+              <div className="grid grid-cols-2 gap-2 min-w-0 tabular-nums">
                 <div className="min-w-0" title="上传量">
-                  <div className="h-3.5 flex items-center gap-1 text-[11px] text-[var(--fg-muted)] leading-none mb-1.5">
+                  <div className="h-3.5 flex items-center gap-1 mp-text-ui text-[var(--fg-muted)] leading-none mb-1.5">
                     <ArrowUp className="h-2.5 w-2.5 text-[var(--status-ok)] shrink-0" aria-hidden="true" />
                     <span>上传</span>
                   </div>
-                  <div className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate leading-none mp-privacy">
+                  <div className="text-sm font-semibold text-[var(--fg-primary)] truncate leading-none mp-privacy">
                     {userData ? formatBytes(userData.upload || 0) : '—'}
                   </div>
                 </div>
                 <div className="min-w-0" title="下载量">
-                  <div className="h-3.5 flex items-center gap-1 text-[11px] text-[var(--fg-muted)] leading-none mb-1.5">
+                  <div className="h-3.5 flex items-center gap-1 mp-text-ui text-[var(--fg-muted)] leading-none mb-1.5">
                     <ArrowDown className="h-2.5 w-2.5 text-[var(--status-info)] shrink-0" aria-hidden="true" />
                     <span>下载</span>
                   </div>
-                  <div className="text-[13.5px] font-medium text-[var(--fg-secondary)] truncate leading-none mp-privacy">
+                  <div className="text-sm font-medium text-[var(--fg-secondary)] truncate leading-none mp-privacy">
                     {userData ? formatBytes(userData.download || 0) : '—'}
                   </div>
                 </div>
               </div>
 
               {/* 右侧竖隔双指标：分享率 + 做种数 */}
-              <div className="pl-3 border-l border-[var(--border-subtle)] flex items-center gap-3.5 shrink-0 tabular-nums">
+              <div className="pl-3 border-l border-[var(--border-subtle)] flex items-center gap-3 shrink-0 tabular-nums">
                 <div className="text-right" title="分享率">
-                  <div className="h-3.5 flex items-center justify-end text-[11px] text-[var(--fg-muted)] leading-none mb-1.5">
+                  <div className="h-3.5 flex items-center justify-end mp-text-ui text-[var(--fg-muted)] leading-none mb-1.5">
                     <span>分享率</span>
                   </div>
-                  <div className={cn('text-[13.5px] font-semibold leading-none mp-privacy', ratioToneCls)}>
+                  <div className={cn('text-sm font-semibold leading-none tabular-nums mp-privacy', ratioToneCls)}>
                     {formatRatio(userData?.ratio)}
                   </div>
                 </div>
@@ -317,11 +317,11 @@ export function SiteCard({
                   className="text-right"
                   title={userData?.seeding_size ? `做种 ${userData.seeding} · 保种体积 ${formatBytes(userData.seeding_size)}` : '做种数'}
                 >
-                  <div className="h-3.5 flex items-center justify-end gap-0.5 text-[11px] text-[var(--fg-muted)] leading-none mb-1.5">
+                  <div className="h-3.5 flex items-center justify-end gap-0.5 mp-text-ui text-[var(--fg-muted)] leading-none mb-1.5">
                     <Sprout className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                     <span>做种</span>
                   </div>
-                  <div className="text-[13.5px] font-semibold text-[var(--fg-primary)] leading-none mp-privacy">
+                  <div className="text-sm font-semibold text-[var(--fg-primary)] leading-none mp-privacy">
                     {userData ? userData.seeding : '—'}
                   </div>
                 </div>
@@ -337,7 +337,7 @@ export function SiteCard({
               featureTags.slice(0, 3).map(tag => (
                 <span
                   key={tag.key}
-                  className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[11px] text-[var(--fg-muted)] shrink-0"
+                  className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-muted)] shrink-0"
                 >
                   {tag.icon}
                   <span>{tag.label}</span>
@@ -346,7 +346,7 @@ export function SiteCard({
             ) : (
               <span
                 className={cn(
-                  'text-[11px] text-[var(--fg-muted)] truncate',
+                  'mp-text-ui text-[var(--fg-muted)] truncate',
                   Boolean(userData?.seeding_size) && 'mp-privacy',
                 )}
               >

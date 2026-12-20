@@ -190,7 +190,7 @@ export function SubscribeVersionsDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent size="md">
           <DialogHeader>
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
                 <Layers className="h-4 w-4" />
               </span>
@@ -201,7 +201,7 @@ export function SubscribeVersionsDialog({
             </div>
           </DialogHeader>
 
-          <DialogBody className="space-y-2.5">
+          <DialogBody className="space-y-3">
             {versions.length === 0 ? (
               <EmptyState
                 icon={<Layers className="h-8 w-8" />}
@@ -258,12 +258,12 @@ export function SubscribeVersionsDialog({
                     key={vid}
                     aria-label={versionName}
                     className={cn(
-                      'mp-well p-3.5 space-y-2.5',
+                      'mp-well p-4 space-y-3',
                       !enabled && 'opacity-70',
                     )}
                   >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
                         <span
                           aria-hidden="true"
                           className={cn(
@@ -286,7 +286,7 @@ export function SubscribeVersionsDialog({
 
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                            <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                               {versionName}
                             </span>
                             {bestVer && (
@@ -392,7 +392,7 @@ export function SubscribeVersionsDialog({
                     {/* 进度条 */}
                     {(totalEp > 0 || completed) && (
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--fg-muted)]">
+                        <div className="flex items-center justify-between mp-text-ui tabular-nums text-[var(--fg-muted)]">
                           <span>
                             {localSub?.type === '电影'
                               ? completed

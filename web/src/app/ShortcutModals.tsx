@@ -303,7 +303,7 @@ function RecognizeModal({
             <ScanText className="h-4 w-4 text-[var(--accent-text)]" />
             名称识别
           </DialogTitle>
-          <DialogDescription>输入标题或文件名并可叠加临时识别词，实时查看 NeoLex v2 解析与整理路径预览</DialogDescription>
+          <DialogDescription>输入片名或文件名，实时预览识别与重命名路径</DialogDescription>
         </DialogHeader>
         <DialogBody className="p-0 flex-1 min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden">
           <div className="flex flex-col lg:flex-row flex-1 min-h-0 lg:overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
@@ -317,7 +317,7 @@ function RecognizeModal({
                 }
                 recognizeMut.mutate()
               }}
-              className="lg:w-[42%] lg:shrink-0 p-5 space-y-3.5 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))]"
+              className="lg:w-[42%] lg:shrink-0 p-5 space-y-4 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))]"
             >
               <div>
                 <Label htmlFor="recognize-title">标题 / 文件名</Label>
@@ -349,7 +349,7 @@ function RecognizeModal({
                     <button
                       type="button"
                       onClick={onOpenWords}
-                      className="text-[11.5px] font-medium text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      className="mp-text-ui font-medium text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                     >
                       <BookText className="h-3 w-3" />
                       <span>打开词表</span>
@@ -397,7 +397,7 @@ function RecognizeModal({
             </form>
 
             {/* 右栏：Hero 卡片 + 识别前后对比 + 整理路径预览 */}
-            <div className="lg:flex-1 min-w-0 p-5 space-y-3.5 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))] bg-[var(--surface-recessed)]/45">
+            <div className="lg:flex-1 min-w-0 p-5 space-y-4 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))] bg-[var(--surface-recessed)]/45">
               {!meta ? (
                 <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center gap-2 text-xs text-[var(--fg-muted)]">
                   <ScanText className="h-8 w-8 opacity-45" />
@@ -419,7 +419,7 @@ function RecognizeModal({
                           <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-surface)] via-[var(--bg-surface)]/80 to-transparent" />
                         </div>
                       )}
-                      <div className="relative p-3.5 flex items-center gap-3.5">
+                      <div className="relative p-4 flex items-center gap-3">
                         <div className="w-[54px] h-[80px] rounded-[8px] overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)] shrink-0 flex items-center justify-center">
                           {media.poster_path ? (
                             <img src={media.poster_path} alt={media.title || ''} loading="lazy" decoding="async" className="w-full h-full object-cover" />
@@ -431,7 +431,7 @@ function RecognizeModal({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[15px] font-bold text-[var(--fg-primary)] truncate">
+                            <span className="text-sm font-bold text-[var(--fg-primary)] truncate">
                               {media.title}
                             </span>
                             {media.year && (
@@ -458,7 +458,7 @@ function RecognizeModal({
                   )}
 
                   {/* 2. NeoLex v2 词法解析与保留字段 */}
-                  <Well padding="sm" className="space-y-2.5">
+                  <Well padding="sm" className="space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[14px] font-semibold text-[var(--fg-primary)]">
@@ -469,7 +469,7 @@ function RecognizeModal({
                         {seasonEpisodeText && <Badge tone="ok">{seasonEpisodeText}</Badge>}
                         {meta.content_variant && <Badge tone="warn">变体: {meta.content_variant}</Badge>}
                       </div>
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      <div className="flex items-center gap-2 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                         {meta.dialect && <Badge tone="neutral">方言:{meta.dialect}</Badge>}
                         {typeof meta.overall_confidence === 'number' && meta.overall_confidence > 0 && (
                           <Badge tone="ok">置信 {(meta.overall_confidence * 100).toFixed(0)}%</Badge>
@@ -497,7 +497,7 @@ function RecognizeModal({
                         .map((tag, i) => (
                           <span
                             key={`${tag}-${i}`}
-                            className="inline-flex items-center h-5 px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[11px] text-[var(--fg-secondary)]"
+                            className="inline-flex items-center h-5 px-1.5 rounded-[5px] bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-secondary)]"
                           >
                             {tag}
                           </span>
@@ -511,7 +511,7 @@ function RecognizeModal({
                       <Tag className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                       <span>识别前后对比</span>
                     </div>
-                    <div className="space-y-1.5 text-[11.5px]">
+                    <div className="space-y-1.5 text-xs">
                       <div className="flex items-start gap-2">
                         <span className="text-[var(--fg-muted)] shrink-0 w-14">原始输入</span>
                         <span className="font-mono text-[var(--fg-secondary)] break-all mp-privacy">{title.trim()}</span>
@@ -525,12 +525,12 @@ function RecognizeModal({
                     </div>
                     {appliedWords.length > 0 && (
                       <div className="pt-2 border-t border-[var(--mp-hairline)] space-y-1">
-                        <div className="text-[11px] text-[var(--fg-muted)]">命中识别词 ({appliedWords.length})</div>
+                        <div className="mp-text-ui text-[var(--fg-muted)]">命中识别词 ({appliedWords.length})</div>
                         <div className="flex flex-wrap gap-1.5">
                           {appliedWords.map((w, idx) => (
                             <span
                               key={`${w}-${idx}`}
-                              className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono text-[11px]"
+                              className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono mp-text-ui"
                             >
                               {w}
                             </span>
@@ -557,11 +557,11 @@ function RecognizeModal({
                     {previewLoading ? (
                       <Skeleton className="h-8 w-full" />
                     ) : previewPath ? (
-                      <div className="rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--fg-primary)] break-all mp-privacy">
+                      <div className="rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-2 font-mono text-xs text-[var(--fg-primary)] break-all mp-privacy">
                         {previewPath}
                       </div>
                     ) : (
-                      <div className="text-[11.5px] text-[var(--fg-muted)]">暂无可用的重命名路径预览</div>
+                      <div className="text-xs text-[var(--fg-muted)]">暂无可用的重命名路径预览</div>
                     )}
                   </Well>
                 </>
@@ -967,9 +967,9 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
             <BookText className="h-4 w-4 text-[var(--accent-text)]" />
             自定义词表
           </DialogTitle>
-          <DialogDescription>6 大词表分区修改后实时热更新至 NeoLex v2 词法与整理引擎，无需重启</DialogDescription>
+          <DialogDescription>保存后立即生效，无需重启</DialogDescription>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-2.5 sm:gap-3.5 overflow-y-auto">
+        <DialogBody className="flex flex-col gap-3 sm:gap-4 overflow-y-auto">
           {/* 6 分区切换条（平滑滑块指示器 + 条数统计 + 脏标） */}
           <SegmentedControl<WordSectionKey>
             size="md"
@@ -1056,9 +1056,9 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
                       暂无远程同步源，可点击「新增同步源」配置 GitHub / Gist 词表地址。
                     </Well>
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       {syncSources.map((src, idx) => (
-                        <Well key={idx} padding="sm" className="space-y-2.5">
+                        <Well key={idx} padding="sm" className="space-y-3">
                           <div className="flex items-center gap-2">
                             <Switch
                               aria-label={`启用同步源 ${idx + 1}`}
@@ -1092,7 +1092,7 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
                               aria-label="同步间隔天数"
                               className="w-20 text-xs tabular-nums"
                             />
-                            <span className="text-[11px] text-[var(--fg-muted)] shrink-0">天</span>
+                            <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">天</span>
                             <Button
                               size="icon"
                               variant="ghost"
@@ -1121,7 +1121,7 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
                                     )
                                   }
                                   className={cn(
-                                    'h-6 px-2 rounded-[6px] text-[11px] border transition-colors cursor-pointer',
+                                    'h-6 px-2 rounded-[6px] mp-text-ui border transition-colors cursor-pointer',
                                     checked
                                       ? 'bg-[var(--accent-soft)] border-[color-mix(in_srgb,var(--accent-primary)_40%,transparent)] text-[var(--accent-text)] font-medium'
                                       : 'bg-[var(--tile-bg)] border-transparent text-[var(--fg-muted)] hover:text-[var(--fg-primary)]',
@@ -1139,7 +1139,7 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
                 </div>
               </div>
             ) : (
-              <div className="flex-1 min-h-0 flex flex-col gap-2.5">
+              <div className="flex-1 min-h-0 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
                   <p className="text-xs text-[var(--fg-muted)]">{activeTextMeta?.hint}</p>
                   {activeKey === 'CustomIdentifiers' && (
@@ -1156,7 +1156,7 @@ export function CustomWordsModal({ open, onOpenChange }: { open: boolean; onOpen
                 </div>
 
                 {activeKey === 'CustomIdentifiers' && syntaxHelpOpen && (
-                  <Well padding="sm" className="shrink-0 text-[11.5px] text-[var(--fg-secondary)] grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1 leading-5">
+                  <Well padding="sm" className="shrink-0 text-xs text-[var(--fg-secondary)] grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1 leading-5">
                     <div>
                       <strong className="text-[var(--fg-primary)]">1. 屏蔽词：</strong>直接填写正则或关键字（如 <code>某广告前缀</code>）
                     </div>
@@ -1356,7 +1356,7 @@ function RuleTestModal({ open, onOpenChange }: { open: boolean; onOpenChange: (v
             <FlaskConical className="h-4 w-4 text-[var(--accent-text)]" />
             过滤规则测试
           </DialogTitle>
-          <DialogDescription>验证单条种子标题在 L1-L3 结构化过滤与优先级打分引擎中的裁决账单</DialogDescription>
+          <DialogDescription>输入种子标题，查看过滤命中与优先级打分</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4 max-h-[68vh]">
           <div className="space-y-3">
@@ -1436,7 +1436,7 @@ function RuleTestModal({ open, onOpenChange }: { open: boolean; onOpenChange: (v
                           </Badge>
                           <div className="min-w-0">
                             <div className="font-medium text-[var(--fg-primary)] truncate">{tr.label || tr.rule_id || '规则项'}</div>
-                            {tr.reason && <div className="text-[11px] text-[var(--fg-muted)] truncate">{tr.reason}</div>}
+                            {tr.reason && <div className="mp-text-ui text-[var(--fg-muted)] truncate">{tr.reason}</div>}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0 tabular-nums">
@@ -1504,7 +1504,6 @@ function SchedulerModal({ open, onOpenChange }: { open: boolean; onOpenChange: (
             <Clock className="h-4 w-4 text-[var(--accent-text)]" />
             定时服务
           </DialogTitle>
-          <DialogDescription>查看当前全部调度作业并按需手动立即触发</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-2 max-h-[60vh]">
           {jobsQ.isLoading ? (
@@ -1522,7 +1521,7 @@ function SchedulerModal({ open, onOpenChange }: { open: boolean; onOpenChange: (
                 <Well key={job.id} padding="xs" className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[13px] font-medium text-[var(--fg-primary)] truncate">{job.name}</div>
-                    <div className="text-[11px] text-[var(--fg-muted)] tabular-nums truncate">
+                    <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums truncate">
                       {[job.provider, job.next_run].filter(Boolean).join(' · ') || job.id}
                     </div>
                   </div>
@@ -1649,7 +1648,7 @@ function SystemHealthModal({
             系统健康与模块自检
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="space-y-3.5 max-h-[68vh]">
+        <DialogBody className="space-y-4 max-h-[68vh]">
           <Tabs value={tab} onValueChange={v => setTab(v as 'runtime' | 'modules')}>
             <TabsList variant="segmented" className="w-full grid grid-cols-2">
               <TabsTrigger variant="segmented" value="runtime">

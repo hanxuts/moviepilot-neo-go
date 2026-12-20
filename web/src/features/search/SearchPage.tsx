@@ -8,6 +8,7 @@ import {
   Compass,
   Download,
   Filter,
+  KeyRound,
   LayoutGrid,
   List,
   Loader2,
@@ -48,6 +49,8 @@ import { api } from '@/lib/api/client'
 import { createFetchSSE, type FetchSSEHandle } from '@/lib/api/sse'
 import type { SearchResultContext } from '@/lib/api/types'
 import { useUIStore } from '@/stores/uiStore'
+import { SITE_AUTH_SETTINGS_PATH, SiteAuthRequiredNotice } from '@/features/sites/SiteAuthRequiredNotice'
+import { isSiteAuthRequiredSignal, useSiteAuthStatus } from '@/features/sites/useSiteAuthStatus'
 import {
   normalizeSearchContext,
   normalizeSearchProgress,
@@ -226,6 +229,7 @@ export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
   const privacyMode = useUIStore(s => s.privacyMode)
+  const siteAuth = useSiteAuthStatus()
 
   const searchQueryKey = searchParams.toString()
   const urlParams = useMemo(() => parseResourceSearchParams(new URLSearchParams(searchQueryKey)), [searchQueryKey])
@@ -722,7 +726,7 @@ export default function SearchPage() {
   const remainingRejected = Math.max(0, rejectedResults.length - visibleRejected.length)
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       {/* ==================== 第 1 层：页头 + 轻量命中/过滤摘要合一（消除常驻诊断大条） ==================== */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
@@ -840,7 +844,7 @@ export default function SearchPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-[208px]">
-                <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">过滤规则快切重搜</div>
+                <div className="px-2.5 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">过滤规则快切重搜</div>
                 <DropdownMenuItem onSelect={() => handleRuleSwitch('')} className="justify-between">
                   <span>按默认规则重搜</span>
                   {activeRuleGroups === '' && <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" />}
@@ -855,7 +859,7 @@ export default function SearchPage() {
                 {ruleProfiles.length > 0 && (
                   <>
                     <DropdownMenuSeparator />
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">过滤规则组（L1-L3）</div>
+                    <div className="px-2.5 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">过滤规则组（L1-L3）</div>
                     {ruleProfiles.map(group => (
                       <DropdownMenuItem
                         key={group.name}
@@ -930,7 +934,7 @@ export default function SearchPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-[180px]">
-                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">视图模式</div>
+                  <div className="px-2.5 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">视图模式</div>
                   <DropdownMenuItem
                     onSelect={() => persistViewType('card')}
                     className="justify-between"
@@ -969,11 +973,16 @@ export default function SearchPage() {
         )}
       </div>
 
+      {/* ==================== 未完成站点认证明确引导 ==================== */}
+      <SiteAuthRequiredNotice
+        description="当前尚未完成站点认证，私有站点资源暂无法检索（仅已启用的公开站点可直接搜索），请先完成站点认证以解锁全站资源搜索。"
+      />
+
       {/* ==================== 单行紧凑 SSE 流式搜索进度条（默认折叠逐站明细） ==================== */}
       {searching && (
         <div className="mp-well px-3.5 py-2.5 space-y-2">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-text)] shrink-0" />
               <span className="text-xs font-medium text-[var(--fg-primary)] truncate">
                 {progress.text || '正在检索站点...'}
@@ -982,7 +991,7 @@ export default function SearchPage() {
                 <button
                   type="button"
                   onClick={() => setProgressSitesOpen(v => !v)}
-                  className="mp-touch-target inline-flex items-center gap-0.5 text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer shrink-0 tabular-nums"
+                  className="mp-touch-target inline-flex items-center gap-0.5 mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer shrink-0 tabular-nums"
                 >
                   <span>
                     {progress.sites.filter(s => s.status === 'done' || s.status === 'error').length}/{progress.sites.length} 站
@@ -1010,7 +1019,7 @@ export default function SearchPage() {
                 <span
                   key={st.site_name}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] tabular-nums',
+                    'inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 mp-text-ui tabular-nums',
                     st.status === 'error'
                       ? 'bg-[var(--status-err-soft)] text-[var(--status-err)]'
                       : st.status === 'done'
@@ -1053,18 +1062,36 @@ export default function SearchPage() {
             ))}
           </ProgressiveGrid>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-[106px] w-full rounded-xl" />
             ))}
           </div>
         )
       ) : searchError && results.length === 0 ? (
-        <QueryErrorState
-          title={hasUrlTarget ? '资源搜索失败' : '加载上次搜索缓存失败'}
-          error={searchError}
-          onRetry={handleRetrySearch}
-        />
+        <Surface>
+          <div className="flex flex-col items-center justify-center py-6 px-4 gap-3">
+            <QueryErrorState
+              framed={false}
+              title={
+                isSiteAuthRequiredSignal(searchError)
+                  ? '尚未完成站点认证'
+                  : hasUrlTarget
+                    ? '资源搜索失败'
+                    : '加载上次搜索缓存失败'
+              }
+              error={searchError}
+              onRetry={handleRetrySearch}
+              className="py-2"
+            />
+            {isSiteAuthRequiredSignal(searchError) && (
+              <Button variant="primary" size="sm" onClick={() => navigate(SITE_AUTH_SETTINGS_PATH)}>
+                <KeyRound className="h-3.5 w-3.5" />
+                前往站点认证
+              </Button>
+            )}
+          </div>
+        </Surface>
       ) : filteredSorted.length === 0 ? (
         <Surface>
           <EmptyState
@@ -1074,18 +1101,22 @@ export default function SearchPage() {
                 ? '没有符合当前筛选条件的资源'
                 : results.length > 0
                   ? '全部命中资源已被当前规则过滤'
-                  : hasNoActiveSites
-                    ? '尚未配置可用索引站点'
-                    : '暂无搜索结果'
+                  : siteAuth.unauthenticated
+                    ? '尚未完成站点认证'
+                    : hasNoActiveSites
+                      ? '尚未配置可用索引站点'
+                      : '暂无搜索结果'
             }
             description={
               passedResults.length > 0
                 ? '尝试清除部分维度筛选条件，或切换到其他站点/分辨率'
                 : results.length > 0
                   ? '可开启上方「查看已过滤资源」核对拦截原因，或切换为「不过滤重搜」'
-                  : hasNoActiveSites
-                    ? '请先前往站点管理添加并启用至少一个 PT/BT 站点后再执行检索'
-                    : '输入关键词直接搜种，或前往探索页选片'
+                  : siteAuth.unauthenticated
+                    ? '私有站点需要完成站点认证后才能参与资源检索，请先前往站点配置完成认证'
+                    : hasNoActiveSites
+                      ? '请先前往站点管理添加并启用至少一个 PT/BT 站点后再执行检索'
+                      : '输入关键词直接搜种，或前往探索页选片'
             }
             action={
               passedResults.length > 0 ? (
@@ -1142,8 +1173,12 @@ export default function SearchPage() {
                       <Compass className="h-3.5 w-3.5" />
                       去探索影视
                     </Button>
-                    <Button variant={hasNoActiveSites ? 'primary' : 'ghost'} size="sm" onClick={() => navigate('/sites')}>
-                      {hasNoActiveSites ? '前往配置站点' : '按站点浏览'}
+                    <Button
+                      variant={siteAuth.unauthenticated || hasNoActiveSites ? 'primary' : 'ghost'}
+                      size="sm"
+                      onClick={() => navigate(siteAuth.unauthenticated ? SITE_AUTH_SETTINGS_PATH : '/sites')}
+                    >
+                      {siteAuth.unauthenticated ? '前往站点认证' : hasNoActiveSites ? '前往配置站点' : '按站点浏览'}
                     </Button>
                   </div>
                 </div>
@@ -1191,7 +1226,7 @@ export default function SearchPage() {
           )}
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {visibleRows.map((ctx, idx) => {
             const key = getTorrentUniqueKey(ctx, idx)
             const isDownloaded = Boolean(
@@ -1340,7 +1375,7 @@ export default function SearchPage() {
             </div>
 
             <div className="space-y-2">
-              <div className="text-[11px] font-semibold text-[var(--fg-muted)]">各站点命中分布</div>
+              <div className="mp-text-ui font-semibold text-[var(--fg-muted)]">各站点命中分布</div>
               {diagnosticsSummary.sites.length === 0 ? (
                 <div className="text-[var(--fg-muted)]">暂无站点统计</div>
               ) : (
@@ -1351,7 +1386,7 @@ export default function SearchPage() {
                       className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] tabular-nums"
                     >
                       <span className="font-medium text-[var(--fg-primary)] mp-privacy">{site}</span>
-                      <span className="text-[11px] text-[var(--fg-muted)]">{count}</span>
+                      <span className="mp-text-ui text-[var(--fg-muted)]">{count}</span>
                     </span>
                   ))}
                 </div>
@@ -1359,7 +1394,7 @@ export default function SearchPage() {
             </div>
 
             <div className="space-y-2">
-              <div className="text-[11px] font-semibold text-[var(--fg-muted)]">硬门槛拦截原因（L1）</div>
+              <div className="mp-text-ui font-semibold text-[var(--fg-muted)]">硬门槛拦截原因（L1）</div>
               {diagnosticsSummary.reasons.length === 0 ? (
                 <div className="text-[var(--fg-muted)]">无拦截记录</div>
               ) : (
@@ -1370,7 +1405,7 @@ export default function SearchPage() {
                       className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[6px] bg-[var(--status-warn-soft)] text-[var(--status-warn)] tabular-nums"
                     >
                       <span className="truncate max-w-[260px]">{reason}</span>
-                      <span className="text-[11px] font-semibold">{count}</span>
+                      <span className="mp-text-ui font-semibold">{count}</span>
                     </span>
                   ))}
                 </div>

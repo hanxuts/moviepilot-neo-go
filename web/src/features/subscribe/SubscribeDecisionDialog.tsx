@@ -614,7 +614,7 @@ export function SubscribeDecisionDialog({
                           {idx === 0 ? '最新' : `#${roundNo}`} · {getTriggerLabel(r.trigger)}
                         </span>
                         {r.timestamp && (
-                          <span className="text-[11px] opacity-70">{formatRelativeTime(r.timestamp)}</span>
+                          <span className="mp-text-ui opacity-70">{formatRelativeTime(r.timestamp)}</span>
                         )}
                       </button>
                     )
@@ -624,7 +624,7 @@ export function SubscribeDecisionDialog({
                     <div className="min-w-0">
                       {roundsExpanded ? (
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)]">
+                          <div className="flex items-center justify-between gap-2 mp-text-ui text-[var(--fg-muted)]">
                             <span>共 {history.rounds.length} 轮记录（点选任意轮次切换）</span>
                             <button
                               type="button"
@@ -714,7 +714,7 @@ export function SubscribeDecisionDialog({
                         {currentRound.season_pack_used && <Badge tone="accent">已优先采用全季包</Badge>}
                         {history.holdMode && <Badge tone="warn">完结洗版待机</Badge>}
                         {currentRound.timestamp && (
-                          <span className="text-[11px] opacity-75 tabular-nums">
+                          <span className="mp-text-ui opacity-75 tabular-nums">
                             {formatRelativeTime(currentRound.timestamp)}
                           </span>
                         )}
@@ -775,11 +775,11 @@ export function SubscribeDecisionDialog({
                         aria-pressed={active}
                         onClick={() => setFilterTab(box.key)}
                         className={cn(
-                          'mp-tile p-2.5 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]',
+                          'mp-tile p-3 text-left transition-[background-color,border-color,box-shadow] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]',
                           active && 'is-selected ring-1 ring-[var(--accent-primary)]/45',
                         )}
                       >
-                        <div className={cn('text-[11px]', active ? 'text-[var(--fg-primary)] font-medium' : 'text-[var(--fg-muted)]')}>
+                        <div className={cn('mp-text-ui', active ? 'text-[var(--fg-primary)] font-medium' : 'text-[var(--fg-muted)]')}>
                           {box.label}
                         </div>
                         <div className={cn('mt-0.5 text-lg font-semibold tabular-nums leading-6', box.colorClass)}>
@@ -791,7 +791,7 @@ export function SubscribeDecisionDialog({
                 </div>
 
                 {/* 5. 候选种子明细（清晰分组 + 人话原因 + 可展开评分依据） */}
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-semibold text-[var(--fg-primary)]">资源评估明细</span>
                     {sortedCandidates.length > 0 && (
@@ -954,7 +954,7 @@ export function SubscribeDecisionDialog({
                                               <span className="font-medium text-[var(--fg-primary)]">{tr.rule}</span>
                                             </div>
                                             {tr.reason && (
-                                              <div className="text-[11px] text-[var(--fg-muted)] leading-4">
+                                              <div className="mp-text-ui text-[var(--fg-muted)] leading-4">
                                                 {tr.reason}
                                               </div>
                                             )}
@@ -969,7 +969,7 @@ export function SubscribeDecisionDialog({
                                               {tr.delta > 0 ? `+${tr.delta}` : tr.delta}
                                             </span>
                                           ) : tr.passed === false ? (
-                                            <span className="text-[11px] font-medium text-[var(--status-err)] shrink-0">
+                                            <span className="mp-text-ui font-medium text-[var(--status-err)] shrink-0">
                                               未通过
                                             </span>
                                           ) : null}

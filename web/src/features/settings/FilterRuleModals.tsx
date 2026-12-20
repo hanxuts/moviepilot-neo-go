@@ -426,7 +426,7 @@ export function FilterRuleGroupModal({
                     className="flex-col items-start gap-0.5 py-2"
                   >
                     <span className="font-medium text-[var(--fg-primary)]">{tpl.label}</span>
-                    <span className="text-[11px] text-[var(--fg-muted)]">{tpl.hint}</span>
+                    <span className="mp-text-ui text-[var(--fg-muted)]">{tpl.hint}</span>
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -493,11 +493,11 @@ export function FilterRuleGroupModal({
           </div>
 
           {/* 角色开关（全局前置门禁） + 二级分类多选路由 */}
-          <div className="mp-well p-3 space-y-2.5">
+          <div className="mp-well p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-[var(--fg-primary)]">作为前置门禁规则组（自动叠加 L1 红线）</div>
-                <div className="text-[11px] text-[var(--fg-muted)]">
+                <div className="mp-text-ui text-[var(--fg-muted)]">
                   开启后仅执行 L1 硬门槛，并在所有大类规则组评分前自动串联生效（改一次全局同步）。
                 </div>
               </div>
@@ -521,7 +521,7 @@ export function FilterRuleGroupModal({
                     <button
                       type="button"
                       onClick={() => setDraft(prev => (prev ? { ...prev, category: '' } : prev))}
-                      className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                      className="mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
                     >
                       清空
                     </button>
@@ -574,12 +574,12 @@ export function FilterRuleGroupModal({
           <div className="min-h-[372px]">
             {/* ==================== L1 硬门槛 ==================== */}
             {layerTab === 'l1' && (
-              <div className="space-y-3.5">
-                <div className="mp-well p-3.5 space-y-3">
+              <div className="space-y-4">
+                <div className="mp-well p-4 space-y-3">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">排除分辨率</div>
-                      <span className="text-[11px] text-[var(--fg-muted)]">点选命中即淘汰，不选不限</span>
+                      <span className="mp-text-ui text-[var(--fg-muted)]">点选命中即淘汰，不选不限</span>
                     </div>
                     <MultiChipToggle
                       options={RESOLUTION_OPTIONS}
@@ -708,12 +708,12 @@ export function FilterRuleGroupModal({
 
                 {/* 仅针对存量历史规则组保留旧关联展示与一键解除，新建组零出现 */}
                 {hasLegacyL1Rules && (
-                  <div className="mp-well px-3 py-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+                  <div className="mp-well px-3 py-2 flex flex-wrap items-center gap-1.5 mp-text-ui text-[var(--fg-muted)]">
                     <span>历史规则引用：</span>
                     {legacyIncludeIds.map(id => (
                       <span
                         key={`inc-${id}`}
-                        className="inline-flex items-center gap-1 h-5.5 px-2 rounded bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                        className="inline-flex items-center gap-1 h-5.5 px-2 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]"
                       >
                         必含 {ruleNameMap.get(id) || id}
                         <button
@@ -729,7 +729,7 @@ export function FilterRuleGroupModal({
                     {legacyExcludeIds.map(id => (
                       <span
                         key={`exc-${id}`}
-                        className="inline-flex items-center gap-1 h-5.5 px-2 rounded bg-[var(--status-err-soft)] text-[var(--status-err)]"
+                        className="inline-flex items-center gap-1 h-5.5 px-2 rounded-md bg-[var(--status-err-soft)] text-[var(--status-err)]"
                       >
                         排除 {ruleNameMap.get(id) || id}
                         <button
@@ -775,7 +775,7 @@ export function FilterRuleGroupModal({
                 </div>
 
                 {draft.l2_tiers.length === 0 ? (
-                  <div className="mp-well p-8 text-center text-xs text-[var(--fg-muted)] space-y-2.5">
+                  <div className="mp-well p-8 text-center text-xs text-[var(--fg-muted)] space-y-2">
                     <div>当前未设置品质分档，通过硬门槛（L1）的种子将统一按特征加权（L3）分数排序。</div>
                     <Button size="xs" variant="secondary" onClick={() => addTier(L2_TIER_QUICK_PRESETS[0].tier)}>
                       <Plus className="h-3 w-3" /> 添加第一个档位
@@ -814,7 +814,7 @@ export function FilterRuleGroupModal({
                               <span className="text-xs font-semibold text-[var(--fg-primary)] truncate">
                                 {tier.name || `档位 ${idx + 1}`}
                               </span>
-                              <span className="text-[11px] text-[var(--fg-muted)] truncate hidden sm:inline">
+                              <span className="mp-text-ui text-[var(--fg-muted)] truncate hidden sm:inline">
                                 · {summary}
                               </span>
                             </div>
@@ -864,7 +864,7 @@ export function FilterRuleGroupModal({
                             <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--mp-hairline)] space-y-3">
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div>
-                                  <Label htmlFor={`filter-tier-${idx}-name`} className="text-[11px]">档位名称</Label>
+                                  <Label htmlFor={`filter-tier-${idx}-name`} className="mp-text-ui">档位名称</Label>
                                   <Input
                                     id={`filter-tier-${idx}-name`}
                                     value={tier.name}
@@ -874,7 +874,7 @@ export function FilterRuleGroupModal({
                                   />
                                 </div>
                                 <div>
-                                  <Label htmlFor={`filter-tier-${idx}-regex`} className="text-[11px]">限定制作组 / 关键词（可选）</Label>
+                                  <Label htmlFor={`filter-tier-${idx}-regex`} className="mp-text-ui">限定制作组 / 关键词（可选）</Label>
                                   <Input
                                     id={`filter-tier-${idx}-regex`}
                                     value={tier.match_regex || ''}
@@ -887,7 +887,7 @@ export function FilterRuleGroupModal({
 
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div>
-                                  <div className="block text-[11px] font-medium text-[var(--fg-secondary)] mb-1.5">分辨率</div>
+                                  <div className="block mp-text-ui font-medium text-[var(--fg-secondary)] mb-1.5">分辨率</div>
                                   <MultiChipToggle
                                     options={RESOLUTION_OPTIONS}
                                     selected={tier.resolutions || []}
@@ -895,7 +895,7 @@ export function FilterRuleGroupModal({
                                   />
                                 </div>
                                 <div>
-                                  <div className="block text-[11px] font-medium text-[var(--fg-secondary)] mb-1.5">来源</div>
+                                  <div className="block mp-text-ui font-medium text-[var(--fg-secondary)] mb-1.5">来源</div>
                                   <MultiChipToggle
                                     options={SOURCE_OPTION_ITEMS}
                                     selected={tier.sources || []}
@@ -903,7 +903,7 @@ export function FilterRuleGroupModal({
                                   />
                                 </div>
                                 <div>
-                                  <div className="block text-[11px] font-medium text-[var(--fg-secondary)] mb-1.5">视频编码</div>
+                                  <div className="block mp-text-ui font-medium text-[var(--fg-secondary)] mb-1.5">视频编码</div>
                                   <MultiChipToggle
                                     options={CODEC_OPTIONS}
                                     selected={tier.video_codecs || []}
@@ -911,7 +911,7 @@ export function FilterRuleGroupModal({
                                   />
                                 </div>
                                 <div>
-                                  <div className="block text-[11px] font-medium text-[var(--fg-secondary)] mb-1.5">动态范围</div>
+                                  <div className="block mp-text-ui font-medium text-[var(--fg-secondary)] mb-1.5">动态范围</div>
                                   <MultiChipToggle
                                     options={DYNAMIC_OPTION_ITEMS}
                                     selected={(tier.dynamic_ranges || []).map(normalizeDynamicRangeValue)}
@@ -978,7 +978,7 @@ export function FilterRuleGroupModal({
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    <div className="hidden sm:grid sm:grid-cols-[118px_minmax(0,1.45fr)_minmax(0,0.8fr)_96px_28px] gap-2 px-2.5 text-[11px] font-medium text-[var(--fg-muted)]">
+                    <div className="hidden sm:grid sm:grid-cols-[118px_minmax(0,1.45fr)_minmax(0,0.8fr)_96px_28px] gap-2 px-2.5 mp-text-ui font-medium text-[var(--fg-muted)]">
                       <span>类型</span>
                       <span>匹配条件</span>
                       <span>规则名称</span>

@@ -542,4 +542,38 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
       )
     })
   })
+
+  it('Batch UI 3：FilesPage 过滤框去后缀改右置 <kbd>/</kbd>，ReorganizeDialog 消除中文自动目录链伪斜体', async () => {
+    apiGetMock.mockImplementation(async (path: string) => {
+      if (path === 'system/setting/public/Storages') return { data: { value: [] } }
+      if (path === 'system/setting/Directories') return { data: { value: [] } }
+      if (path.startsWith('user/config/')) return {}
+      if (path === 'storage/usage/u115') return { configured: false }
+      if (path === 'transfer/name') return { success: true, data: { name: 'Demo (2024)/Demo.mkv' } }
+      return null
+    })
+
+    const page = renderPage()
+    const filterInput = await screen.findByLabelText('按名称过滤当前目录（支持 * 与 ? 通配符）')
+    expect(filterInput.getAttribute('placeholder')).toBe('过滤当前目录（支持 *）')
+    expect(filterInput.parentElement?.querySelector('kbd')?.textContent).toBe('/')
+    fireEvent.change(filterInput, { target: { value: 'Demo' } })
+    expect(filterInput.parentElement?.querySelector('kbd')).toBeNull()
+    page.unmount()
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <ReorganizeDialog
+          open
+          onOpenChange={() => {}}
+          items={[{ storage: 'local', path: '/downloads/Demo.2024.mkv', name: 'Demo.2024.mkv', type: 'file' }]}
+        />
+      </QueryClientProvider>,
+    )
+
+    const autoRootSeg = await screen.findByText('自动根目录')
+    expect(autoRootSeg.className).toContain('not-italic')
+    expect(autoRootSeg.className.split(/\s+/)).not.toContain('italic')
+  })
 })

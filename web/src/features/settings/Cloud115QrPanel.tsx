@@ -704,7 +704,7 @@ export function Cloud115QrPanel({
     if (!currentSavedCookie) return
     const ok = await copyTextToClipboard(currentSavedCookie)
     if (ok) {
-      toast.success(`已复制${COOKIE_APP_SHORT_LABELS[cookieApp]} Cookie，可直接粘贴至其他服务共用`)
+      toast.success(`已复制 ${COOKIE_APP_SHORT_LABELS[cookieApp]} Cookie`)
     } else {
       toast.error('复制失败，请聚焦输入框手动全选复制')
     }
@@ -824,7 +824,7 @@ export function Cloud115QrPanel({
         <div className="flex items-center gap-2 flex-wrap">
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-5',
+              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 mp-text-ui font-medium leading-5',
               effectiveStatus.hasOpenAPI
                 ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
                 : 'bg-[var(--tile-bg)] text-[var(--fg-muted)]',
@@ -853,7 +853,7 @@ export function Cloud115QrPanel({
 
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-5',
+              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 mp-text-ui font-medium leading-5',
               effectiveStatus.hasCookie
                 ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
                 : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]',
@@ -875,7 +875,7 @@ export function Cloud115QrPanel({
         </div>
 
         {effectiveStatus.vipLevel && (
-          <Badge tone="info" className="text-[11px]">
+          <Badge tone="info" className="mp-text-ui">
             {effectiveStatus.vipLevel}
           </Badge>
         )}
@@ -979,10 +979,10 @@ export function Cloud115QrPanel({
 
       {/* 授权舞台：无框凹槽容器，固定最小高度避免模式切换抖动 */}
       {mode === 'cookie' && cookieSubMode === 'manual' ? (
-        <div className="mp-well rounded-xl p-3.5 space-y-2.5 min-h-[192px]">
+        <div className="mp-well rounded-xl p-4 space-y-3 min-h-[192px]">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)]">
+              <span className="text-sm font-semibold text-[var(--fg-primary)]">
                 手动填写 Cookie（{COOKIE_APP_SHORT_LABELS[cookieApp]}）
               </span>
               {currentSavedCookie && <Badge tone="ok">已保存</Badge>}
@@ -1010,7 +1010,7 @@ export function Cloud115QrPanel({
           />
 
           {detectedCookieApp && (
-            <div className="flex items-center justify-between gap-2 flex-wrap text-[11.5px]">
+            <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
               <span className="inline-flex items-center gap-1.5 text-[var(--status-info)]">
                 <Sparkles className="h-3 w-3 shrink-0" />
                 {detectedCookieApp === cookieApp
@@ -1045,7 +1045,7 @@ export function Cloud115QrPanel({
           )}
 
           <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
-            <label className="inline-flex items-center gap-2 text-[11.5px] text-[var(--fg-secondary)] cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--fg-secondary)] cursor-pointer select-none">
               <Checkbox
                 aria-label="仅校验格式保存（跳过在线验活）"
                 checked={manualSkipVerify}
@@ -1067,12 +1067,12 @@ export function Cloud115QrPanel({
             </Button>
           </div>
 
-          <p className="text-[11px] text-[var(--fg-muted)] leading-4">
+          <p className="text-xs text-[var(--fg-muted)] leading-4">
             支持直接粘贴浏览器或其他服务正在使用的同一份 Cookie（自动清洗冗余字段），避免多端重复登录互踢。
           </p>
         </div>
       ) : (
-        <div className="mp-well rounded-xl p-3.5 flex flex-col sm:flex-row items-center gap-4 min-h-[192px]">
+        <div className="mp-well rounded-xl p-4 flex flex-col sm:flex-row items-center gap-4 min-h-[192px]">
         {loading ? (
           <div
             className={cn(
@@ -1122,7 +1122,7 @@ export function Cloud115QrPanel({
           <div
             className={cn(
               qrBoxSize,
-              'rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-recessed)] flex flex-col items-center justify-center gap-2.5 px-3 text-center shrink-0 transition-colors hover:border-[var(--accent-primary)]/50',
+              'rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-recessed)] flex flex-col items-center justify-center gap-3 px-3 text-center shrink-0 transition-colors hover:border-[var(--accent-primary)]/50',
             )}
           >
             <div className="h-10 w-10 rounded-full bg-[var(--tile-bg)] text-[var(--accent-text)] flex items-center justify-center">
@@ -1134,9 +1134,9 @@ export function Cloud115QrPanel({
           </div>
         )}
 
-        <div className="flex-1 min-w-0 space-y-2.5 text-xs">
+        <div className="flex-1 min-w-0 space-y-2 text-xs">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[13.5px] font-semibold text-[var(--fg-primary)]">
+            <span className="text-sm font-semibold text-[var(--fg-primary)]">
               {mode === 'oauth'
                 ? '115 Open 官方授权'
                 : mode === 'cookie'
@@ -1145,7 +1145,7 @@ export function Cloud115QrPanel({
             </span>
             {session && <Badge tone={statusTone}>{statusLabel}</Badge>}
             {remainingSec !== null && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--tile-bg)] px-1.5 py-0.5 text-[11px] tabular-nums text-[var(--fg-secondary)]">
+              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--tile-bg)] px-1.5 py-0.5 mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                 <Clock className="h-3 w-3 text-[var(--fg-muted)]" />
                 {formatCountdown(remainingSec)}
               </span>
@@ -1194,7 +1194,7 @@ export function Cloud115QrPanel({
               </Button>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+            <div className="flex items-center gap-1.5 mp-text-ui text-[var(--fg-muted)]">
               <Smartphone className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {mode === 'oauth'
@@ -1230,7 +1230,7 @@ export function Cloud115QrModal({
       <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>115 双通道授权管理</DialogTitle>
-          <DialogDescription>分别管理 OpenAPI（上传/同步）与 Cookie（302 直链）通道凭证，授权后立即热生效。</DialogDescription>
+          <DialogDescription>OpenAPI 用于上传同步，Cookie 用于 302 直链，授权即生效</DialogDescription>
         </DialogHeader>
         <DialogBody>
           {open && (

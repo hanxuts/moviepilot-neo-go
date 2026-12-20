@@ -596,13 +596,15 @@ export function buildStyledWorkflowEdge(
       fontSize: 11,
       fontWeight: 500,
       fontFamily: 'var(--font-sans)',
+      maxWidth: 92,
     },
     labelBgStyle: {
       fill: 'var(--bg-surface)',
+      fillOpacity: 0.96,
       stroke: isSelected ? 'var(--accent-primary)' : 'var(--border-strong)',
       strokeWidth: 1,
     },
-    labelBgPadding: [6, 3],
+    labelBgPadding: [8, 3],
     labelBgBorderRadius: 6,
   }
 }
@@ -640,7 +642,7 @@ export function backendToReactFlow(
     const safePos =
       position && typeof position.x === 'number' && typeof position.y === 'number' && Number.isFinite(position.x) && Number.isFinite(position.y)
         ? { x: position.x, y: position.y }
-        : { x: 80 + (index % 3) * 310, y: 80 + Math.floor(index / 3) * 150 }
+        : { x: 80 + (index % 3) * WORKFLOW_LAYOUT_COL_GAP, y: 80 + Math.floor(index / 3) * 150 }
 
     const catalog = findWorkflowActionCatalog(action.type)
     const clonedMeta: Record<string, any> = structuredClone(restTopLevel)
@@ -778,9 +780,12 @@ export function reactFlowToBackend(
   return { actions, flows }
 }
 
+/** 自动排版节点横向步进（256px 节点宽 + 114px 连线净距，确保居中标签不与 Handle 穿模）。 */
+export const WORKFLOW_LAYOUT_COL_GAP = 370
+
 /**
  * 拓扑分层（Kahn + 最长路径深度 + 重心防交叉）一键自动排版算法：
- * - 按依赖层级从左到右整齐排布（水平间距 310px，同层垂直间距 148px，列垂直居中对齐）；
+ * - 按依赖层级从左到右整齐排布（水平间距 370px，同层垂直间距 148px，列垂直居中对齐）；
  * - 孤立执行节点与独立备注节点（NoteAction）整齐排列在主流程下方，不破坏主链路对称美感。
  */
 export function autoLayoutWorkflowNodes(
@@ -789,7 +794,7 @@ export function autoLayoutWorkflowNodes(
 ): Node<WorkflowNodeData>[] {
   if (nodes.length === 0) return nodes
 
-  const COL_GAP = 310
+  const COL_GAP = WORKFLOW_LAYOUT_COL_GAP
   const ROW_GAP = 148
   const START_X = 64
   const START_Y = 64

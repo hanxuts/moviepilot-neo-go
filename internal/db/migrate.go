@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -363,7 +365,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS ux_downloadfailure_fingerprint ON downloadfailure (fingerprint)`,
 		`CREATE INDEX IF NOT EXISTS ix_downloadfailure_next_retry_at ON downloadfailure (next_retry_at)`,
 
-		// 14. transferhistory (架构铁律：零改列，cloud_uploaded/cloud_path/strm_path 存于 strm_record 并通过 LEFT JOIN 投影)
+		// 14. transferhistory (架构铁律：零改列，SQLite 开启 AUTOINCREMENT 防清空/删库后主键复用导致 strm_record.transfer_id 串号)
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS transferhistory (
 			id %s,
 			src VARCHAR,
@@ -395,7 +397,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 			date VARCHAR,
 			files TEXT,
 			episode_group VARCHAR
-		)`, idPK, boolTrue),
+		)`, subIDPK, boolTrue),
 		`CREATE INDEX IF NOT EXISTS ix_transferhistory_src ON transferhistory (src)`,
 		`CREATE INDEX IF NOT EXISTS ix_transferhistory_download_hash ON transferhistory (download_hash)`,
 		`CREATE INDEX IF NOT EXISTS ix_transferhistory_status_date ON transferhistory (status, date)`,
@@ -676,6 +678,12 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 	}
 
+	// BUG-P1-02 根治迁移：对 userconfig / plugindata / systemconfig / sitestatistic 先幂等清理历史重复行，
+	// 再确保唯一索引就位，支撑 SQLite 3.24+ 与 PostgreSQL 17 原子 ON CONFLICT DO UPDATE（兼容 LegacyPythonMigratedSchema）。
+	if err := d.dedupeAndEnsureUniqueIndexes(ctx); err != nil {
+		return err
+	}
+
 	// 增量维护 strm_record.mediainfo_status 冗余状态列及部分索引（将 ListPendingMediaInfoStrms 从 2.54s 全表 HashJoin 压至 <0.1ms）
 	if _, err := d.Exec(ctx, `ALTER TABLE strm_record ADD COLUMN mediainfo_status TEXT NOT NULL DEFAULT 'pending'`); err != nil {
 		msg := strings.ToLower(err.Error())
@@ -725,5 +733,428 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 	}
 	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_offline_task_track_slug_state ON offline_task_track (storage_slug, transfer_state)`)
+
+	// Issue #141 根治迁移：
+	// 1. SQLite 存量老表安全升级为 AUTOINCREMENT，并在清理孤儿前对齐 sqlite_sequence 高水位（防止清空后新 ID 从 1 复用撞车）；
+	// 2. 双引擎幂等清理已悬空的 strm_record.transfer_id 孤儿引用（指向不存在的 transferhistory 行）。
+	if err := d.upgradeTransferHistorySQLiteAutoIncrement(ctx); err != nil {
+		return fmt.Errorf("升级 transferhistory 主键防复用失败: %w", err)
+	}
+	if err := d.healOrphanStrmTransferLinks(ctx); err != nil {
+		return fmt.Errorf("清理悬空 strm_record.transfer_id 失败: %w", err)
+	}
+	return nil
+}
+
+type sqliteTableColInfo struct {
+	name      string
+	colType   string
+	notNull   int
+	dfltValue sql.NullString
+	pk        int
+}
+
+func quoteSQLiteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// upgradeTransferHistorySQLiteAutoIncrement 幂等升级存量无 AUTOINCREMENT 的 SQLite transferhistory 表，
+// 100% 保留原有列定义、数据、索引与触发器，并推进 sqlite_sequence 至历史最大 ID / strm_record.transfer_id 以上。
+func (d *DB) upgradeTransferHistorySQLiteAutoIncrement(ctx context.Context) error {
+	if d == nil || d.Dialect != DialectSQLite {
+		return nil
+	}
+
+	var tableSQL string
+	err := d.QueryRowWrite(ctx, `SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'transferhistory'`).Scan(&tableSQL)
+	if errors.Is(err, sql.ErrNoRows) || strings.TrimSpace(tableSQL) == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	upperSQL := strings.ToUpper(tableSQL)
+	hasAutoInc := strings.Contains(upperSQL, "AUTOINCREMENT")
+
+	var (
+		cols        []sqliteTableColInfo
+		indexDDLs   []string
+		triggerDDLs []string
+		canRebuild  bool
+	)
+	if !hasAutoInc {
+		// 仅在表结构不含特殊表级约束时动态按 PRAGMA table_info 安全重建，100% 兼容 Go 建表与 Python SQLAlchemy 存量表
+		hasSpecialConstraint := strings.Contains(upperSQL, "WITHOUT ROWID") ||
+			strings.Contains(upperSQL, "GENERATED ALWAYS") ||
+			strings.Contains(upperSQL, "FOREIGN KEY") ||
+			strings.Contains(upperSQL, "UNIQUE") ||
+			strings.Contains(upperSQL, "CHECK(") ||
+			strings.Contains(upperSQL, "CHECK (")
+
+		if !hasSpecialConstraint {
+			colRows, qerr := d.WritePool.QueryContext(ctx, `PRAGMA table_info(transferhistory)`)
+			if qerr != nil {
+				return qerr
+			}
+			var idColIdx = -1
+			var pkCount int
+			for colRows.Next() {
+				var cid int
+				var c sqliteTableColInfo
+				if serr := colRows.Scan(&cid, &c.name, &c.colType, &c.notNull, &c.dfltValue, &c.pk); serr != nil {
+					_ = colRows.Close()
+					return serr
+				}
+				if c.pk > 0 {
+					pkCount++
+					if strings.EqualFold(c.name, "id") && strings.Contains(strings.ToUpper(c.colType), "INT") {
+						idColIdx = len(cols)
+					}
+				}
+				cols = append(cols, c)
+			}
+			colErr := colRows.Err()
+			_ = colRows.Close()
+			if colErr != nil {
+				return colErr
+			}
+
+			if pkCount == 1 && idColIdx >= 0 && len(cols) > 0 {
+				canRebuild = true
+				for _, objType := range []string{"index", "trigger"} {
+					objRows, oerr := d.WritePool.QueryContext(ctx,
+						`SELECT sql FROM sqlite_master WHERE type = ? AND tbl_name = 'transferhistory' AND sql IS NOT NULL`,
+						objType,
+					)
+					if oerr != nil {
+						return oerr
+					}
+					for objRows.Next() {
+						var ddl string
+						if serr := objRows.Scan(&ddl); serr != nil {
+							_ = objRows.Close()
+							return serr
+						}
+						if strings.TrimSpace(ddl) != "" {
+							if objType == "index" {
+								indexDDLs = append(indexDDLs, ddl)
+							} else {
+								triggerDDLs = append(triggerDDLs, ddl)
+							}
+						}
+					}
+					oRowsErr := objRows.Err()
+					_ = objRows.Close()
+					if oRowsErr != nil {
+						return oRowsErr
+					}
+				}
+			}
+		}
+	}
+
+	return d.WithTx(ctx, func(tx *Tx) error {
+		var maxHistID, maxStrmTID int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM transferhistory`).Scan(&maxHistID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(transfer_id), 0) FROM strm_record WHERE transfer_id IS NOT NULL`).Scan(&maxStrmTID); err != nil {
+			return err
+		}
+		highWater := maxHistID
+		if maxStrmTID > highWater {
+			highWater = maxStrmTID
+		}
+
+		if !hasAutoInc && canRebuild {
+			const tmpTable = "__transferhistory_autoinc_tmp"
+			colDefs := make([]string, 0, len(cols))
+			quotedCols := make([]string, 0, len(cols))
+			for _, c := range cols {
+				qName := quoteSQLiteIdent(c.name)
+				quotedCols = append(quotedCols, qName)
+				if c.pk == 1 && strings.EqualFold(c.name, "id") {
+					colDefs = append(colDefs, qName+` INTEGER PRIMARY KEY AUTOINCREMENT`)
+					continue
+				}
+				var b strings.Builder
+				b.WriteString(qName)
+				if t := strings.TrimSpace(c.colType); t != "" {
+					b.WriteByte(' ')
+					b.WriteString(t)
+				}
+				if c.notNull != 0 {
+					b.WriteString(" NOT NULL")
+				}
+				if c.dfltValue.Valid {
+					b.WriteString(" DEFAULT ")
+					b.WriteString(c.dfltValue.String)
+				}
+				colDefs = append(colDefs, b.String())
+			}
+
+			if _, err := tx.Exec(ctx, `DROP TABLE IF EXISTS `+tmpTable); err != nil {
+				return err
+			}
+			createTmpSQL := `CREATE TABLE ` + tmpTable + ` (` + strings.Join(colDefs, ", ") + `)`
+			if _, err := tx.Exec(ctx, createTmpSQL); err != nil {
+				return fmt.Errorf("创建临时表 %s 失败: %w", tmpTable, err)
+			}
+			colList := strings.Join(quotedCols, ", ")
+			copySQL := `INSERT INTO ` + tmpTable + ` (` + colList + `) SELECT ` + colList + ` FROM transferhistory`
+			if _, err := tx.Exec(ctx, copySQL); err != nil {
+				return fmt.Errorf("迁移 transferhistory 数据至 AUTOINCREMENT 表失败: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `DROP TABLE transferhistory`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `ALTER TABLE `+tmpTable+` RENAME TO transferhistory`); err != nil {
+				return err
+			}
+			for _, ddl := range indexDDLs {
+				if _, err := tx.Exec(ctx, ddl); err != nil {
+					return fmt.Errorf("重建 transferhistory 索引失败: %w\nSQL: %s", err, ddl)
+				}
+			}
+			for _, ddl := range triggerDDLs {
+				if _, err := tx.Exec(ctx, ddl); err != nil {
+					return fmt.Errorf("重建 transferhistory 触发器失败: %w\nSQL: %s", err, ddl)
+				}
+			}
+			hasAutoInc = true
+		}
+
+		if hasAutoInc && highWater > 0 {
+			var seqTableExists int
+			if err := tx.QueryRow(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`).Scan(&seqTableExists); err == nil && seqTableExists > 0 {
+				var curSeq int64
+				seqErr := tx.QueryRow(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'transferhistory'`).Scan(&curSeq)
+				switch {
+				case errors.Is(seqErr, sql.ErrNoRows):
+					if _, err := tx.Exec(ctx, `INSERT INTO sqlite_sequence (name, seq) VALUES ('transferhistory', ?)`, highWater); err != nil {
+						return err
+					}
+				case seqErr == nil:
+					if curSeq < highWater {
+						if _, err := tx.Exec(ctx, `UPDATE sqlite_sequence SET seq = ? WHERE name = 'transferhistory'`, highWater); err != nil {
+							return err
+						}
+					}
+				default:
+					return seqErr
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// healOrphanStrmTransferLinks 安全解绑指向已不存在 transferhistory 的悬空 strm_record.transfer_id（保留 strm_record 本体）。
+func (d *DB) healOrphanStrmTransferLinks(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	_, err := d.Exec(ctx, `
+		UPDATE strm_record
+		SET transfer_id = NULL
+		WHERE transfer_id IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM transferhistory t WHERE t.id = strm_record.transfer_id)
+	`)
+	return err
+}
+
+func isMissingColumnOrTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such column") ||
+		strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "42703") ||
+		strings.Contains(msg, "42p01")
+}
+
+// dedupeAndEnsureUniqueIndexes 幂等清理存量重复行并为 4 张高频键值/统计表建立唯一索引，
+// 确保 SQLite 与 PostgreSQL 17（含 LegacyPythonMigratedSchema）均支持原子 ON CONFLICT DO UPDATE。
+func (d *DB) dedupeAndEnsureUniqueIndexes(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+
+	type simpleUniqueSpec struct {
+		name      string
+		dedupeSQL string
+		indexSQL  string
+	}
+	specs := []simpleUniqueSpec{
+		{
+			name: "userconfig(username, key)",
+			dedupeSQL: `DELETE FROM userconfig WHERE EXISTS (
+				SELECT 1 FROM userconfig u2
+				WHERE u2.username = userconfig.username
+				  AND u2.key = userconfig.key
+				  AND u2.id > userconfig.id
+			)`,
+			indexSQL: `CREATE UNIQUE INDEX IF NOT EXISTS ux_userconfig_username_key ON userconfig (username, key)`,
+		},
+		{
+			name: "plugindata(plugin_id, key)",
+			dedupeSQL: `DELETE FROM plugindata WHERE EXISTS (
+				SELECT 1 FROM plugindata p2
+				WHERE p2.plugin_id = plugindata.plugin_id
+				  AND p2.key = plugindata.key
+				  AND p2.id > plugindata.id
+			)`,
+			indexSQL: `CREATE UNIQUE INDEX IF NOT EXISTS ux_plugindata_plugin_id_key ON plugindata (plugin_id, key)`,
+		},
+		{
+			name: "systemconfig(key)",
+			dedupeSQL: `DELETE FROM systemconfig WHERE EXISTS (
+				SELECT 1 FROM systemconfig s2
+				WHERE s2.key = systemconfig.key
+				  AND s2.id > systemconfig.id
+			)`,
+			indexSQL: `CREATE UNIQUE INDEX IF NOT EXISTS ux_systemconfig_key ON systemconfig (key)`,
+		},
+	}
+
+	for _, sp := range specs {
+		if _, err := d.Exec(ctx, sp.dedupeSQL); err != nil {
+			if isMissingColumnOrTableErr(err) {
+				continue
+			}
+			return fmt.Errorf("清理 %s 历史重复行失败: %w", sp.name, err)
+		}
+		if _, err := d.Exec(ctx, sp.indexSQL); err != nil {
+			if isMissingColumnOrTableErr(err) {
+				continue
+			}
+			return fmt.Errorf("创建 %s 唯一索引失败: %w", sp.name, err)
+		}
+	}
+
+	if err := d.dedupeAndNormalizeSiteStatistic(ctx); err != nil {
+		return err
+	}
+	if _, err := d.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS ux_sitestatistic_domain ON sitestatistic (domain)`); err != nil {
+		if !isMissingColumnOrTableErr(err) {
+			return fmt.Errorf("创建 sitestatistic(domain) 唯一索引失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// dedupeAndNormalizeSiteStatistic 将 sitestatistic.domain 归一化为去空白小写并合并历史重复行：
+// 保留最新 lst_mod_date（同时间保留最大 id）行的状态与 note，累加同域名所有行的 success/fail 计数，
+// 避免修改 LegacyPythonMigratedSchema 中的原生 JSON note 列，且完全幂等。
+func (d *DB) dedupeAndNormalizeSiteStatistic(ctx context.Context) error {
+	type statMergeRow struct {
+		id         int64
+		rawDomain  string
+		normDomain string
+		success    int
+		fail       int
+		seconds    int
+		lstModDate string
+	}
+
+	err := d.WithTx(ctx, func(tx *Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, domain, COALESCE(success, 0), COALESCE(fail, 0), COALESCE(seconds, 0), COALESCE(lst_mod_date, '')
+			FROM sitestatistic
+			WHERE domain IS NOT NULL
+			ORDER BY id ASC
+		`)
+		if err != nil {
+			return err
+		}
+		var all []statMergeRow
+		for rows.Next() {
+			var r statMergeRow
+			if serr := rows.Scan(&r.id, &r.rawDomain, &r.success, &r.fail, &r.seconds, &r.lstModDate); serr != nil {
+				_ = rows.Close()
+				return serr
+			}
+			r.normDomain = strings.ToLower(strings.TrimSpace(r.rawDomain))
+			all = append(all, r)
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
+		if len(all) == 0 {
+			return nil
+		}
+
+		groups := make(map[string][]statMergeRow, len(all))
+		order := make([]string, 0, len(all))
+		for _, r := range all {
+			if _, exists := groups[r.normDomain]; !exists {
+				order = append(order, r.normDomain)
+			}
+			groups[r.normDomain] = append(groups[r.normDomain], r)
+		}
+
+		for _, normDom := range order {
+			grp := groups[normDom]
+			if len(grp) == 1 && grp[0].rawDomain == normDom {
+				continue
+			}
+
+			keeperIdx := 0
+			totalSuccess := 0
+			totalFail := 0
+			for i, item := range grp {
+				totalSuccess += item.success
+				totalFail += item.fail
+				cur := grp[keeperIdx]
+				if item.lstModDate > cur.lstModDate || (item.lstModDate == cur.lstModDate && item.id > cur.id) {
+					keeperIdx = i
+				}
+			}
+			keeper := grp[keeperIdx]
+			bestSeconds := keeper.seconds
+			if bestSeconds <= 0 {
+				var bestSecMod string
+				var bestSecID int64
+				for _, item := range grp {
+					if item.seconds <= 0 {
+						continue
+					}
+					if bestSeconds <= 0 || item.lstModDate > bestSecMod || (item.lstModDate == bestSecMod && item.id > bestSecID) {
+						bestSeconds = item.seconds
+						bestSecMod = item.lstModDate
+						bestSecID = item.id
+					}
+				}
+			}
+
+			// 先删除多余重复行，再归一更新保留行，防止更新 domain 时撞到已有唯一索引
+			for i, item := range grp {
+				if i == keeperIdx {
+					continue
+				}
+				if _, derr := tx.Exec(ctx, `DELETE FROM sitestatistic WHERE id = ?`, item.id); derr != nil {
+					return derr
+				}
+			}
+			if _, uerr := tx.Exec(ctx,
+				`UPDATE sitestatistic SET domain = ?, success = ?, fail = ?, seconds = ? WHERE id = ?`,
+				normDom, totalSuccess, totalFail, bestSeconds, keeper.id,
+			); uerr != nil {
+				return uerr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if isMissingColumnOrTableErr(err) {
+			return nil
+		}
+		return fmt.Errorf("归一合并 sitestatistic 历史重复行失败: %w", err)
+	}
 	return nil
 }

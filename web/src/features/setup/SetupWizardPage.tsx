@@ -12,6 +12,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  KeyRound,
   Moon,
   RefreshCw,
   Server,
@@ -43,6 +44,8 @@ import {
 import { api } from '@/lib/api/client'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { useUIStore } from '@/stores/uiStore'
+import { SiteAuthForm } from '@/features/sites/SiteAuthForm'
+import { normalizeSiteAuthStatus, type NormalizedSiteAuthStatus } from '@/features/sites/siteHelpers'
 
 const SETUP_DRAFT_KEY = 'mp-neo-setup-wizard-draft'
 const FORM_PROBE_KEY = '__form__'
@@ -90,6 +93,7 @@ interface SetupWizardSummary {
   tmdb_api_key_masked?: string
   site_count?: number
   active_site_count?: number
+  site_auth?: unknown
   downloaders?: WizardDownloaderSummary[]
   media_servers?: WizardMediaServerSummary[]
   directories?: WizardDirectorySummary[]
@@ -122,6 +126,7 @@ interface ProbeState {
 interface SetupWizardDraft {
   step?: number
   proxyHost?: string
+  siteAuthMode?: 'configure' | 'skip'
   dlMode?: 'keep' | 'edit' | 'skip'
   dlType?: string
   dlName?: string
@@ -160,9 +165,10 @@ interface StepValidationResult {
 
 const STEPS = [
   { id: 1, title: '基础与网络', icon: ShieldCheck },
-  { id: 2, title: '下载器与目录', icon: Download },
-  { id: 3, title: '媒体服与反代', icon: Zap },
-  { id: 4, title: '规则与完成', icon: Sparkles },
+  { id: 2, title: '站点认证', icon: KeyRound },
+  { id: 3, title: '下载器与目录', icon: Download },
+  { id: 4, title: '媒体服与反代', icon: Zap },
+  { id: 5, title: '规则与完成', icon: Sparkles },
 ] as const
 
 const STORAGE_LABELS: Record<string, string> = {
@@ -284,7 +290,7 @@ function PrivacyInput({
             if (ok) toast.info('已复制到剪贴板')
             else toast.error('复制失败，请手动选中复制')
           }}
-          className="mp-touch-target absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors"
+          className="mp-touch-target absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] cursor-pointer transition-colors"
         >
           <Copy className="h-3.5 w-3.5" />
         </button>
@@ -309,7 +315,7 @@ export default function SetupWizardPage() {
   const toggleTheme = useUIStore(s => s.toggleTheme)
 
   const [step, setStep] = useState(1)
-  const [visitedStep4, setVisitedStep4] = useState(false)
+  const [visitedFinalStep, setVisitedFinalStep] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -361,7 +367,13 @@ export default function SetupWizardPage() {
   const [initialProxyHost, setInitialProxyHost] = useState('')
   const [tmdbApiKey, setTmdbApiKey] = useState('')
 
-  // Step 2 - Downloader & Directory
+  // Step 2 - 站点认证
+  const [siteAuthStatus, setSiteAuthStatus] = useState<NormalizedSiteAuthStatus | null>(null)
+  const [siteAuthMode, setSiteAuthMode] = useState<'configure' | 'skip'>('configure')
+  const [siteAuthHasDraftInput, setSiteAuthHasDraftInput] = useState(false)
+  const [siteAuthReauthOpen, setSiteAuthReauthOpen] = useState(false)
+
+  // Step 3 - Downloader & Directory
   const [dlMode, setDlMode] = useState<'keep' | 'edit' | 'skip'>('edit')
   const [dlType, setDlType] = useState('qbittorrent')
   const [dlName, setDlName] = useState('')
@@ -426,6 +438,9 @@ export default function SetupWizardPage() {
       const mss = Array.isArray(summary?.media_servers) ? summary!.media_servers : []
       const dirs = Array.isArray(summary?.directories) ? summary!.directories : []
       const profiles = Array.isArray(summary?.filter_profiles) ? summary!.filter_profiles : []
+      const normalizedSiteAuth = summary?.site_auth ? normalizeSiteAuthStatus(summary.site_auth) : null
+      setSiteAuthStatus(normalizedSiteAuth)
+      setSiteAuthReauthOpen(false)
 
       if (summary && typeof summary === 'object') {
         setMeta({
@@ -466,6 +481,13 @@ export default function SetupWizardPage() {
 
       const draft = readDraft()
       setProxyHost(draft?.proxyHost !== undefined ? draft.proxyHost : serverProxy)
+      setSiteAuthMode(
+        normalizedSiteAuth?.authenticated
+          ? 'configure'
+          : draft?.siteAuthMode === 'skip'
+            ? 'skip'
+            : 'configure',
+      )
       setDlMode(
         draft?.dlMode && (draft.dlMode !== 'keep' || dls.length > 0) ? draft.dlMode : serverDlMode,
       )
@@ -497,7 +519,7 @@ export default function SetupWizardPage() {
           ? draft.filterPreset
           : serverPreset,
       )
-      if (draft?.step && draft.step >= 1 && draft.step <= 4) {
+      if (draft?.step && draft.step >= 1 && draft.step <= STEPS.length) {
         setStep(draft.step)
       }
       hydratedRef.current = true
@@ -537,9 +559,9 @@ export default function SetupWizardPage() {
     void loadWizardState()
   }, [loadWizardState])
 
-  // 记录是否访问过 Step 4，避免新装初始态在第 1 步就给第 4 步画假绿勾
+  // 记录是否访问过最终汇总步骤，避免新装初始态在第 1 步就给最后一步画假绿勾
   useEffect(() => {
-    if (step === 4) setVisitedStep4(true)
+    if (step === 5) setVisitedFinalStep(true)
   }, [step])
 
   // 当切步后有待聚焦的错误字段时自动归位焦点
@@ -562,6 +584,7 @@ export default function SetupWizardPage() {
     return (
       proxyHost !== baseline.proxyHost ||
       tmdbApiKey.trim() !== '' ||
+      siteAuthHasDraftInput ||
       dlMode !== baseline.dlMode ||
       dlName.trim() !== '' ||
       dlHost.trim() !== '' ||
@@ -588,6 +611,7 @@ export default function SetupWizardPage() {
     proxyHost,
     baseline,
     tmdbApiKey,
+    siteAuthHasDraftInput,
     dlMode,
     dlName,
     dlHost,
@@ -619,6 +643,7 @@ export default function SetupWizardPage() {
     writeDraft({
       step,
       proxyHost,
+      siteAuthMode,
       dlMode,
       dlType,
       dlName,
@@ -644,6 +669,7 @@ export default function SetupWizardPage() {
     isDirty,
     step,
     proxyHost,
+    siteAuthMode,
     dlMode,
     dlType,
     dlName,
@@ -695,6 +721,16 @@ export default function SetupWizardPage() {
       }
 
       if (targetStep === 2) {
+        if (!siteAuthStatus?.authenticated && siteAuthMode === 'configure' && siteAuthHasDraftInput) {
+          addErr(
+            'siteAuth',
+            'wizard-site-auth-section',
+            '已填写站点认证参数但尚未提交验证，请点击「验证并保存认证」或选择「暂时跳过，稍后配置」',
+          )
+        }
+      }
+
+      if (targetStep === 3) {
         if (dlMode === 'edit') {
           const hasAuxDl = Boolean(dlName.trim() || dlUsername.trim() || dlPassword || dlApiKey.trim())
           if (hasAuxDl && !dlHost.trim()) {
@@ -714,7 +750,7 @@ export default function SetupWizardPage() {
         }
       }
 
-      if (targetStep === 3) {
+      if (targetStep === 4) {
         if (msMode === 'edit') {
           const hasAuxMs = Boolean(msName.trim() || msApiKey.trim())
           if (hasAuxMs && !msHost.trim()) {
@@ -736,6 +772,9 @@ export default function SetupWizardPage() {
     },
     [
       proxyHost,
+      siteAuthStatus?.authenticated,
+      siteAuthMode,
+      siteAuthHasDraftInput,
       dlMode,
       dlName,
       dlHost,
@@ -772,10 +811,12 @@ export default function SetupWizardPage() {
     const v1 = validateStep(1)
     const v2 = validateStep(2)
     const v3 = validateStep(3)
+    const v4 = validateStep(4)
 
     const s1HasError = Object.keys(v1.errors).length > 0
     const s2HasError = Object.keys(v2.errors).length > 0
     const s3HasError = Object.keys(v3.errors).length > 0
+    const s4HasError = Object.keys(v4.errors).length > 0
 
     const dlProbeOk = Object.values(dlProbes).some(p => p.ok)
     const msProbeOk = Object.values(msProbes).some(p => p.ok)
@@ -786,6 +827,14 @@ export default function SetupWizardPage() {
         ? 'ok'
         : 'idle'
 
+    const s2Status: 'ok' | 'skipped' | 'error' | 'idle' = s2HasError
+      ? 'error'
+      : siteAuthStatus?.authenticated
+        ? 'ok'
+        : siteAuthMode === 'skip'
+          ? 'skipped'
+          : 'idle'
+
     const dlConfigured =
       (dlMode === 'keep' && meta.existingDownloaders.length > 0) ||
       (dlMode === 'edit' && Boolean(dlHost.trim())) ||
@@ -793,7 +842,7 @@ export default function SetupWizardPage() {
     const dirConfigured =
       (dirMode === 'keep' && meta.existingDirectories.length > 0) ||
       (dirMode === 'edit' && Boolean(dirDownloadPath.trim() && dirLibraryPath.trim()))
-    const s2Status: 'ok' | 'skipped' | 'error' | 'idle' = s2HasError
+    const s3Status: 'ok' | 'skipped' | 'error' | 'idle' = s3HasError
       ? 'error'
       : dlMode === 'skip' && dirMode === 'skip'
         ? 'skipped'
@@ -805,7 +854,7 @@ export default function SetupWizardPage() {
       (msMode === 'keep' && meta.existingMediaServers.length > 0) ||
       (msMode === 'edit' && Boolean(msHost.trim())) ||
       msProbeOk
-    const s3Status: 'ok' | 'skipped' | 'error' | 'idle' = s3HasError
+    const s4Status: 'ok' | 'skipped' | 'error' | 'idle' = s4HasError
       ? 'error'
       : msMode === 'skip' && !neoWarpEnabled
         ? 'skipped'
@@ -813,16 +862,19 @@ export default function SetupWizardPage() {
           ? 'ok'
           : 'idle'
 
-    const s4Status: 'ok' | 'skipped' | 'error' | 'idle' =
-      s1HasError || s2HasError || s3HasError
+    const s5Status: 'ok' | 'skipped' | 'error' | 'idle' =
+      s1HasError || s2HasError || s3HasError || s4HasError
         ? 'error'
         : filterPreset === 'skip'
           ? 'skipped'
-          : meta.existingProfiles.length > 0 || visitedStep4 || filterPreset !== baseline.filterPreset
+          : meta.existingProfiles.length > 0 || visitedFinalStep || filterPreset !== baseline.filterPreset
             ? 'ok'
             : 'idle'
 
-    return { 1: s1Status, 2: s2Status, 3: s3Status, 4: s4Status } as Record<number, 'ok' | 'skipped' | 'error' | 'idle'>
+    return { 1: s1Status, 2: s2Status, 3: s3Status, 4: s4Status, 5: s5Status } as Record<
+      number,
+      'ok' | 'skipped' | 'error' | 'idle'
+    >
   }, [
     validateStep,
     dlProbes,
@@ -830,6 +882,8 @@ export default function SetupWizardPage() {
     proxyHost,
     tmdbApiKey,
     meta,
+    siteAuthStatus?.authenticated,
+    siteAuthMode,
     dlMode,
     dlHost,
     dirMode,
@@ -839,7 +893,7 @@ export default function SetupWizardPage() {
     msHost,
     neoWarpEnabled,
     filterPreset,
-    visitedStep4,
+    visitedFinalStep,
     baseline.filterPreset,
   ])
 
@@ -1015,7 +1069,7 @@ export default function SetupWizardPage() {
   const finishSetup = async () => {
     setSubmitError('')
     // 依次校验前序全部步骤；若发现前序步骤有错，自动跳转至出错步骤并聚焦字段
-    for (const s of [1, 2, 3]) {
+    for (const s of [1, 2, 3, 4]) {
       const check = validateStep(s)
       if (Object.keys(check.errors).length > 0) {
         setFieldErrors(check.errors)
@@ -1108,7 +1162,7 @@ export default function SetupWizardPage() {
 
   const handleStepFormSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (step < 4) {
+    if (step < STEPS.length) {
       handleGoStep(step + 1)
     } else {
       void finishSetup()
@@ -1141,6 +1195,15 @@ export default function SetupWizardPage() {
       targetStep: 1,
     },
     {
+      label: '站点认证',
+      value: siteAuthStatus?.authenticated
+        ? `已认证${siteAuthStatus.primary_site ? ` (${siteAuthStatus.primary_site})` : ' (Lv.2)'}`
+        : siteAuthMode === 'skip'
+          ? '暂时跳过（稍后可在站点配置完成）'
+          : '未认证（私有站点功能暂不可用）',
+      targetStep: 2,
+    },
+    {
       label: '下载器',
       value:
         dlMode === 'edit' && dlHost.trim()
@@ -1148,7 +1211,7 @@ export default function SetupWizardPage() {
           : dlMode === 'skip'
             ? '已跳过'
             : '保留现状',
-      targetStep: 2,
+      targetStep: 3,
     },
     {
       label: '整理目录',
@@ -1158,7 +1221,7 @@ export default function SetupWizardPage() {
           : dirMode === 'skip'
             ? '已跳过'
             : '保留现状',
-      targetStep: 2,
+      targetStep: 3,
     },
     {
       label: '媒体服务器',
@@ -1168,12 +1231,12 @@ export default function SetupWizardPage() {
           : msMode === 'skip'
             ? '已跳过'
             : '保留现状',
-      targetStep: 3,
+      targetStep: 4,
     },
     {
       label: '播放加速',
       value: neoWarpEnabled ? `开启 (:${neoWarpPort.trim() || '8097'})` : '关闭',
-      targetStep: 3,
+      targetStep: 4,
     },
   ]
 
@@ -1182,7 +1245,7 @@ export default function SetupWizardPage() {
       <main className="max-w-2xl mx-auto space-y-5">
         {/* 顶栏 */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <span className="h-9 w-9 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-primary)]/25 inline-flex items-center justify-center shrink-0">
               <NeoLogoMark className="h-6 w-6" />
             </span>
@@ -1195,7 +1258,11 @@ export default function SetupWizardPage() {
                   </Badge>
                 )}
               </div>
-              <p className="text-xs text-[var(--fg-muted)]">仅填写需要变更的项目，已配置项将无损保留</p>
+              <p className="text-xs text-[var(--fg-muted)]">
+                {meta.completed || meta.autoDetected
+                  ? '未修改项将保持原配置'
+                  : '完成基础配置后即可开始追更，可随时跳过'}
+              </p>
             </div>
           </div>
 
@@ -1208,10 +1275,10 @@ export default function SetupWizardPage() {
               onClick={() => setSkipConfirmOpen(true)}
             >
               <SkipForward className="h-3.5 w-3.5" />
-              跳过引导，直接进入
+              跳过引导
             </Button>
             <Badge tone="accent" className="tabular-nums">
-              {step} / 4
+              {step} / {STEPS.length}
             </Badge>
             <button
               type="button"
@@ -1226,7 +1293,7 @@ export default function SetupWizardPage() {
         </div>
 
         {/* 步骤指示条（真实状态 + 显式步号 + aria-current） */}
-        <nav aria-label="初始化步骤" className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <nav aria-label="初始化步骤" className="grid grid-cols-2 sm:grid-cols-5 gap-2">
           {STEPS.map(s => {
             const Icon = s.icon
             const active = step === s.id
@@ -1249,7 +1316,7 @@ export default function SetupWizardPage() {
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="inline-flex h-4 min-w-4 px-1 items-center justify-center rounded text-[11px] font-mono font-semibold bg-[var(--tile-bg)] text-[var(--fg-secondary)] tabular-nums">
+                    <span className="inline-flex h-4 min-w-4 px-1 items-center justify-center rounded-md mp-text-ui font-mono font-semibold bg-[var(--tile-bg)] text-[var(--fg-secondary)] tabular-nums">
                       {s.id}
                     </span>
                     <Icon className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
@@ -1259,7 +1326,7 @@ export default function SetupWizardPage() {
                     <AlertCircle aria-label="有待修正项" className="h-3.5 w-3.5 text-[var(--status-err)]" />
                   )}
                   {status === 'skipped' && (
-                    <span className="text-[11px] text-[var(--fg-muted)]">已跳过</span>
+                    <span className="mp-text-ui text-[var(--fg-muted)]">已跳过</span>
                   )}
                 </div>
                 <div className="mt-1.5 text-xs font-medium truncate">{s.title}</div>
@@ -1357,7 +1424,7 @@ export default function SetupWizardPage() {
                   </div>
 
                   <Well padding="sm" className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <Globe className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-[var(--fg-primary)]">索引站点状态</div>
@@ -1375,8 +1442,161 @@ export default function SetupWizardPage() {
                 </div>
               )}
 
-              {/* Step 2: 下载器与目录 */}
+              {/* Step 2: 站点认证 */}
               {step === 2 && (
+                <div id="wizard-site-auth-section" tabIndex={-1} className="space-y-4 outline-none">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <KeyRound className="h-4 w-4 text-[var(--fg-muted)]" />
+                      <h2 className="text-[14px] font-semibold">站点认证</h2>
+                      <Badge tone={siteAuthStatus?.authenticated ? 'ok' : siteAuthMode === 'skip' ? 'neutral' : 'warn'}>
+                        {siteAuthStatus?.authenticated
+                          ? `Lv.${siteAuthStatus.auth_level} 已认证`
+                          : siteAuthMode === 'skip'
+                            ? '暂时跳过'
+                            : '待认证'}
+                      </Badge>
+                    </div>
+                    {!siteAuthStatus?.authenticated && (
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant={siteAuthMode === 'configure' ? 'tonal' : 'ghost'}
+                          size="xs"
+                          onClick={() => {
+                            setSiteAuthMode('configure')
+                            clearFieldError('siteAuth')
+                          }}
+                        >
+                          配置认证
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={siteAuthMode === 'skip' ? 'tonal' : 'ghost'}
+                          size="xs"
+                          onClick={() => {
+                            setSiteAuthMode('skip')
+                            setSiteAuthHasDraftInput(false)
+                            clearFieldError('siteAuth')
+                          }}
+                        >
+                          暂时跳过
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {siteAuthStatus?.authenticated ? (
+                    <div className="space-y-3">
+                      <InlineNote tone="ok">
+                        已完成站点认证（Lv.{siteAuthStatus.auth_level}
+                        {siteAuthStatus.primary_site ? (
+                          <>
+                            {' '}
+                            · <span className="mp-privacy font-mono">{siteAuthStatus.primary_site}</span>
+                          </>
+                        ) : null}
+                        ），私有站点管理、资源搜索与自动订阅功能已立即解锁。
+                      </InlineNote>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => setSiteAuthReauthOpen(v => !v)}
+                        >
+                          {siteAuthReauthOpen ? '收起重新认证' : '更换 / 重新认证'}
+                        </Button>
+                      </div>
+                      <Collapsible open={siteAuthReauthOpen}>
+                        <div className="pt-2 border-t border-[var(--border-hairline)]">
+                          <SiteAuthForm
+                            initialStatus={siteAuthStatus}
+                            fetchOnMount={siteAuthStatus.available_sites.length === 0}
+                            submitLabel="重新验证并保存"
+                            onStatusChange={next => setSiteAuthStatus(next)}
+                            onAuthenticated={res => {
+                              setSiteAuthStatus(prev => ({
+                                authenticated: true,
+                                auth_level: res.authLevel,
+                                primary_site: res.site,
+                                available_sites: prev?.available_sites || [],
+                              }))
+                              setSiteAuthReauthOpen(false)
+                              clearFieldError('siteAuth')
+                            }}
+                          />
+                        </div>
+                      </Collapsible>
+                    </div>
+                  ) : siteAuthMode === 'skip' ? (
+                    <div className="space-y-3">
+                      <InlineNote tone="warn">
+                        已跳过认证；站点、搜索与自动订阅需在「站点配置」认证后启用。
+                      </InlineNote>
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setSiteAuthMode('configure')
+                            clearFieldError('siteAuth')
+                          }}
+                        >
+                          立即配置站点认证
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <p className="text-xs text-[var(--fg-secondary)] leading-5">
+                        任选一个支持的 PT 站点并填写对应认证凭据，验证通过后将立即解锁私有站点管理、跨站资源搜索与自动订阅追更。所有敏感参数均采用加密存储，不会写入浏览器本地草稿。
+                      </p>
+
+                      <SiteAuthForm
+                        initialStatus={siteAuthStatus}
+                        fetchOnMount={!siteAuthStatus || siteAuthStatus.available_sites.length === 0}
+                        submitLabel="验证并保存认证"
+                        onStatusChange={next => setSiteAuthStatus(next)}
+                        onDraftChange={({ hasInput }) => {
+                          setSiteAuthHasDraftInput(hasInput)
+                          if (!hasInput) clearFieldError('siteAuth')
+                        }}
+                        onAuthenticated={res => {
+                          setSiteAuthStatus(prev => ({
+                            authenticated: true,
+                            auth_level: res.authLevel,
+                            primary_site: res.site,
+                            available_sites: prev?.available_sites || [],
+                          }))
+                          setSiteAuthHasDraftInput(false)
+                          clearFieldError('siteAuth')
+                        }}
+                        extraActions={
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSiteAuthMode('skip')
+                              setSiteAuthHasDraftInput(false)
+                              clearFieldError('siteAuth')
+                            }}
+                          >
+                            暂时跳过，稍后配置
+                          </Button>
+                        }
+                      />
+
+                      <FieldError message={fieldErrors.siteAuth} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 3: 下载器与目录 */}
+              {step === 3 && (
                 <div className="space-y-5">
                   {/* 下载器区块 */}
                   <div className="space-y-3">
@@ -1761,8 +1981,8 @@ export default function SetupWizardPage() {
                 </div>
               )}
 
-              {/* Step 3: 媒体服与 302 反代 */}
-              {step === 3 && (
+              {/* Step 4: 媒体服与 302 反代 */}
+              {step === 4 && (
                 <div className="space-y-5">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2068,8 +2288,8 @@ export default function SetupWizardPage() {
                 </div>
               )}
 
-              {/* Step 4: 过滤预设与确认完成 */}
-              {step === 4 && (
+              {/* Step 5: 过滤预设与确认完成 */}
+              {step === 5 && (
                 <div className="space-y-4">
                   <h2 className="text-[14px] font-semibold">过滤预设与确认完成</h2>
 
@@ -2105,11 +2325,17 @@ export default function SetupWizardPage() {
                           <span className="truncate">
                             • {item.label}：<span className="text-[var(--fg-primary)]">{item.value}</span>
                           </span>
-                          <span className="shrink-0 text-[11px] text-[var(--accent-text)]">修改</span>
+                          <span className="shrink-0 mp-text-ui text-[var(--accent-text)]">修改</span>
                         </button>
                       ))}
                     </div>
                   </Well>
+
+                  {!siteAuthStatus?.authenticated && (
+                    <InlineNote tone="warn">
+                      当前尚未完成站点认证，进入系统后可随时在「站点 → 站点配置」中完成认证，以解锁私有站点管理、资源搜索与自动订阅功能。
+                    </InlineNote>
+                  )}
 
                   <InlineNote tone="ok" icon={<CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}>
                     提交后配置将立即热生效，并在所有新设备同步完成初始化状态。
@@ -2141,7 +2367,7 @@ export default function SetupWizardPage() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {step < 4 ? (
+                  {step < STEPS.length ? (
                     <Button type="submit" variant="primary" size="sm">
                       下一步 <ArrowRight className="h-3.5 w-3.5" />
                     </Button>

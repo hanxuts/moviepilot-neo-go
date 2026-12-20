@@ -545,7 +545,7 @@ export function CustomWordsEditor({
             />
             {searchQuery && (
               <>
-                <span className="text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0 px-0.5">
+                <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0 px-0.5">
                   {matchedLineNumbers.length > 0 ? `${safeMatchCursor + 1}/${matchedLineNumbers.length}` : '0'}
                 </span>
                 <button
@@ -584,11 +584,11 @@ export function CustomWordsEditor({
                 <Button size="xs" variant="secondary" type="button" aria-label="章节目录快跳">
                   <ListTree className="h-3.5 w-3.5" />
                   <span>目录</span>
-                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">{analysis.sections.length}</span>
+                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">{analysis.sections.length}</span>
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="start" className="w-64 p-1.5 max-h-72 overflow-y-auto">
-                <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">点击章节快速定位</div>
+                <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">点击章节快速定位</div>
                 <div className="space-y-0.5">
                   {analysis.sections.map(sec => (
                     <button
@@ -601,7 +601,7 @@ export function CustomWordsEditor({
                       className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[6px] text-left text-xs text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
                     >
                       <span className="truncate font-medium">{sec.title}</span>
-                      <span className="shrink-0 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      <span className="shrink-0 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                         L{sec.line}
                         {sec.count > 0 ? ` · ${sec.count}` : ''}
                       </span>
@@ -621,7 +621,7 @@ export function CustomWordsEditor({
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="start" className="w-76 p-1.5">
-                <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">在当前行快速插入标准语法</div>
+                <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">在当前行快速插入标准语法</div>
                 <div className="space-y-0.5">
                   {IDENTIFIER_INSERT_SNIPPETS.map(sn => (
                     <button
@@ -631,7 +631,7 @@ export function CustomWordsEditor({
                       className="w-full px-2 py-1.5 rounded-[6px] text-left hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
                     >
                       <div className="text-xs font-medium text-[var(--fg-primary)]">{sn.label}</div>
-                      <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">{sn.description}</div>
+                      <div className="text-xs text-[var(--fg-muted)] mt-0.5">{sn.description}</div>
                     </button>
                   ))}
                 </div>
@@ -648,7 +648,7 @@ export function CustomWordsEditor({
               onClick={jumpNextDiagnostic}
               title={analysis.diagnostics[0]?.message}
               className={cn(
-                'inline-flex items-center gap-1 h-7 px-2 rounded-[7px] text-[11.5px] font-medium tabular-nums cursor-pointer transition-colors',
+                'inline-flex items-center gap-1 h-7 px-2 rounded-[7px] mp-text-ui font-medium tabular-nums cursor-pointer transition-colors',
                 errorCount > 0
                   ? 'bg-[var(--status-err-soft)] text-[var(--status-err)] hover:opacity-90'
                   : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)] hover:opacity-90',
@@ -661,7 +661,7 @@ export function CustomWordsEditor({
             </button>
           ) : (
             analysis.stats.ruleCount > 0 && (
-              <span className="inline-flex items-center gap-1 h-7 px-2 text-[11.5px] text-[var(--status-ok)]">
+              <span className="inline-flex items-center gap-1 h-7 px-2 mp-text-ui text-[var(--status-ok)]">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>语法正常</span>
               </span>
@@ -702,7 +702,7 @@ export function CustomWordsEditor({
                   type="button"
                   onClick={() => setViewMode(item.id)}
                   className={cn(
-                    'inline-flex items-center gap-1 h-6 px-2 rounded-[5px] text-[11.5px] font-medium transition-colors cursor-pointer',
+                    'inline-flex items-center gap-1 h-6 px-2 rounded-[5px] mp-text-ui font-medium transition-colors cursor-pointer',
                     item.hideOnMobile && 'hidden lg:inline-flex',
                     active
                       ? 'bg-[var(--mp-tab-active-bg)] text-[var(--fg-primary)] shadow-[var(--mp-tab-active-shadow)]'
@@ -860,7 +860,7 @@ export function CustomWordsEditor({
                         setPreviewExpanded(false)
                       }}
                       className={cn(
-                        'inline-flex items-center gap-1 h-6 px-2 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer',
+                        'inline-flex items-center gap-1 h-6 px-2 rounded-[6px] mp-text-ui font-medium transition-colors cursor-pointer',
                         active
                           ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                           : 'text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)]',
@@ -873,7 +873,7 @@ export function CustomWordsEditor({
                 })}
               </div>
               {viewMode === 'preview' && (
-                <span className="text-[11px] text-[var(--fg-muted)]">点击条目定位源码行</span>
+                <span className="mp-text-ui text-[var(--fg-muted)]">点击条目定位源码行</span>
               )}
             </div>
 
@@ -897,7 +897,7 @@ export function CustomWordsEditor({
                           <span className="text-xs font-semibold text-[var(--tone-cyan)] truncate group-hover:underline">
                             {item.sectionTitle || item.raw.trim()}
                           </span>
-                          <span className="text-[11px] font-mono tabular-nums text-[var(--fg-muted)] shrink-0">
+                          <span className="mp-text-ui font-mono tabular-nums text-[var(--fg-muted)] shrink-0">
                             L{item.line}
                           </span>
                         </button>
@@ -909,10 +909,10 @@ export function CustomWordsEditor({
                           key={item.line}
                           type="button"
                           onClick={() => jumpToLine(item.line, { selectLine: false })}
-                          className="w-full flex items-center justify-between gap-2 px-2 py-1 text-left text-[11.5px] italic text-[var(--fg-muted)] hover:text-[var(--fg-secondary)] cursor-pointer"
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1 text-left text-xs italic text-[var(--fg-muted)] hover:text-[var(--fg-secondary)] cursor-pointer"
                         >
                           <span className="truncate">{item.raw.trim()}</span>
-                          <span className="text-[11px] font-mono tabular-nums opacity-70 shrink-0">L{item.line}</span>
+                          <span className="mp-text-ui font-mono tabular-nums opacity-70 shrink-0">L{item.line}</span>
                         </button>
                       )
                     }
@@ -934,7 +934,7 @@ export function CustomWordsEditor({
                           item.diagnostic?.severity === 'error' && 'is-error',
                         )}
                       >
-                        <span className="w-8 text-right font-mono text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0 pt-0.5">
+                        <span className="w-8 text-right font-mono mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0 pt-0.5">
                           {item.line}
                         </span>
                         <Badge tone={badge.tone} className="shrink-0 mt-0.5">
@@ -942,7 +942,7 @@ export function CustomWordsEditor({
                         </Badge>
                         <div className="min-w-0 flex-1 space-y-1">
                           {(item.kind === 'replace' || item.kind === 'replace_offset') && (
-                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] leading-5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs leading-5">
                               <span className="text-[var(--fg-primary)] break-all">{item.pattern}</span>
                               <ArrowRight className="h-3 w-3 text-[var(--tone-violet)] shrink-0" aria-hidden="true" />
                               <span className="text-[var(--tone-emerald)] break-all">
@@ -951,7 +951,7 @@ export function CustomWordsEditor({
                               {item.hasTrailingReplacementSpace && (
                                 <span
                                   title="保留了替换结果末尾的空格"
-                                  className="px-1 rounded text-[11px] bg-[var(--tone-emerald-soft)] text-[var(--tone-emerald)]"
+                                  className="px-1 rounded-md mp-text-ui bg-[var(--tone-emerald-soft)] text-[var(--tone-emerald)]"
                                 >
                                   尾空格
                                 </span>
@@ -960,19 +960,19 @@ export function CustomWordsEditor({
                           )}
 
                           {(item.kind === 'offset' || item.kind === 'replace_offset') && (
-                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11.5px] leading-5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs leading-5">
                               <span className="text-[var(--fg-secondary)] break-all">
                                 {item.front || '∅'} <span className="text-[var(--tone-violet)]">&lt;&gt;</span>{' '}
                                 {item.back || '∅'}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--tone-amber-soft)] text-[var(--tone-amber)] font-semibold text-[11px]">
+                              <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--tone-amber-soft)] text-[var(--tone-amber)] font-semibold mp-text-ui">
                                 {item.offsetExpr}
                               </span>
                             </div>
                           )}
 
                           {(item.kind === 'block' || item.kind === 'plain' || item.kind === 'directive') && (
-                            <div className="font-mono text-[11.5px] leading-5 text-[var(--fg-primary)] break-all">
+                            <div className="font-mono text-xs leading-5 text-[var(--fg-primary)] break-all">
                               {item.raw.trim()}
                             </div>
                           )}
@@ -982,7 +982,7 @@ export function CustomWordsEditor({
                               {item.anchors.map((a, idx) => (
                                 <span
                                   key={`${a.key}-${a.value}-${idx}`}
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)] font-mono text-[11px] font-medium tabular-nums"
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)] font-mono mp-text-ui font-medium tabular-nums"
                                 >
                                   {a.label}
                                 </span>
@@ -993,7 +993,7 @@ export function CustomWordsEditor({
                           {item.diagnostic && (
                             <div
                               className={cn(
-                                'text-[11px] leading-4',
+                                'mp-text-ui leading-4',
                                 item.diagnostic.severity === 'error'
                                   ? 'text-[var(--status-err)]'
                                   : 'text-[var(--status-warn)]',
@@ -1070,7 +1070,7 @@ export function CustomWordsEditor({
                   )}
                 </div>
                 {sandboxResult.meta_info.org_string && (
-                  <span className="text-[11px] font-mono text-[var(--fg-muted)] truncate max-w-[46ch]" title={sandboxResult.meta_info.org_string}>
+                  <span className="mp-text-ui font-mono text-[var(--fg-muted)] truncate max-w-[46ch]" title={sandboxResult.meta_info.org_string}>
                     清洗：{sandboxResult.meta_info.org_string}
                   </span>
                 )}
@@ -1078,7 +1078,7 @@ export function CustomWordsEditor({
 
               {Array.isArray(sandboxResult.meta_info.applied_words) && sandboxResult.meta_info.applied_words.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--mp-hairline)]">
-                  <span className="text-[11px] text-[var(--fg-muted)] shrink-0">
+                  <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">
                     命中 ({sandboxResult.meta_info.applied_words.length})：
                   </span>
                   {sandboxResult.meta_info.applied_words.map((w, idx) => (
@@ -1087,14 +1087,14 @@ export function CustomWordsEditor({
                       type="button"
                       onClick={() => locateAppliedWord(w)}
                       title="点击定位到词表对应行"
-                      className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono text-[11px] text-left break-all hover:underline cursor-pointer"
+                      className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono mp-text-ui text-left break-all hover:underline cursor-pointer"
                     >
                       {w}
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="text-[11px] text-[var(--fg-muted)]">未命中自定义识别词</div>
+                <div className="mp-text-ui text-[var(--fg-muted)]">未命中自定义识别词</div>
               )}
             </div>
           )}

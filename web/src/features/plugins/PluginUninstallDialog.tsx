@@ -94,11 +94,11 @@ export function PluginUninstallDialog({
           )}
         </DialogHeader>
 
-        <DialogBody className="space-y-3.5">
+        <DialogBody className="space-y-4">
           {refsQ.isLoading ? (
             <div className="space-y-1.5">
               <Skeleton className="h-14 w-full" />
-              <p className="text-[11px] text-[var(--fg-muted)]">正在检查工作流引用，校验完成前暂不可卸载…</p>
+              <p className="text-xs text-[var(--fg-muted)]">正在检查工作流引用，校验完成前暂不可卸载…</p>
             </div>
           ) : refsQ.isError ? (
             <InlineNote tone="warn" icon={<AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />}>
@@ -146,7 +146,7 @@ export function PluginUninstallDialog({
                       <span className="font-medium">{ref.workflow_name}</span>
                     )}
                     {ref.node_name ? <span className="opacity-85">· {ref.node_name}</span> : null}
-                    <code className="px-1.5 py-0.5 rounded bg-[var(--tile-bg)] font-mono text-[11px] text-[var(--fg-secondary)]">
+                    <code className="px-1.5 py-0.5 rounded-md bg-[var(--tile-bg)] font-mono mp-text-ui text-[var(--fg-secondary)]">
                       {ref.action_type}
                     </code>
                     <button
@@ -154,7 +154,7 @@ export function PluginUninstallDialog({
                       title={`复制工作流 ID (${ref.workflow_id})`}
                       aria-label={`复制工作流 ${ref.workflow_name} 的 ID`}
                       onClick={() => void handleCopyWorkflowId(ref.workflow_id)}
-                      className="mp-touch-target inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--tile-bg)] text-[11px] font-mono text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
+                      className="mp-touch-target inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[var(--tile-bg)] mp-text-ui font-mono text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] cursor-pointer transition-colors"
                     >
                       <Copy className="h-2.5 w-2.5" />
                       <span>#{ref.workflow_id}</span>
@@ -165,7 +165,7 @@ export function PluginUninstallDialog({
             </InlineNote>
           ) : null}
 
-          <label className="flex items-start gap-2.5 rounded-[10px] bg-[var(--surface-recessed)] p-3 cursor-pointer">
+          <label className="flex items-start gap-2 rounded-[10px] bg-[var(--surface-recessed)] p-3 cursor-pointer">
             <Checkbox
               aria-label="同时清除插件数据"
               checked={purgeData}
@@ -176,7 +176,7 @@ export function PluginUninstallDialog({
               <span className="block text-xs font-medium text-[var(--fg-primary)]">
                 同时清除插件私有数据与配置
               </span>
-              <span className="block text-[11px] text-[var(--fg-muted)] leading-relaxed">
+              <span className="block text-xs text-[var(--fg-muted)] leading-relaxed">
                 默认关闭（保留数据目录与配置，便于后续重装恢复）；勾选后将永久删除该插件的数据目录与授权快照。
               </span>
             </div>

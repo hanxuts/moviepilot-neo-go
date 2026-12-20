@@ -567,7 +567,7 @@ export function SubscribeSeasonDialog({
                     )}
                   >
                     <div className="text-xs font-semibold text-[var(--fg-primary)]">默认播出季</div>
-                    <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">TMDB 标准分季</div>
+                    <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums">TMDB 标准分季</div>
                   </button>
                   {episodeGroups.map(grp => (
                     <button
@@ -580,7 +580,7 @@ export function SubscribeSeasonDialog({
                       )}
                     >
                       <div className="text-xs font-semibold text-[var(--fg-primary)] truncate">{grp.name}</div>
-                      <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                         {grp.group_count} 组 · {grp.episode_count} 集
                       </div>
                     </button>
@@ -591,7 +591,7 @@ export function SubscribeSeasonDialog({
 
             {/* 分季列表 */}
             {seasonsLoading ? (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {Array.from({ length: 3 }).map((_, idx) => (
                   <Skeleton key={idx} className="h-24 w-full rounded-[10px]" />
                 ))}
@@ -649,7 +649,7 @@ export function SubscribeSeasonDialog({
                             <span className="text-xs font-semibold tabular-nums text-[var(--accent-text)]">
                               S{String(season.season_number).padStart(2, '0')}
                             </span>
-                            <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                            <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                               {season.name}
                             </span>
                             <span title={status.hint}>
@@ -658,7 +658,7 @@ export function SubscribeSeasonDialog({
                             {isSub && <Badge tone="ok">已订阅</Badge>}
                           </div>
 
-                          <div className="flex items-center gap-3 text-[11px] text-[var(--fg-muted)] tabular-nums flex-wrap">
+                          <div className="flex items-center gap-3 mp-text-ui text-[var(--fg-muted)] tabular-nums flex-wrap">
                             {typeof season.vote_average === 'number' && season.vote_average > 0 && (
                               <span className="inline-flex items-center gap-1 text-[var(--status-warn)] font-medium">
                                 <Star className="h-3 w-3 fill-current" />
@@ -698,7 +698,7 @@ export function SubscribeSeasonDialog({
                                     setSeasonModes(prev => ({ ...prev, [season.season_number]: opt.value }))
                                   }}
                                   className={cn(
-                                    'mp-touch-target h-[22px] px-2 rounded-[5px] text-[11px] cursor-pointer transition-all',
+                                    'mp-touch-target h-[22px] px-2 rounded-[5px] mp-text-ui cursor-pointer transition-[background-color,border-color,color]',
                                     activeMode
                                       ? 'bg-[var(--mp-tab-active-bg)] text-[var(--accent-text)] font-semibold'
                                       : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',

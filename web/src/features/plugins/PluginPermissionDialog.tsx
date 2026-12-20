@@ -313,19 +313,19 @@ export function PluginPermissionDialog({
           {inspectData && (
             <DialogDescription className="flex items-center gap-2 flex-wrap mt-1">
               <span className="font-medium text-[var(--fg-secondary)]">{inspectData.name}</span>
-              <span className="font-mono text-[11px]">{inspectData.plugin_id}</span>
+              <span className="font-mono mp-text-ui">{inspectData.plugin_id}</span>
               {inspectData.is_upgrade && inspectData.current_version ? (
-                <span className="tabular-nums text-[11px] text-[var(--accent-text)]">
+                <span className="tabular-nums mp-text-ui text-[var(--accent-text)]">
                   v{inspectData.current_version} → v{inspectData.version}
                 </span>
               ) : (
-                inspectData.version && <span className="tabular-nums text-[11px]">v{inspectData.version}</span>
+                inspectData.version && <span className="tabular-nums mp-text-ui">v{inspectData.version}</span>
               )}
             </DialogDescription>
           )}
         </DialogHeader>
 
-        <DialogBody className="space-y-3.5">
+        <DialogBody className="space-y-4">
           {inspectQ.isLoading ? (
             <div className="space-y-3 py-2">
               <Skeleton className="h-12 w-full" />
@@ -454,7 +454,7 @@ export function PluginPermissionDialog({
                               >
                                 {item.name}
                               </span>
-                              <code className="px-1.5 py-0.5 rounded bg-[var(--tile-bg)] font-mono text-[11px] text-[var(--fg-secondary)]">
+                              <code className="px-1.5 py-0.5 rounded-md bg-[var(--tile-bg)] font-mono mp-text-ui text-[var(--fg-secondary)]">
                                 {item.permission}
                               </code>
                               {highRisk && <Badge tone="err">高危</Badge>}
@@ -502,7 +502,7 @@ export function PluginPermissionDialog({
 
               {/* 5. community 审批模式强制风险总确认 */}
               {isCommunity && !isAuditMode && (
-                <label className="flex items-start gap-2.5 rounded-[10px] bg-[var(--status-err-soft)]/75 border border-[var(--status-err)]/40 p-3 cursor-pointer">
+                <label className="flex items-start gap-2 rounded-[10px] bg-[var(--status-err-soft)]/75 border border-[var(--status-err)]/40 p-3 cursor-pointer">
                   <Checkbox
                     aria-label="我已知晓社区插件风险并确认授予上述全部权限"
                     checked={communityRiskAck}

@@ -461,4 +461,38 @@ describe('MediaDetailPage & PersonDetailPage 真实数据接通验证', () => {
     expect(container.textContent).not.toContain('<i>')
     expect(container.textContent).not.toContain('<br>')
   })
+
+  it('MediaDetailPage 深暗舞台下「已入库」与「已订阅」使用高对比 --media-stage-ok 语义变量', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path.startsWith('media/tmdb%3A603')) {
+        return {
+          source: 'tmdb',
+          type: '电影',
+          title: '黑客帝国',
+          year: '1999',
+          tmdb_id: 603,
+          backdrop_path: 'https://image.tmdb.org/t/p/original/matrix.jpg',
+          poster_path: 'https://image.tmdb.org/t/p/w500/matrix.jpg',
+        }
+      }
+      if (path.startsWith('mediaserver/exists')) {
+        return { item: { id: 'emby-1', server: 'Emby', play_url: 'https://emby.example/play/1' } }
+      }
+      if (path === 'subscribe/') {
+        return [{ id: 88, name: '黑客帝国', year: '1999', type: '电影', tmdbid: 603, state: 'R' }]
+      }
+      return []
+    })
+
+    renderWithRouter(<MediaDetailPage />, '/media/tmdb%3A603?type=%E7%94%B5%E5%BD%B1')
+
+    const subBtn = await screen.findByRole('button', { name: /已订阅，点击管理订阅/ })
+    expect(subBtn.className).toContain('var(--media-stage-ok)')
+    expect(subBtn.className).toContain('var(--media-stage-ok-soft)')
+    expect(subBtn.className).not.toContain('var(--status-ok)')
+
+    const libraryBadge = (await screen.findByText(/已入库/)).closest('span[class*="rounded-full"]')
+    expect(libraryBadge?.className).toContain('var(--media-stage-ok)')
+    expect(libraryBadge?.className).toContain('var(--media-stage-ok-soft)')
+  })
 })

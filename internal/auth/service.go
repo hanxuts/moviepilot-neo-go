@@ -48,6 +48,13 @@ type Service struct {
 	revokedMu sync.RWMutex
 	revokedAt map[int64]float64
 
+	tokenRevokeMu        sync.RWMutex
+	tokenRevokePersistMu sync.Mutex
+	revokedTokens        map[string]int64
+	revokedTokensLoaded  bool
+	revokedTokensPruned  int64
+	nowFn                func() time.Time
+
 	totpMu          sync.Mutex
 	lastTOTPCounter map[int64]int64
 }
@@ -70,6 +77,7 @@ func NewService(
 		OTPChallenges:     NewOTPChallengeStore(5 * time.Minute),
 		PasskeyChallenges: NewPasskeyChallengeStore(5 * time.Minute),
 		revokedAt:         make(map[int64]float64),
+		revokedTokens:     make(map[string]int64),
 		lastTOTPCounter:   make(map[int64]int64),
 	}
 }
@@ -228,11 +236,25 @@ func (s *Service) ResetUserTOTPCounter(ctx context.Context, userID int64, userna
 	}
 }
 
-// ValidateToken 解码 JWT 并回查数据库验证用户活跃态、改密指纹/时间戳吊销边界与 canonical admin 权限。
+// ValidateToken 解码 JWT 并回查数据库验证吊销表、用户活跃态、改密指纹/时间戳吊销边界与 canonical admin 权限。
 func (s *Service) ValidateToken(ctx context.Context, tokenStr string, purpose string, requireAdmin bool) (*TokenPayload, *db.User, error) {
 	payload, err := s.DecodeToken(tokenStr, purpose)
 	if err != nil {
 		return nil, nil, err
+	}
+	revoked, err := s.IsTokenRevoked(ctx, tokenStr, payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	if revoked {
+		if s.logMgr != nil {
+			s.logMgr.Logger(domain.ScopeSystem).WarnContext(ctx, "拒绝已登出吊销令牌访问",
+				"username", payload.Username,
+				"purpose", purpose,
+				"reason", "logout_revoked",
+			)
+		}
+		return nil, nil, ErrTokenRevoked
 	}
 	user, err := s.db.GetUserByID(ctx, payload.Sub)
 	if err != nil {

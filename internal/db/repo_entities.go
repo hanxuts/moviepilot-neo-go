@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -384,8 +385,20 @@ func (d *DB) ListSiteStatistics(ctx context.Context) ([]SiteStatisticRow, error)
 	return out, rows.Err()
 }
 
+const upsertSiteStatisticSQL = `
+INSERT INTO sitestatistic (domain, success, fail, seconds, lst_state, lst_mod_date, note)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (domain) DO UPDATE SET
+	success = COALESCE(sitestatistic.success, 0) + excluded.success,
+	fail = COALESCE(sitestatistic.fail, 0) + excluded.fail,
+	seconds = CASE WHEN excluded.seconds > 0 THEN excluded.seconds ELSE COALESCE(sitestatistic.seconds, 0) END,
+	lst_state = excluded.lst_state,
+	lst_mod_date = excluded.lst_mod_date,
+	note = excluded.note
+`
+
 // RecordSiteStatistic 记录一次站点访问/测活结果并持久化到 sitestatistic 表，
-// 兼容 SQLite 与 PostgreSQL 且不依赖 domain 唯一索引（一并归一更新历史可能存在的同域名重复行）。
+// 采用原子 ON CONFLICT (domain) DO UPDATE 累加成功/失败计数并更新最近延迟与状态，兼容 SQLite 3.24+ 与 PostgreSQL 17。
 func (d *DB) RecordSiteStatistic(ctx context.Context, domainRaw string, ok bool, elapsedSec int, errNote string) error {
 	if d == nil {
 		return nil
@@ -395,70 +408,22 @@ func (d *DB) RecordSiteStatistic(ctx context.Context, domainRaw string, ok bool,
 		return nil
 	}
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
-	lstState := 0
+	succ, fail, lstState := 1, 0, 0
+	var noteVal sql.NullString
 	if !ok {
-		lstState = 1
+		succ, fail, lstState = 0, 1, 1
+		if trimmed := strings.TrimSpace(errNote); trimmed != "" {
+			if encoded, err := encodeJSONValue(map[string]any{"last_error": trimmed}); err == nil {
+				noteVal = encoded
+			}
+		}
 	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		var existingID int64
-		err := tx.QueryRow(ctx, `SELECT id FROM sitestatistic WHERE LOWER(domain) = ? ORDER BY id ASC LIMIT 1`, dom).Scan(&existingID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			succ, fail := 0, 0
-			if ok {
-				succ = 1
-			} else {
-				fail = 1
-			}
-			sec := elapsedSec
-			if sec < 0 {
-				sec = 0
-			}
-			var noteVal any
-			if !ok && strings.TrimSpace(errNote) != "" {
-				noteVal, _ = encodeJSONValue(map[string]any{"last_error": strings.TrimSpace(errNote)})
-			}
-			_, err = tx.Exec(ctx,
-				`INSERT INTO sitestatistic (domain, success, fail, seconds, lst_state, lst_mod_date, note) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				dom, succ, fail, sec, lstState, nowStr, noteVal,
-			)
-			return err
-		}
-
-		if ok {
-			if elapsedSec > 0 {
-				_, err = tx.Exec(ctx,
-					`UPDATE sitestatistic SET success = COALESCE(success,0) + 1, seconds = ?, lst_state = 0, lst_mod_date = ?, note = NULL WHERE LOWER(domain) = ?`,
-					elapsedSec, nowStr, dom,
-				)
-			} else {
-				_, err = tx.Exec(ctx,
-					`UPDATE sitestatistic SET success = COALESCE(success,0) + 1, lst_state = 0, lst_mod_date = ?, note = NULL WHERE LOWER(domain) = ?`,
-					nowStr, dom,
-				)
-			}
-			return err
-		}
-
-		var noteVal any
-		if strings.TrimSpace(errNote) != "" {
-			noteVal, _ = encodeJSONValue(map[string]any{"last_error": strings.TrimSpace(errNote)})
-		}
-		if elapsedSec > 0 {
-			_, err = tx.Exec(ctx,
-				`UPDATE sitestatistic SET fail = COALESCE(fail,0) + 1, seconds = ?, lst_state = 1, lst_mod_date = ?, note = ? WHERE LOWER(domain) = ?`,
-				elapsedSec, nowStr, noteVal, dom,
-			)
-		} else {
-			_, err = tx.Exec(ctx,
-				`UPDATE sitestatistic SET fail = COALESCE(fail,0) + 1, lst_state = 1, lst_mod_date = ?, note = ? WHERE LOWER(domain) = ?`,
-				nowStr, noteVal, dom,
-			)
-		}
-		return err
-	})
+	sec := elapsedSec
+	if sec < 0 {
+		sec = 0
+	}
+	_, err := d.Exec(ctx, upsertSiteStatisticSQL, dom, succ, fail, sec, lstState, nowStr, noteVal)
+	return err
 }
 
 // SiteStatisticDelta 表示内存聚合后的单站点统计增量，供批量单事务落盘。
@@ -532,38 +497,16 @@ func (d *DB) BatchRecordSiteStatistics(ctx context.Context, deltas []SiteStatist
 			if !item.LastOK {
 				lstState = 1
 			}
-			var noteVal any
+			var noteVal sql.NullString
 			if !item.LastOK && strings.TrimSpace(item.LastErr) != "" {
-				noteVal, _ = encodeJSONValue(map[string]any{"last_error": strings.TrimSpace(item.LastErr)})
+				if encoded, err := encodeJSONValue(map[string]any{"last_error": strings.TrimSpace(item.LastErr)}); err == nil {
+					noteVal = encoded
+				}
 			}
-			var existingID int64
-			err := tx.QueryRow(ctx, `SELECT id FROM sitestatistic WHERE LOWER(domain) = ? ORDER BY id ASC LIMIT 1`, dom).Scan(&existingID)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if _, err := tx.Exec(ctx, upsertSiteStatisticSQL,
+				dom, item.SuccessDelta, item.FailDelta, item.ElapsedSec, lstState, nowStr, noteVal,
+			); err != nil {
 				return err
-			}
-			if errors.Is(err, sql.ErrNoRows) {
-				if _, err = tx.Exec(ctx,
-					`INSERT INTO sitestatistic (domain, success, fail, seconds, lst_state, lst_mod_date, note) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					dom, item.SuccessDelta, item.FailDelta, item.ElapsedSec, lstState, nowStr, noteVal,
-				); err != nil {
-					return err
-				}
-				continue
-			}
-			if item.ElapsedSec > 0 {
-				if _, err = tx.Exec(ctx,
-					`UPDATE sitestatistic SET success = COALESCE(success,0) + ?, fail = COALESCE(fail,0) + ?, seconds = ?, lst_state = ?, lst_mod_date = ?, note = ? WHERE LOWER(domain) = ?`,
-					item.SuccessDelta, item.FailDelta, item.ElapsedSec, lstState, nowStr, noteVal, dom,
-				); err != nil {
-					return err
-				}
-			} else {
-				if _, err = tx.Exec(ctx,
-					`UPDATE sitestatistic SET success = COALESCE(success,0) + ?, fail = COALESCE(fail,0) + ?, lst_state = ?, lst_mod_date = ?, note = ? WHERE LOWER(domain) = ?`,
-					item.SuccessDelta, item.FailDelta, lstState, nowStr, noteVal, dom,
-				); err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -616,15 +559,150 @@ type SiteUserDataRow struct {
 	UpdatedTime           string  `json:"updated_time"`
 }
 
-// ListLatestSiteUserData 获取各站点最新一天的用户数据快照，并将 seeding_info 投影为二维数组契约。
-func (d *DB) ListLatestSiteUserData(ctx context.Context) ([]SiteUserDataRow, error) {
-	const q = `
-		SELECT u.id, COALESCE(u.domain,''), COALESCE(u.name,''), COALESCE(u.username,''), COALESCE(u.userid,''),
-		       COALESCE(u.user_level,''), COALESCE(u.join_at,''), COALESCE(u.bonus,0), COALESCE(u.upload,0),
+// classifyPGIntColumnType 将 PostgreSQL information_schema.columns.data_type / format_type 归一化为整型宽窄或文本类型。
+func classifyPGIntColumnType(dataType string) int32 {
+	switch strings.ToLower(strings.TrimSpace(dataType)) {
+	case "bigint", "int8":
+		return pgColKindBigInt
+	case "integer", "int", "int4":
+		return pgColKindInteger
+	case "smallint", "int2":
+		return pgColKindSmallInt
+	default:
+		return pgColKindText
+	}
+}
+
+// adaptPGIntOrTextArg 按已探测的 PG 列类型将字符串写入参数适配为安全 SQL 参数：
+// - 目标列为 bigint/integer/smallint 时，空串/非数字/超界值转为 nil(SQL NULL)，合法数字转为 int64；
+// - 目标列为文本或非 PG 方言时原样返回字符串。
+// 仅用于 siteuserdata 等允许 NULL 语义的列；message.userid 的非空接收者必须走 messageUserIDArg 严格解析。
+func adaptPGIntOrTextArg(colKind int32, raw string) any {
+	switch colKind {
+	case pgColKindBigInt, pgColKindInteger, pgColKindSmallInt:
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil
+		}
+		n, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			return nil
+		}
+		if colKind == pgColKindSmallInt && (n < math.MinInt16 || n > math.MaxInt16) {
+			return nil
+		}
+		if colKind == pgColKindInteger && (n < math.MinInt32 || n > math.MaxInt32) {
+			return nil
+		}
+		return n
+	default:
+		return raw
+	}
+}
+
+// probePGColumnIntKind 探测 PostgreSQL 下指定表列是否为存量/迁移遗留的整型列。
+// 仅在查询成功后写入无锁原子缓存，避免瞬态失败锁死错误结果；SQLite 下直接返回文本类型且不查库、不写缓存。
+func (d *DB) probePGColumnIntKind(ctx context.Context, tableName, columnName string, state *atomic.Int32) int32 {
+	if d == nil || d.Dialect != DialectPostgres {
+		return pgColKindText
+	}
+	if cached := state.Load(); cached != pgColKindUnknown {
+		return cached
+	}
+	if d.ReadPool == nil {
+		return pgColKindUnknown
+	}
+	var dataType string
+	err := d.QueryRow(
+		ctx,
+		`SELECT COALESCE(data_type, '')
+		 FROM information_schema.columns
+		 WHERE table_schema = ANY(current_schemas(false))
+		   AND table_name = ?
+		   AND column_name = ?
+		 ORDER BY array_position(current_schemas(false), table_schema) ASC
+		 LIMIT 1`,
+		tableName, columnName,
+	).Scan(&dataType)
+	if err != nil {
+		return pgColKindUnknown
+	}
+	kind := classifyPGIntColumnType(dataType)
+	state.Store(kind)
+	return kind
+}
+
+// SiteUserDataUserIDArg 将待写入 siteuserdata.userid 的字符串适配为兼容 PG 存量整型列（bigint/integer/smallint）
+// 与标准 VARCHAR/TEXT 列的 SQL 绑定参数，避免空字符串或非数字触发 PostgreSQL SQLSTATE 22P02。
+func (d *DB) SiteUserDataUserIDArg(ctx context.Context, raw string) any {
+	if d == nil || d.Dialect != DialectPostgres {
+		return raw
+	}
+	return adaptPGIntOrTextArg(d.probePGColumnIntKind(ctx, "siteuserdata", "userid", &d.pgSiteUserIDColKind), raw)
+}
+
+func validatePGIntColumnRange(colKind int32, n int64) error {
+	switch colKind {
+	case pgColKindSmallInt:
+		if n < math.MinInt16 || n > math.MaxInt16 {
+			return fmt.Errorf("超出 smallint 范围 [%d, %d]", math.MinInt16, math.MaxInt16)
+		}
+	case pgColKindInteger:
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return fmt.Errorf("超出 integer 范围 [%d, %d]", math.MinInt32, math.MaxInt32)
+		}
+	case pgColKindBigInt, pgColKindText, pgColKindUnknown:
+	default:
+		return fmt.Errorf("未知整数列类型 %d", colKind)
+	}
+	return nil
+}
+
+// messageUserIDArg 将待写入 message.userid 的字符串适配为兼容 PG 存量整型列与标准 VARCHAR/TEXT 列的 SQL 绑定参数。
+// 文本列保持原样；整型列仅将空串保留为广播(NULL)，非空接收者必须先解析为本地用户 ID 或已支持的数字 ID，
+// 无法解析或超出列范围时返回错误，绝不将非空接收者静默降级为 NULL 广播。
+func (d *DB) messageUserIDArg(ctx context.Context, raw string) (any, error) {
+	if d == nil || d.Dialect != DialectPostgres {
+		return raw, nil
+	}
+	colKind := d.probePGColumnIntKind(ctx, "message", "userid", &d.pgMsgUserIDColKind)
+	if colKind == pgColKindText || colKind == pgColKindUnknown {
+		return raw, nil
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	recipient := strings.TrimSpace(raw)
+	if recipient == "" {
+		return nil, fmt.Errorf("消息接收用户 %q 无效: 接收者不能为空白", raw)
+	}
+	user, err := d.GetUserByName(ctx, recipient)
+	if err != nil {
+		return nil, fmt.Errorf("解析消息接收用户 %q 失败: %w", raw, err)
+	}
+	if user != nil {
+		if err := validatePGIntColumnRange(colKind, user.ID); err != nil {
+			return nil, fmt.Errorf("消息接收用户 %q 的本地用户 ID %d 无效: %w", raw, user.ID, err)
+		}
+		return user.ID, nil
+	}
+	n, err := strconv.ParseInt(recipient, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("消息接收用户 %q 无法解析为本地用户或数字 userid: %w", raw, err)
+	}
+	if err := validatePGIntColumnRange(colKind, n); err != nil {
+		return nil, fmt.Errorf("消息接收用户 %q 的数字 userid 无效: %w", raw, err)
+	}
+	return n, nil
+}
+
+const listLatestSiteUserDataSQL = `
+		SELECT u.id, COALESCE(u.domain,''), COALESCE(u.name,''), COALESCE(u.username,''), COALESCE(CAST(u.userid AS TEXT),''),
+		       COALESCE(u.user_level,''), COALESCE(CAST(u.join_at AS TEXT),''), COALESCE(u.bonus,0), COALESCE(u.upload,0),
 		       COALESCE(u.download,0), COALESCE(u.ratio,0), COALESCE(u.seeding,0), COALESCE(u.leeching,0),
-		       COALESCE(u.seeding_size,0), COALESCE(u.leeching_size,0), u.seeding_info,
-		       COALESCE(u.message_unread,0), u.message_unread_contents, COALESCE(u.err_msg,''),
-		       COALESCE(u.updated_day,''), COALESCE(u.updated_time,'')
+		       COALESCE(u.seeding_size,0), COALESCE(u.leeching_size,0), CAST(u.seeding_info AS TEXT),
+		       COALESCE(u.message_unread,0), CAST(u.message_unread_contents AS TEXT), COALESCE(u.err_msg,''),
+		       COALESCE(CAST(u.updated_day AS TEXT),''), COALESCE(CAST(u.updated_time AS TEXT),'')
 		FROM siteuserdata u
 		INNER JOIN (
 			SELECT domain, MAX(updated_day) AS latest_day
@@ -635,7 +713,10 @@ func (d *DB) ListLatestSiteUserData(ctx context.Context) ([]SiteUserDataRow, err
 		WHERE u.err_msg IS NULL OR u.err_msg = ''
 		ORDER BY u.updated_time DESC, u.id DESC
 	`
-	rows, err := d.Query(ctx, q)
+
+// ListLatestSiteUserData 获取各站点最新一天的用户数据快照，并将 seeding_info 投影为二维数组契约。
+func (d *DB) ListLatestSiteUserData(ctx context.Context) ([]SiteUserDataRow, error) {
+	rows, err := d.Query(ctx, listLatestSiteUserDataSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +880,26 @@ func safePageOffset(page, count int) (int, bool) {
 	return offset, true
 }
 
-// ListTransferHistory 分页查询整理历史，并通过 LEFT JOIN strm_record 投影云端安全状态（绝不改写原表列）。
+func applyMatchedStrmToTransferHistoryView(r *TransferHistoryView, rec *domain.StrmRecord) {
+	if r == nil {
+		return
+	}
+	if rec != nil {
+		r.CloudPath = rec.CloudPath
+		r.StrmPath = rec.StrmPath
+		if rec.CloudUploaded {
+			r.CloudUploaded = true
+		}
+		if r.Size <= 0 && rec.FileSize > 0 {
+			r.Size = rec.FileSize
+		}
+	}
+	if strings.EqualFold(r.DestStorage, "u115") || strings.EqualFold(r.DestStorage, "u139") {
+		r.CloudUploaded = true
+	}
+}
+
+// ListTransferHistory 分页查询整理历史，并通过批量路径一致性校验投影唯一匹配的 strm_record（绝不 1:N 重复展开或串号挂错）。
 func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter *bool, page, count int) ([]TransferHistoryView, int, error) {
 	if page < 1 {
 		page = 1
@@ -850,10 +950,8 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 		COALESCE(t.mode,''), COALESCE(t.type,''), COALESCE(t.category,''), COALESCE(t.title,''), COALESCE(t.year,''),
 		COALESCE(t.tmdbid,0), COALESCE(t.imdbid,''), COALESCE(t.seasons,''), COALESCE(t.episodes,''), COALESCE(t.image,''),
 		COALESCE(t.downloader,''), COALESCE(t.download_hash,''), t.status, COALESCE(t.errmsg,''), COALESCE(t.date,''),
-		t.files, COALESCE(t.episode_group,''), s.cloud_uploaded, COALESCE(s.cloud_path,''), COALESCE(s.strm_path,''),
-		COALESCE(s.file_size, 0)
+		t.files, COALESCE(t.episode_group,'')
 		FROM transferhistory t
-		LEFT JOIN strm_record s ON s.transfer_id = t.id
 		WHERE ` + whereSQL + `
 		ORDER BY t.date DESC, t.id DESC LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), count, offset)
@@ -864,24 +962,22 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 	defer rows.Close()
 
 	out := make([]TransferHistoryView, 0)
+	keys := make([]TransferHistoryStrmKey, 0)
 	for rows.Next() {
 		var r TransferHistoryView
-		var statusBool, uploadedBool sql.NullBool
+		var statusBool sql.NullBool
 		var srcItemRaw, destItemRaw, filesRaw sql.NullString
-		var strmFileSize int64
 		if err := rows.Scan(
 			&r.ID, &r.Src, &r.SrcStorage, &srcItemRaw,
 			&r.Dest, &r.DestStorage, &destItemRaw,
 			&r.Mode, &r.Type, &r.Category, &r.Title, &r.Year,
 			&r.TMDBID, &r.IMDBID, &r.Seasons, &r.Episodes, &r.Image,
 			&r.Downloader, &r.DownloadHash, &statusBool, &r.ErrMsg, &r.Date,
-			&filesRaw, &r.EpisodeGroup, &uploadedBool, &r.CloudPath, &r.StrmPath,
-			&strmFileSize,
+			&filesRaw, &r.EpisodeGroup,
 		); err != nil {
 			return nil, 0, err
 		}
 		r.Status = statusBool.Valid && statusBool.Bool
-		r.CloudUploaded = (uploadedBool.Valid && uploadedBool.Bool) || strings.EqualFold(r.DestStorage, "u115") || strings.EqualFold(r.DestStorage, "u139")
 		r.SrcFileItem = decodeJSONValue(srcItemRaw)
 		r.DestFileItem = decodeJSONValue(destItemRaw)
 		r.Files = decodeJSONValue(filesRaw)
@@ -894,9 +990,14 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 		if r.Size <= 0 {
 			r.Size = extractSizeFromFileItem(r.DestFileItem)
 		}
-		if r.Size <= 0 && strmFileSize > 0 {
-			r.Size = strmFileSize
-		}
+		keys = append(keys, TransferHistoryStrmKey{
+			ID:           r.ID,
+			Status:       r.Status,
+			Dest:         r.Dest,
+			DestStorage:  r.DestStorage,
+			DestFileItem: r.DestFileItem,
+			Src:          r.Src,
+		})
 		out = append(out, r)
 	}
 	rowsErr := rows.Err()
@@ -904,8 +1005,14 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 	if rowsErr != nil {
 		return nil, 0, rowsErr
 	}
+
+	matchedStrms, err := d.BatchFindMatchedStrmByTransferHistory(ctx, keys)
+	if err != nil {
+		return nil, 0, err
+	}
 	for i := range out {
 		r := &out[i]
+		applyMatchedStrmToTransferHistoryView(r, matchedStrms[r.ID])
 		if r.Size > 0 {
 			continue
 		}
@@ -923,7 +1030,7 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 	return out, total, nil
 }
 
-// GetTransferHistoryByID 按主键查询单条整理历史（含 strm_record 联合字段），不存在时返回 nil, nil。
+// GetTransferHistoryByID 按主键查询单条整理历史（含一致性校验后的 strm_record 联合字段），不存在时返回 nil, nil。
 func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHistoryView, error) {
 	if id <= 0 {
 		return nil, nil
@@ -933,10 +1040,8 @@ func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHis
 		COALESCE(t.mode,''), COALESCE(t.type,''), COALESCE(t.category,''), COALESCE(t.title,''), COALESCE(t.year,''),
 		COALESCE(t.tmdbid,0), COALESCE(t.imdbid,''), COALESCE(t.seasons,''), COALESCE(t.episodes,''), COALESCE(t.image,''),
 		COALESCE(t.downloader,''), COALESCE(t.download_hash,''), t.status, COALESCE(t.errmsg,''), COALESCE(t.date,''),
-		t.files, COALESCE(t.episode_group,''), s.cloud_uploaded, COALESCE(s.cloud_path,''), COALESCE(s.strm_path,''),
-		COALESCE(s.file_size, 0)
+		t.files, COALESCE(t.episode_group,'')
 		FROM transferhistory t
-		LEFT JOIN strm_record s ON s.transfer_id = t.id
 		WHERE t.id = ? LIMIT 1`
 	rows, err := d.Query(ctx, q, id)
 	if err != nil {
@@ -947,22 +1052,24 @@ func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHis
 		return nil, rows.Err()
 	}
 	var r TransferHistoryView
-	var statusBool, uploadedBool sql.NullBool
+	var statusBool sql.NullBool
 	var srcItemRaw, destItemRaw, filesRaw sql.NullString
-	var strmFileSize int64
 	if err := rows.Scan(
 		&r.ID, &r.Src, &r.SrcStorage, &srcItemRaw,
 		&r.Dest, &r.DestStorage, &destItemRaw,
 		&r.Mode, &r.Type, &r.Category, &r.Title, &r.Year,
 		&r.TMDBID, &r.IMDBID, &r.Seasons, &r.Episodes, &r.Image,
 		&r.Downloader, &r.DownloadHash, &statusBool, &r.ErrMsg, &r.Date,
-		&filesRaw, &r.EpisodeGroup, &uploadedBool, &r.CloudPath, &r.StrmPath,
-		&strmFileSize,
+		&filesRaw, &r.EpisodeGroup,
 	); err != nil {
 		return nil, err
 	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
 	r.Status = statusBool.Valid && statusBool.Bool
-	r.CloudUploaded = (uploadedBool.Valid && uploadedBool.Bool) || strings.EqualFold(r.DestStorage, "u115") || strings.EqualFold(r.DestStorage, "u139")
 	r.SrcFileItem = decodeJSONValue(srcItemRaw)
 	r.DestFileItem = decodeJSONValue(destItemRaw)
 	r.Files = decodeJSONValue(filesRaw)
@@ -970,20 +1077,39 @@ func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHis
 	if r.Size <= 0 {
 		r.Size = extractSizeFromFileItem(r.DestFileItem)
 	}
-	if r.Size <= 0 && strmFileSize > 0 {
-		r.Size = strmFileSize
+	matched, serr := d.GetMatchedStrmForTransferHistory(ctx, TransferHistoryStrmKey{
+		ID:           r.ID,
+		Status:       r.Status,
+		Dest:         r.Dest,
+		DestStorage:  r.DestStorage,
+		DestFileItem: r.DestFileItem,
+		Src:          r.Src,
+	})
+	if serr != nil {
+		return nil, serr
 	}
-	return &r, rows.Err()
+	applyMatchedStrmToTransferHistoryView(&r, matched)
+	return &r, nil
 }
 
-// ClearTransferHistory 清空全部整理历史记录（仅删库记录，不删任何物理或云端文件）。
+// ClearTransferHistory 在单个事务内解绑所有 strm_record.transfer_id 并清空全部整理历史记录（保留 strm_record 本体，不删任何物理或云端文件）。
 func (d *DB) ClearTransferHistory(ctx context.Context) (int64, error) {
-	res, err := d.Exec(ctx, `DELETE FROM transferhistory`)
+	var deleted int64
+	err := d.WithTx(ctx, func(tx *Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IS NOT NULL`); err != nil {
+			return err
+		}
+		res, err := tx.Exec(ctx, `DELETE FROM transferhistory`)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	return deleted, nil
 }
 
 // FindSuccessfulTransferHistoryByMediaEpisode 精准查询同剧同季同单集（或同电影）的存量成功整理历史。
@@ -1036,10 +1162,8 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 		COALESCE(t.mode,''), COALESCE(t.type,''), COALESCE(t.category,''), COALESCE(t.title,''), COALESCE(t.year,''),
 		COALESCE(t.tmdbid,0), COALESCE(t.imdbid,''), COALESCE(t.seasons,''), COALESCE(t.episodes,''), COALESCE(t.image,''),
 		COALESCE(t.downloader,''), COALESCE(t.download_hash,''), t.status, COALESCE(t.errmsg,''), COALESCE(t.date,''),
-		t.files, COALESCE(t.episode_group,''), s.cloud_uploaded, COALESCE(s.cloud_path,''), COALESCE(s.strm_path,''),
-		COALESCE(s.file_size, 0)
+		t.files, COALESCE(t.episode_group,'')
 		FROM transferhistory t
-		LEFT JOIN strm_record s ON s.transfer_id = t.id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY t.id DESC LIMIT ?`
 	args = append(args, limit)
@@ -1052,19 +1176,18 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 
 	seenID := make(map[int64]bool)
 	out := make([]TransferHistoryView, 0)
+	keys := make([]TransferHistoryStrmKey, 0)
 	for rows.Next() {
 		var r TransferHistoryView
-		var statusBool, uploadedBool sql.NullBool
+		var statusBool sql.NullBool
 		var srcItemRaw, destItemRaw, filesRaw sql.NullString
-		var strmFileSize int64
 		if err := rows.Scan(
 			&r.ID, &r.Src, &r.SrcStorage, &srcItemRaw,
 			&r.Dest, &r.DestStorage, &destItemRaw,
 			&r.Mode, &r.Type, &r.Category, &r.Title, &r.Year,
 			&r.TMDBID, &r.IMDBID, &r.Seasons, &r.Episodes, &r.Image,
 			&r.Downloader, &r.DownloadHash, &statusBool, &r.ErrMsg, &r.Date,
-			&filesRaw, &r.EpisodeGroup, &uploadedBool, &r.CloudPath, &r.StrmPath,
-			&strmFileSize,
+			&filesRaw, &r.EpisodeGroup,
 		); err != nil {
 			return nil, err
 		}
@@ -1080,7 +1203,6 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 		if strings.ContainsAny(r.Episodes, "-,") {
 			continue
 		}
-		r.CloudUploaded = (uploadedBool.Valid && uploadedBool.Bool) || strings.EqualFold(r.DestStorage, "u115") || strings.EqualFold(r.DestStorage, "u139")
 		r.SrcFileItem = decodeJSONValue(srcItemRaw)
 		r.DestFileItem = decodeJSONValue(destItemRaw)
 		r.Files = decodeJSONValue(filesRaw)
@@ -1091,12 +1213,29 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 		if r.Size <= 0 {
 			r.Size = extractSizeFromFileItem(r.DestFileItem)
 		}
-		if r.Size <= 0 && strmFileSize > 0 {
-			r.Size = strmFileSize
-		}
+		keys = append(keys, TransferHistoryStrmKey{
+			ID:           r.ID,
+			Status:       r.Status,
+			Dest:         r.Dest,
+			DestStorage:  r.DestStorage,
+			DestFileItem: r.DestFileItem,
+			Src:          r.Src,
+		})
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+	matchedStrms, err := d.BatchFindMatchedStrmByTransferHistory(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		applyMatchedStrmToTransferHistoryView(&out[i], matchedStrms[out[i].ID])
+	}
+	return out, nil
 }
 
 // GetStrmByCloudPath 按云盘路径 cloud_path 查询最新一条 STRM 记录（供洗版自动替旧补全旧 fileid 与 strm_path）。
@@ -1115,20 +1254,109 @@ func (d *DB) GetStrmByCloudPath(ctx context.Context, cloudPath string) (*domain.
 	return r, err
 }
 
-// DeleteTransferHistory 删除指定整理历史记录。
+// DeleteTransferHistory 在单个事务内先解绑关联 strm_record.transfer_id 再删除指定整理历史记录（保留 strm_record 本体）。
 func (d *DB) DeleteTransferHistory(ctx context.Context, id int64) error {
-	_, err := d.Exec(ctx, `DELETE FROM transferhistory WHERE id = ?`, id)
+	_, err := d.DeleteTransferHistoryChecked(ctx, id)
 	return err
 }
 
-// DeleteTransferHistoryChecked 删除指定整理历史记录并返回是否实际存在并删除。
+// DeleteTransferHistoryChecked 在单个事务内先解绑关联 strm_record.transfer_id 再删除指定整理历史记录，返回是否实际存在并删除。
 func (d *DB) DeleteTransferHistoryChecked(ctx context.Context, id int64) (bool, error) {
-	res, err := d.Exec(ctx, `DELETE FROM transferhistory WHERE id = ?`, id)
-	if err != nil {
-		return false, err
+	if id <= 0 {
+		return false, nil
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	var deleted bool
+	err := d.WithTx(ctx, func(tx *Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id = ?`, id); err != nil {
+			return err
+		}
+		res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted = n > 0
+		return nil
+	})
+	return deleted, err
+}
+
+// DeleteTransferHistories 在单个事务内批量解绑关联 strm_record.transfer_id 并删除多条整理历史记录（保留 strm_record 本体）。
+func (d *DB) DeleteTransferHistories(ctx context.Context, ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	uniq := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return 0, nil
+	}
+	var totalDeleted int64
+	err := d.WithTx(ctx, func(tx *Tx) error {
+		const chunkSize = 500
+		for start := 0; start < len(uniq); start += chunkSize {
+			end := start + chunkSize
+			if end > len(uniq) {
+				end = len(uniq)
+			}
+			chunk := uniq[start:end]
+			placeholders := make([]string, len(chunk))
+			args := make([]any, len(chunk))
+			for i, id := range chunk {
+				placeholders[i] = "?"
+				args[i] = id
+			}
+			inClause := strings.Join(placeholders, ",")
+			if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IN (`+inClause+`)`, args...); err != nil {
+				return err
+			}
+			res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE id IN (`+inClause+`)`, args...)
+			if err != nil {
+				return err
+			}
+			n, _ := res.RowsAffected()
+			totalDeleted += n
+		}
+		return nil
+	})
+	return totalDeleted, err
+}
+
+// PurgeTransferHistoryBefore 在单个事务内解绑即将过期清理的 strm_record.transfer_id 并删除指定日期之前的整理历史记录。
+func (d *DB) PurgeTransferHistoryBefore(ctx context.Context, cutoff string) (int64, error) {
+	cutoff = strings.TrimSpace(cutoff)
+	if cutoff == "" {
+		return 0, nil
+	}
+	var deleted int64
+	err := d.WithTx(ctx, func(tx *Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE strm_record
+			SET transfer_id = NULL
+			WHERE transfer_id IN (
+				SELECT id FROM transferhistory
+				WHERE date IS NOT NULL AND date <> '' AND date < ?
+			)`, cutoff); err != nil {
+			return err
+		}
+		res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE date IS NOT NULL AND date <> '' AND date < ?`, cutoff)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	return deleted, err
 }
 
 // IsCloudGuardTransferError 判断整理失败原因是否属于 115 CloudGuard 风控冷却或限流拦截。
@@ -1939,7 +2167,7 @@ func (d *DB) ListMessages(ctx context.Context, page, count int) ([]MessageRow, e
 	}
 	rows, err := d.Query(ctx,
 		`SELECT id, COALESCE(channel,''), COALESCE(source,''), COALESCE(mtype,''), COALESCE(title,''),
-		 COALESCE(text,''), COALESCE(image,''), COALESCE(link,''), COALESCE(userid,''), COALESCE(reg_time,''),
+		 COALESCE(text,''), COALESCE(image,''), COALESCE(link,''), COALESCE(CAST(userid AS TEXT),''), COALESCE(reg_time,''),
 		 COALESCE(action,1), note FROM message ORDER BY reg_time DESC, id DESC LIMIT ? OFFSET ?`,
 		count, offset,
 	)
@@ -1974,9 +2202,9 @@ func (d *DB) ListMessagesForUser(ctx context.Context, username, userIDStr string
 	}
 	rows, err := d.Query(ctx,
 		`SELECT id, COALESCE(channel,''), COALESCE(source,''), COALESCE(mtype,''), COALESCE(title,''),
-		 COALESCE(text,''), COALESCE(image,''), COALESCE(link,''), COALESCE(userid,''), COALESCE(reg_time,''),
+		 COALESCE(text,''), COALESCE(image,''), COALESCE(link,''), COALESCE(CAST(userid AS TEXT),''), COALESCE(reg_time,''),
 		 COALESCE(action,1), note FROM message
-		 WHERE COALESCE(userid,'') = '' OR userid = ? OR userid = ?
+		 WHERE COALESCE(CAST(userid AS TEXT),'') = '' OR CAST(userid AS TEXT) = ? OR CAST(userid AS TEXT) = ?
 		 ORDER BY reg_time DESC, id DESC LIMIT ? OFFSET ?`,
 		username, userIDStr, count, offset,
 	)
@@ -2010,7 +2238,7 @@ func (d *DB) MaxMessageID(ctx context.Context) (int64, error) {
 func (d *DB) MaxMessageIDForUser(ctx context.Context, username, userIDStr string) (int64, error) {
 	var maxID int64
 	if err := d.QueryRow(ctx,
-		`SELECT COALESCE(MAX(id), 0) FROM message WHERE COALESCE(userid,'') = '' OR userid = ? OR userid = ?`,
+		`SELECT COALESCE(MAX(id), 0) FROM message WHERE COALESCE(CAST(userid AS TEXT),'') = '' OR CAST(userid AS TEXT) = ? OR CAST(userid AS TEXT) = ?`,
 		username, userIDStr,
 	).Scan(&maxID); err != nil {
 		return 0, err
@@ -2023,10 +2251,14 @@ func (d *DB) InsertMessage(ctx context.Context, m *MessageRow) error {
 		m.RegTime = time.Now().Format("2006-01-02 15:04:05")
 	}
 	noteEnc, _ := encodeJSONValue(m.Note)
-	_, err := d.Exec(ctx,
+	userIDArg, err := d.messageUserIDArg(ctx, m.UserID)
+	if err != nil {
+		return err
+	}
+	_, err = d.Exec(ctx,
 		`INSERT INTO message (channel, source, mtype, title, text, image, link, userid, reg_time, action, note)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		m.Channel, m.Source, m.MType, m.Title, m.Text, m.Image, m.Link, m.UserID, m.RegTime, m.Action, noteEnc,
+		m.Channel, m.Source, m.MType, m.Title, m.Text, m.Image, m.Link, userIDArg, m.RegTime, m.Action, noteEnc,
 	)
 	return err
 }

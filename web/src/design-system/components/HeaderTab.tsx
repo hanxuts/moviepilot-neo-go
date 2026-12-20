@@ -261,7 +261,7 @@ export function HeaderTab({
                 disabled={item.disabled}
                 onClick={() => onChange(item.value)}
                 className={cn(
-                  'mp-touch-target relative z-[1] h-[30px] px-2 sm:px-[11px] rounded-[6px] inline-flex items-center gap-1 sm:gap-1.5 text-[12.5px] sm:text-[13px] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer border',
+                  'mp-touch-target relative z-[1] h-[30px] px-2 sm:px-[11px] rounded-[6px] inline-flex items-center gap-1 sm:gap-1.5 text-xs sm:text-[13px] whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer border',
                   active
                     ? indicator
                       ? 'bg-transparent text-[var(--fg-primary)] font-semibold border-transparent'

@@ -3,8 +3,10 @@ import { MarkerType } from '@xyflow/react'
 import {
   WORKFLOW_HANDLE_IN,
   WORKFLOW_HANDLE_OUT,
+  WORKFLOW_LAYOUT_COL_GAP,
   autoLayoutWorkflowNodes,
   backendToReactFlow,
+  buildStyledWorkflowEdge,
   orderWorkflowActionsForPreview,
   reactFlowToBackend,
   summarizeNodeParams,
@@ -69,13 +71,30 @@ describe('workflowAdapter 存量连线修复、无损往返与自动排版', () 
     const laidOut = autoLayoutWorkflowNodes(nodes, edges)
     const byId = new Map(laidOut.map(n => [n.id, n.position]))
 
-    // 严格从左到右分层：a < b1 == b2 < c
+    // 严格从左到右分层：a < b1 == b2 < c，且横向步进 >= 370px（给 256px 节点留足 114px 连线净空）
     expect(byId.get('a')!.x).toBeLessThan(byId.get('b1')!.x)
+    expect(byId.get('b1')!.x - byId.get('a')!.x).toBe(WORKFLOW_LAYOUT_COL_GAP)
+    expect(WORKFLOW_LAYOUT_COL_GAP).toBeGreaterThanOrEqual(370)
     expect(byId.get('b1')!.x).toBe(byId.get('b2')!.x)
     expect(byId.get('b1')!.y).not.toBe(byId.get('b2')!.y)
     expect(byId.get('b1')!.x).toBeLessThan(byId.get('c')!.x)
+    expect(byId.get('c')!.x - byId.get('b1')!.x).toBe(WORKFLOW_LAYOUT_COL_GAP)
     // 独立备注节点排在主流程下方
     expect(byId.get('note1')!.y).toBeGreaterThan(Math.max(byId.get('b1')!.y, byId.get('b2')!.y))
+  })
+
+  it('buildStyledWorkflowEdge 为边标签提供限宽与不透明背景兜底以防穿模', () => {
+    const styled = buildStyledWorkflowEdge({
+      id: 'e-cond',
+      source: 'a',
+      target: 'b',
+      data: { condition: '中资字幕 && torrents.count > 0', __meta: {} },
+    })
+    expect(styled.type).toBe('smoothstep')
+    expect(styled.label).toBe('中资字幕 && torrents.count > 0')
+    expect(styled.labelStyle?.maxWidth).toBe(92)
+    expect(styled.labelBgStyle?.fill).toBe('var(--bg-surface)')
+    expect(styled.labelBgPadding).toEqual([8, 3])
   })
 
   it('summarizeNodeParams 提取脱敏摘要且 orderWorkflowActionsForPreview 按拓扑序排列', () => {

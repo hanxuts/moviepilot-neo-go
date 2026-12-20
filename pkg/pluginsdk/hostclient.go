@@ -20,6 +20,44 @@ import (
 // ErrForbidden 表示宿主拒绝了未声明或未获用户授权的能力调用。
 var ErrForbidden = errors.New("宿主拒绝访问：插件未声明所需权限、尚未获用户授权或令牌无效")
 
+// ErrPolicyBlocked 表示请求因宿主安全策略（如 SSRF 防护、同域校验或目标地址限制）被拒绝，而非插件权限或令牌问题。
+var ErrPolicyBlocked = errors.New("宿主安全策略拒绝访问")
+
+// hostPolicyBlockedError 在展示清晰安全策略拒绝文案的同时，兼容 errors.Is(..., ErrPolicyBlocked) 与 errors.Is(..., ErrForbidden)。
+type hostPolicyBlockedError struct {
+	detail string
+}
+
+func (e *hostPolicyBlockedError) Error() string {
+	if e.detail != "" {
+		return fmt.Sprintf("%s: %s", ErrPolicyBlocked.Error(), e.detail)
+	}
+	return ErrPolicyBlocked.Error()
+}
+
+func (e *hostPolicyBlockedError) Unwrap() []error {
+	return []error{ErrPolicyBlocked, ErrForbidden}
+}
+
+func formatHostForbiddenError(resp *http.Response, rawResp []byte) error {
+	detail := strings.TrimSpace(string(rawResp))
+	var apiErr APIResponse
+	if json.Unmarshal(rawResp, &apiErr) == nil && strings.TrimSpace(apiErr.Message) != "" {
+		detail = strings.TrimSpace(apiErr.Message)
+	}
+	reason := ""
+	if resp != nil {
+		reason = strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderHostRejectReason)))
+	}
+	if resp != nil && resp.StatusCode == http.StatusForbidden && (reason == HostRejectReasonPolicy || reason == "ssrf") {
+		return &hostPolicyBlockedError{detail: detail}
+	}
+	if detail != "" {
+		return fmt.Errorf("%w: %s", ErrForbidden, detail)
+	}
+	return ErrForbidden
+}
+
 // DefaultMaxHostResponseBytes 为单次宿主 JSON 响应体的默认读取上限（24 MiB）。
 const DefaultMaxHostResponseBytes int64 = 24 << 20
 
@@ -136,7 +174,7 @@ func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, met
 		return fmt.Errorf("%w: %s %s 响应体超过上限 %d 字节", ErrResponseTooLarge, method, path, limit)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(rawResp)))
+		return formatHostForbiddenError(resp, rawResp)
 	}
 	if resp.StatusCode >= 400 {
 		var apiErr APIResponse
@@ -470,7 +508,7 @@ func (c *HostClient) UserHasSubscribe(ctx context.Context, req SubscribeExistsRe
 	return out.Exists, nil
 }
 
-// AddSubscribe 请求宿主提交正式订阅（带 skip_intercept 避免二次拦截）。
+// AddSubscribe 请求宿主提交正式订阅（带 skip_intercept 避免二次拦截，带 skip_notify 可跳过核心 subscribeAdded 默认通知）。
 func (c *HostClient) AddSubscribe(ctx context.Context, req AddSubscribeRequest) (*AddSubscribeResponse, error) {
 	var out AddSubscribeResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/subscribes/add", req, &out); err != nil {
@@ -609,7 +647,7 @@ func (c *HostClient) ReadStorageStream(ctx context.Context, storage, filePath, p
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(raw)))
+		return nil, formatHostForbiddenError(resp, raw)
 	}
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
@@ -684,7 +722,7 @@ func (c *HostClient) WriteStorageFile(ctx context.Context, target, storage, dest
 		return nil, fmt.Errorf("读取宿主响应失败: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(rawResp)))
+		return nil, formatHostForbiddenError(resp, rawResp)
 	}
 	if resp.StatusCode >= 400 {
 		var apiErr APIResponse

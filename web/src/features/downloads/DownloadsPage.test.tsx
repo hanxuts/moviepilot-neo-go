@@ -396,4 +396,53 @@ describe('DownloadsPage', () => {
       expect(deleteSpy).toHaveBeenCalledTimes(2)
     })
   })
+
+  it('Batch UI 3：空态直接提供内联主按钮且单屏唯一 primary，下载与上传速率具备 tabular-nums', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === 'download/clients') return []
+      if (path === 'download/') return []
+      return []
+    })
+
+    const { container, unmount } = renderDownloads()
+    expect(await screen.findByText('暂无进行中的下载任务')).toBeInTheDocument()
+    expect(screen.queryByText(/点击右上角/)).toBeNull()
+
+    const primaryBtns = Array.from(container.querySelectorAll('button')).filter(btn =>
+      btn.className.split(/\s+/).includes('bg-[var(--accent-primary)]'),
+    )
+    expect(primaryBtns).toHaveLength(1)
+    expect(primaryBtns[0]).toHaveTextContent('添加种子')
+    unmount()
+
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === 'download/clients') return [{ name: 'qB', type: 'qbittorrent' }]
+      if (path === 'download/') {
+        return [
+          {
+            hash: 'h-speed',
+            title: '速度测试片',
+            name: 'Speed.Test.2026.mkv',
+            progress: 20,
+            state: 'downloading',
+            size: 1024 * 1024,
+            save_path: '/downloads',
+            downloader: 'qB',
+            dlspeed: '2.5 MB/s',
+            upspeed: '512 KB/s',
+          },
+        ]
+      }
+      return []
+    })
+
+    renderDownloads()
+    const dlTexts = await screen.findAllByText('2.5 MB/s')
+    const upTexts = screen.getAllByText('512 KB/s')
+    expect(dlTexts.length).toBeGreaterThanOrEqual(1)
+    expect(upTexts.length).toBeGreaterThanOrEqual(1)
+    for (const el of [...dlTexts, ...upTexts]) {
+      expect(el.className).toContain('tabular-nums')
+    }
+  })
 })

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -26,7 +27,7 @@ var (
 	ErrForbiddenAdmin = errors.New("用户权限不足")
 )
 
-// TokenPayload 对应存量 schemas.TokenPayload。
+// TokenPayload 对应存量 schemas.TokenPayload（含标准 jti 令牌唯一标识）。
 type TokenPayload struct {
 	Sub       int64  `json:"sub"`
 	Username  string `json:"username"`
@@ -34,6 +35,7 @@ type TokenPayload struct {
 	Level     int    `json:"level"`
 	Purpose   string `json:"purpose"`
 	PwdVer    string `json:"pwd_ver,omitempty"`
+	JTI       string `json:"jti,omitempty"`
 	IssuedAt  int64  `json:"iat,omitempty"`
 	ExpiresAt int64  `json:"exp,omitempty"`
 }
@@ -79,7 +81,11 @@ func (s *Service) CreateToken(userID int64, username string, superUser bool, lev
 		return "", errors.New("过期时间必须为正数")
 	}
 
-	now := time.Now().UTC()
+	now := s.nowUTC()
+	jti, err := newTokenID()
+	if err != nil {
+		return "", fmt.Errorf("生成令牌唯一标识失败: %w", err)
+	}
 	claims := jwtClaims{
 		Username:  username,
 		SuperUser: superUser,
@@ -87,6 +93,7 @@ func (s *Service) CreateToken(userID int64, username string, superUser bool, lev
 		Purpose:   purpose,
 		PwdVer:    pwdVer,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        jti,
 			Subject:   strconv.FormatInt(userID, 10),
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
@@ -94,6 +101,14 @@ func (s *Service) CreateToken(userID int64, username string, superUser bool, lev
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return tok.SignedString([]byte(secret))
+}
+
+func newTokenID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // DecodeToken 严格按 HS256 与用途密钥校验 JWT 签名并解析载荷。
@@ -141,6 +156,7 @@ func (s *Service) DecodeToken(tokenStr string, purpose string) (*TokenPayload, e
 		Level:     claims.Level,
 		Purpose:   claims.Purpose,
 		PwdVer:    claims.PwdVer,
+		JTI:       strings.TrimSpace(claims.ID),
 		IssuedAt:  iat,
 		ExpiresAt: exp,
 	}, nil
@@ -165,14 +181,17 @@ func (s *Service) SetOrRefreshResourceCookie(r *http.Request, w http.ResponseWri
 
 	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
 		if existing, err := s.DecodeToken(c.Value, PurposeResource); err == nil {
-			rem := time.Until(time.Unix(existing.ExpiresAt, 0))
-			contextMatch := existing.Sub == payload.Sub &&
-				existing.Username == payload.Username &&
-				existing.SuperUser == payload.SuperUser &&
-				existing.Level == payload.Level &&
-				(pwdVer == "" || existing.PwdVer == pwdVer)
-			if contextMatch && rem >= ttl/3 {
-				return
+			revoked, revokeErr := s.IsTokenRevoked(r.Context(), c.Value, existing)
+			if revokeErr == nil && !revoked {
+				rem := time.Until(time.Unix(existing.ExpiresAt, 0))
+				contextMatch := existing.Sub == payload.Sub &&
+					existing.Username == payload.Username &&
+					existing.SuperUser == payload.SuperUser &&
+					existing.Level == payload.Level &&
+					(pwdVer == "" || existing.PwdVer == pwdVer)
+				if contextMatch && rem >= ttl/3 {
+					return
+				}
 			}
 		}
 	}

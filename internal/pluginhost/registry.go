@@ -17,6 +17,7 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+	"golang.org/x/net/http/httpproxy"
 )
 
 const (
@@ -37,25 +38,25 @@ type RegistrySource struct {
 	URL             string `json:"url"`
 	Builtin         bool   `json:"builtin,omitempty"`
 	Enabled         bool   `json:"enabled"`
-	EnabledOverride *bool  `json:"-"` // 显式区分未提供（默认 true）与显式 enabled=false
+	EnabledOverride *bool  `json:"-"`                    // 显式区分未提供（默认 true）与显式 enabled=false
 	PublicKey       string `json:"public_key,omitempty"` // 仅内置 official 或由官方 verified_publishers 动态匹配
 }
 
 // CatalogPluginItem 是聚合后的插件目录项（带信任等级、经代理拉取标注、核心版本兼容性与可升级状态）。
 type CatalogPluginItem struct {
 	pluginsdk.RegistryPlugin
-	RegistryID       string                         `json:"registry_id"`
-	RegistryName     string                         `json:"registry_name"`
-	TrustLevel       string                         `json:"trust_level"` // official | verified | community
-	Publisher        string                         `json:"publisher,omitempty"`
-	FetchedViaProxy  bool                           `json:"fetched_via_proxy"`
-	Compatible       bool                           `json:"compatible"`
-	CompatReason     string                         `json:"compat_reason,omitempty"`
-	PlatformSupported bool                          `json:"platform_supported"`
-	Installed        bool                           `json:"installed"`
-	InstalledVersion string                         `json:"installed_version,omitempty"`
-	Upgradable       bool                           `json:"upgradable"`
-	PermissionRisks  []pluginsdk.PermissionRiskInfo `json:"permission_risks,omitempty"`
+	RegistryID        string                         `json:"registry_id"`
+	RegistryName      string                         `json:"registry_name"`
+	TrustLevel        string                         `json:"trust_level"` // official | verified | community
+	Publisher         string                         `json:"publisher,omitempty"`
+	FetchedViaProxy   bool                           `json:"fetched_via_proxy"`
+	Compatible        bool                           `json:"compatible"`
+	CompatReason      string                         `json:"compat_reason,omitempty"`
+	PlatformSupported bool                           `json:"platform_supported"`
+	Installed         bool                           `json:"installed"`
+	InstalledVersion  string                         `json:"installed_version,omitempty"`
+	Upgradable        bool                           `json:"upgradable"`
+	PermissionRisks   []pluginsdk.PermissionRiskInfo `json:"permission_risks,omitempty"`
 }
 
 // RegistryFetchStatus 汇报每个源的拉取状态与是否降级走了加速代理。
@@ -87,33 +88,33 @@ type InspectInstallRequest struct {
 
 // InstallInspection 是安装/升级/本地导入前的完整预检与权限差异报告（驱动前端权限审批弹窗）。
 type InstallInspection struct {
-	PluginID            string                         `json:"plugin_id"`
-	Name                string                         `json:"name"`
-	Version             string                         `json:"version"`
-	APIVersion          int                            `json:"api_version"`
-	Runtime             string                         `json:"runtime"`
-	Description         string                         `json:"description,omitempty"`
-	Author              string                         `json:"author,omitempty"`
-	TrustLevel          string                         `json:"trust_level"` // official | verified | community
-	Publisher           string                         `json:"publisher,omitempty"`
-	RegistryID          string                         `json:"registry_id,omitempty"`
-	FetchedViaProxy     bool                           `json:"fetched_via_proxy"`
-	Compatible          bool                           `json:"compatible"`
-	CompatReason        string                         `json:"compat_reason,omitempty"`
-	IsUpgrade           bool                           `json:"is_upgrade"`
-	InstalledVersion    string                         `json:"installed_version,omitempty"`
-	Permissions         []string                       `json:"permissions"`
-	PermissionRisks     []pluginsdk.PermissionRiskInfo `json:"permission_risks"`
-	AddedPermissions    []string                       `json:"added_permissions,omitempty"`
-	AddedRisks          []pluginsdk.PermissionRiskInfo `json:"added_risks,omitempty"`
-	RemovedPermissions  []string                       `json:"removed_permissions,omitempty"`
-	CurrentGranted      []string                       `json:"current_granted,omitempty"`
-	RequiresBinaries    []string                       `json:"requires_binaries,omitempty"`
-	MissingBinaries     []string                       `json:"missing_binaries,omitempty"`
-	Platform            string                         `json:"platform"`
-	PlatformSupported   bool                           `json:"platform_supported"`
-	ArtifactSHA256      string                         `json:"artifact_sha256,omitempty"`
-	ArtifactSize        int64                          `json:"artifact_size,omitempty"`
+	PluginID           string                         `json:"plugin_id"`
+	Name               string                         `json:"name"`
+	Version            string                         `json:"version"`
+	APIVersion         int                            `json:"api_version"`
+	Runtime            string                         `json:"runtime"`
+	Description        string                         `json:"description,omitempty"`
+	Author             string                         `json:"author,omitempty"`
+	TrustLevel         string                         `json:"trust_level"` // official | verified | community
+	Publisher          string                         `json:"publisher,omitempty"`
+	RegistryID         string                         `json:"registry_id,omitempty"`
+	FetchedViaProxy    bool                           `json:"fetched_via_proxy"`
+	Compatible         bool                           `json:"compatible"`
+	CompatReason       string                         `json:"compat_reason,omitempty"`
+	IsUpgrade          bool                           `json:"is_upgrade"`
+	InstalledVersion   string                         `json:"installed_version,omitempty"`
+	Permissions        []string                       `json:"permissions"`
+	PermissionRisks    []pluginsdk.PermissionRiskInfo `json:"permission_risks"`
+	AddedPermissions   []string                       `json:"added_permissions,omitempty"`
+	AddedRisks         []pluginsdk.PermissionRiskInfo `json:"added_risks,omitempty"`
+	RemovedPermissions []string                       `json:"removed_permissions,omitempty"`
+	CurrentGranted     []string                       `json:"current_granted,omitempty"`
+	RequiresBinaries   []string                       `json:"requires_binaries,omitempty"`
+	MissingBinaries    []string                       `json:"missing_binaries,omitempty"`
+	Platform           string                         `json:"platform"`
+	PlatformSupported  bool                           `json:"platform_supported"`
+	ArtifactSHA256     string                         `json:"artifact_sha256,omitempty"`
+	ArtifactSize       int64                          `json:"artifact_size,omitempty"`
 }
 
 // InstallRequest 是 POST /api/v1/plugin/install 的请求入参。
@@ -239,6 +240,12 @@ func (m *Manager) ValidateDownloadProxy(ctx context.Context, proxyPrefix string)
 	u, err := url.Parse(clean)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("无效的下载加速代理前缀: %q", clean)
+	}
+	if u.User != nil {
+		return "", errors.New("下载加速代理前缀禁止包含用户名或密码凭据")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("下载加速代理前缀禁止包含查询参数或锚点片段")
 	}
 	if m.shouldEnforceExternalSSRF() {
 		if err := validateExternalFetchURL(ctx, clean); err != nil {
@@ -373,13 +380,63 @@ func (m *Manager) getDownloadProxyStrict(ctx context.Context) (string, error) {
 	return strings.TrimSpace(proxy), nil
 }
 
-// GetDownloadProxy 读取当前配置的 GitHub 下载加速前缀（PluginDownloadProxy）。
-func (m *Manager) GetDownloadProxy(ctx context.Context) string {
-	proxy, err := m.getDownloadProxyStrict(ctx)
+func (m *Manager) getSystemGitHubProxyRaw(ctx context.Context) string {
+	if m.cfg.GitHubProxyProvider != nil {
+		return strings.TrimSpace(m.cfg.GitHubProxyProvider(ctx))
+	}
+	for _, key := range []string{"Env:GITHUB_PROXY", "GITHUB_PROXY"} {
+		var val string
+		ok, err := m.getSystemConfigJSON(ctx, key, &val)
+		if err != nil {
+			continue
+		}
+		if ok {
+			return strings.TrimSpace(val)
+		}
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_PROXY"))
+}
+
+func (m *Manager) resolveEffectiveDownloadProxy(ctx context.Context, explicit string) (string, string) {
+	if cleanExplicit := strings.TrimSpace(explicit); cleanExplicit != "" {
+		validated, err := m.ValidateDownloadProxy(ctx, cleanExplicit)
+		if err != nil {
+			m.logHost("WARN", "plugin", "插件下载加速前缀未通过安全校验，已忽略", map[string]any{"error": err.Error()})
+		} else if validated != "" {
+			return validated, "plugin"
+		}
+	}
+	fallbackRaw := m.getSystemGitHubProxyRaw(ctx)
+	if fallbackRaw == "" {
+		return "", ""
+	}
+	validatedFallback, err := m.ValidateDownloadProxy(ctx, fallbackRaw)
+	if err != nil {
+		m.logHost("WARN", "plugin", "系统 GITHUB_PROXY 未通过安全校验，已忽略回退", map[string]any{"error": err.Error()})
+		return "", ""
+	}
+	if validatedFallback == "" {
+		return "", ""
+	}
+	return validatedFallback, "github_proxy"
+}
+
+// GetEffectiveDownloadProxy 读取当前实际生效的 GitHub 下载加速前缀及其来源：
+// 1. 优先使用插件页单独配置的 PluginDownloadProxy（source="plugin"）；
+// 2. 留空时自动回退读取系统设置 GITHUB_PROXY（source="github_proxy"），经严格安全校验后生效；
+// 3. 均为空或回退值非法时返回 "", ""。
+func (m *Manager) GetEffectiveDownloadProxy(ctx context.Context) (string, string) {
+	explicit, err := m.getDownloadProxyStrict(ctx)
 	if err != nil {
 		m.logHost("WARN", "plugin", "读取下载加速代理配置失败", map[string]any{"error": err.Error()})
-		return ""
+		explicit = ""
 	}
+	return m.resolveEffectiveDownloadProxy(ctx, explicit)
+}
+
+// GetDownloadProxy 读取当前实际生效的 GitHub 下载加速前缀（PluginDownloadProxy 优先，留空自动回退 GITHUB_PROXY）。
+func (m *Manager) GetDownloadProxy(ctx context.Context) string {
+	proxy, _ := m.GetEffectiveDownloadProxy(ctx)
 	return proxy
 }
 
@@ -414,18 +471,156 @@ func (m *Manager) shouldEnforceExternalSSRF() bool {
 	return !m.cfg.AllowLocalRegistryForTest && m.cfg.HTTPClient == nil
 }
 
-func (m *Manager) httpClient() *http.Client {
+type resolvedHostProxy struct {
+	cacheKey          string
+	proxyFn           func(*http.Request) (*url.URL, error)
+	allowedProxyAddrs map[string]struct{}
+}
+
+// RefreshProxyConfig 清空并关闭缓存的插件宿主外网 HTTP 客户端空闲连接，使新代理配置立刻生效。
+func (m *Manager) RefreshProxyConfig() {
+	m.httpClientMu.Lock()
+	oldTrans := m.cachedHTTPTrans
+	m.cachedHTTPClient = nil
+	m.cachedHTTPTrans = nil
+	m.cachedHTTPProxyKey = ""
+	m.httpClientMu.Unlock()
+	if oldTrans != nil {
+		oldTrans.CloseIdleConnections()
+	}
+}
+
+func (m *Manager) resolveHostProxy(ctx context.Context) resolvedHostProxy {
+	envCfg := httpproxy.FromEnvironment()
+	noProxy := strings.TrimSpace(envCfg.NoProxy)
+
+	rawExplicit := ""
+	if m.cfg.ProxyURLProvider != nil {
+		rawExplicit = strings.TrimSpace(m.cfg.ProxyURLProvider(ctx))
+	}
+	if rawExplicit != "" {
+		pu, err := normalizeHostProxyURL(rawExplicit)
+		if err == nil && pu != nil {
+			allowed := map[string]struct{}{
+				strings.ToLower(canonicalHostProxyAddr(pu)): {},
+			}
+			var proxyFn func(*http.Request) (*url.URL, error)
+			if noProxy == "" {
+				proxyFn = http.ProxyURL(pu)
+			} else {
+				cfg := &httpproxy.Config{
+					HTTPProxy:  pu.String(),
+					HTTPSProxy: pu.String(),
+					NoProxy:    noProxy,
+				}
+				pf := cfg.ProxyFunc()
+				proxyFn = func(req *http.Request) (*url.URL, error) {
+					if req == nil || req.URL == nil {
+						return nil, nil
+					}
+					return pf(req.URL)
+				}
+			}
+			return resolvedHostProxy{
+				cacheKey:          fmt.Sprintf("explicit|%t|%s|np=%s", m.cfg.AllowLocalRegistryForTest, pu.String(), noProxy),
+				proxyFn:           proxyFn,
+				allowedProxyAddrs: allowed,
+			}
+		}
+		m.logHost("WARN", "plugin", "插件宿主忽略无效的全局网络代理配置，回退环境变量/直连", map[string]any{"error": err.Error()})
+	}
+
+	var (
+		normHTTP  string
+		normHTTPS string
+		allowed   map[string]struct{}
+	)
+	if s := strings.TrimSpace(envCfg.HTTPProxy); s != "" {
+		if pu, err := normalizeHostProxyURL(s); err == nil && pu != nil {
+			normHTTP = pu.String()
+			if allowed == nil {
+				allowed = make(map[string]struct{}, 2)
+			}
+			allowed[strings.ToLower(canonicalHostProxyAddr(pu))] = struct{}{}
+		}
+	}
+	if s := strings.TrimSpace(envCfg.HTTPSProxy); s != "" {
+		if pu, err := normalizeHostProxyURL(s); err == nil && pu != nil {
+			normHTTPS = pu.String()
+			if allowed == nil {
+				allowed = make(map[string]struct{}, 2)
+			}
+			allowed[strings.ToLower(canonicalHostProxyAddr(pu))] = struct{}{}
+		}
+	}
+	if normHTTP == "" && normHTTPS == "" {
+		return resolvedHostProxy{
+			cacheKey: fmt.Sprintf("direct|%t", m.cfg.AllowLocalRegistryForTest),
+		}
+	}
+	cleanEnvCfg := &httpproxy.Config{
+		HTTPProxy:  normHTTP,
+		HTTPSProxy: normHTTPS,
+		NoProxy:    noProxy,
+	}
+	pf := cleanEnvCfg.ProxyFunc()
+	return resolvedHostProxy{
+		cacheKey: fmt.Sprintf("env|%t|http=%s|https=%s|np=%s", m.cfg.AllowLocalRegistryForTest, normHTTP, normHTTPS, noProxy),
+		proxyFn: func(req *http.Request) (*url.URL, error) {
+			if req == nil || req.URL == nil {
+				return nil, nil
+			}
+			return pf(req.URL)
+		},
+		allowedProxyAddrs: allowed,
+	}
+}
+
+func (m *Manager) httpClient(ctx context.Context) *http.Client {
 	if m.cfg.HTTPClient != nil {
 		return m.cfg.HTTPClient
 	}
-	m.httpClientOnce.Do(func() {
-		if m.cfg.AllowLocalRegistryForTest {
-			m.defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
-			return
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resolved := m.resolveHostProxy(ctx)
+
+	m.httpClientMu.Lock()
+	if m.cachedHTTPClient != nil && m.cachedHTTPProxyKey == resolved.cacheKey {
+		cli := m.cachedHTTPClient
+		m.httpClientMu.Unlock()
+		return cli
+	}
+	var (
+		cli *http.Client
+		tr  *http.Transport
+	)
+	if m.cfg.AllowLocalRegistryForTest {
+		tr = &http.Transport{
+			Proxy:                 resolved.proxyFn,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          32,
+			IdleConnTimeout:       60 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
 		}
-		m.defaultHTTPClient = newSSRFSafeHTTPClient(30 * time.Second)
-	})
-	return m.defaultHTTPClient
+		cli = &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: tr,
+		}
+	} else {
+		cli, tr = newSSRFSafeHTTPClientWithProxy(30*time.Second, resolved.proxyFn, resolved.allowedProxyAddrs)
+	}
+	oldTrans := m.cachedHTTPTrans
+	m.cachedHTTPClient = cli
+	m.cachedHTTPTrans = tr
+	m.cachedHTTPProxyKey = resolved.cacheKey
+	m.httpClientMu.Unlock()
+
+	if oldTrans != nil {
+		oldTrans.CloseIdleConnections()
+	}
+	return cli
 }
 
 func applyDownloadProxy(proxyPrefix, rawURL string) string {
@@ -446,7 +641,7 @@ func (m *Manager) fetchBytesDirect(ctx context.Context, targetURL string, maxSiz
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "MoviePilot-Neo-Go/"+m.cfg.CoreVersion)
-	resp, err := m.httpClient().Do(req)
+	resp, err := m.httpClient(ctx).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -583,10 +778,12 @@ func normalizeRegistryURL(raw string) string {
 }
 
 func (m *Manager) loadAllRegistriesWithVerifiedMap(ctx context.Context) (sources []RegistrySource, proxyPrefix string, verifiedMap map[string]pluginsdk.VerifiedPublisher, officialFetched *fetchedRegistry, officialErr error, listErr error) {
-	sources, proxyPrefix, listErr = m.ListRegistries(ctx)
+	var explicitProxy string
+	sources, explicitProxy, listErr = m.ListRegistries(ctx)
 	if listErr != nil {
 		return nil, "", nil, nil, nil, listErr
 	}
+	proxyPrefix, _ = m.resolveEffectiveDownloadProxy(ctx, explicitProxy)
 	verifiedMap = make(map[string]pluginsdk.VerifiedPublisher)
 	for _, src := range sources {
 		if src.ID == officialRegistryID && src.Enabled {
@@ -991,7 +1188,7 @@ func (m *Manager) downloadArtifactToTemp(ctx context.Context, primaryURL, fallba
 			return "", err
 		}
 		req.Header.Set("User-Agent", "MoviePilot-Neo-Go/"+m.cfg.CoreVersion)
-		resp, err := m.httpClient().Do(req)
+		resp, err := m.httpClient(ctx).Do(req)
 		if err != nil {
 			return "", err
 		}

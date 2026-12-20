@@ -164,6 +164,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			}
 			mp := m.authenticateToken(token)
 			if mp == nil {
+				w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonAuth)
 				writeBridgeJSON(w, http.StatusUnauthorized, pluginsdk.APIResponse{
 					Success: false,
 					Message: "无效的插件 Scoped Token",
@@ -177,6 +178,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 						"required_perm": requiredPerm,
 						"path":          r.URL.Path,
 					})
+					w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonAuth)
 					writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{
 						Success: false,
 						Message: "插件 " + manifest.ID + " 未在 manifest.yaml 中声明权限: " + requiredPerm,
@@ -188,6 +190,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 						"required_perm": requiredPerm,
 						"path":          r.URL.Path,
 					})
+					w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonAuth)
 					writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{
 						Success: false,
 						Message: "插件 " + manifest.ID + " 的权限 " + requiredPerm + " 尚未获得用户授权（待授权）",
@@ -1438,11 +1441,15 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 		if err := validateExternalFetchURL(r.Context(), req.URL); err != nil {
-			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			writeBridgePolicyDenied(w, err.Error())
 			return
 		}
 		res, err := m.caps.NetFetch.NetFetch(r.Context(), req)
 		if err != nil {
+			if isSameSiteOrSSRFError(err) {
+				writeBridgePolicyDenied(w, err.Error())
+				return
+			}
 			writeBridgeJSON(w, http.StatusBadGateway, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
 		}
@@ -1537,6 +1544,10 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			var sfe *siteFetchError
 			if errors.As(err, &sfe) && sfe.status > 0 {
 				status = sfe.status
+			}
+			if status == http.StatusForbidden {
+				writeBridgePolicyDenied(w, err.Error())
+				return
 			}
 			writeBridgeJSON(w, status, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
@@ -1903,32 +1914,28 @@ func writeBridgeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-var pluginCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+func writeBridgePolicyDenied(w http.ResponseWriter, msg string) {
+	w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonPolicy)
+	writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: msg})
+}
 
-func validateExternalIP(ip net.IP) error {
+func validateExternalIP(ctx context.Context, ip net.IP) error {
 	if ip == nil {
-		return errors.New("禁止访问无效 IP")
+		return errors.New("SSRF 安全策略拦截：禁止访问无效 IP")
 	}
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
-		return errors.New("禁止访问无效 IP")
+		return errors.New("SSRF 安全策略拦截：禁止访问无效 IP")
 	}
 	addr = addr.Unmap()
-	if addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		addr.IsInterfaceLocalMulticast() ||
-		pluginCGNATPrefix.Contains(addr) {
-		return fmt.Errorf("禁止访问受限地址 %s", addr.String())
+	if domain.IsBlockedExternalIP(ctx, ip) {
+		return fmt.Errorf("SSRF 安全策略拦截：目标地址 %s 属于受限内网/保留网段（如需放行内网或 FakeIP 网段，请配置 IMAGE_PROXY_ALLOWED_PRIVATE_RANGES）", addr.String())
 	}
 	return nil
 }
 
 // validateExternalFetchURL 对插件委托宿主代发或插件源拉取的外网 HTTP 请求执行 SSRF 护栏校验：
-// 仅允许 http/https，禁止内嵌账密、localhost、回环、RFC1918 私网、CGNAT、链路本地（含 IMDS 169.254.169.254）与 DNS 解析失败绕过。
+// 仅允许 http/https，禁止内嵌账密、localhost、非规范数字 IPv4 与未在 IMAGE_PROXY_ALLOWED_PRIVATE_RANGES 白名单内的回环/RFC1918 私网/CGNAT/链路本地（含 IMDS 169.254.169.254）地址。
 func validateExternalFetchURL(ctx context.Context, rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -1939,14 +1946,21 @@ func validateExternalFetchURL(ctx context.Context, rawURL string) error {
 		return fmt.Errorf("仅允许 http/https 协议，拒绝 %q", u.Scheme)
 	}
 	if u.User != nil {
-		return errors.New("禁止 URL 内嵌用户名/密码凭据")
+		return errors.New("SSRF 安全策略拦截：禁止 URL 内嵌用户名/密码凭据")
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return errors.New("禁止访问本机或内网域名")
+		return errors.New("SSRF 安全策略拦截：禁止访问本机或内网域名")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		unmapped := addr.Unmap()
+		return validateExternalIP(ctx, net.IP(unmapped.AsSlice()))
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return validateExternalIP(ip)
+		return validateExternalIP(ctx, ip)
+	}
+	if domain.IsNonCanonicalNumericIPv4Host(host) {
+		return fmt.Errorf("SSRF 安全策略拦截：禁止非规范数字 IP 主机名 %q", u.Hostname())
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -1955,39 +1969,119 @@ func validateExternalFetchURL(ctx context.Context, rawURL string) error {
 		return fmt.Errorf("解析外网目标域名失败: %s", host)
 	}
 	for _, ipAddr := range ips {
-		if err := validateExternalIP(ipAddr.IP); err != nil {
+		if err := validateExternalIP(ctx, ipAddr.IP); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// newSSRFSafeHTTPClient 构造带连接期二次 IP 校验（防 DNS Rebinding）与重定向目标校验的安全 HTTP 客户端。
+// normalizeHostProxyURL 校验并规范化插件宿主网络代理地址。
+// 支持 http://、https://、socks5://、socks5h:// 以及无协议前缀的 host:port（默认补全 http://）。
+func normalizeHostProxyURL(raw string) (*url.URL, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	pu, err := url.Parse(s)
+	if err != nil {
+		return nil, fmt.Errorf("解析网络代理地址失败: %w", err)
+	}
+	if strings.TrimSpace(pu.Host) == "" {
+		return nil, errors.New("网络代理地址缺少主机名")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(pu.Scheme))
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+		pu.Scheme = scheme
+	default:
+		return nil, fmt.Errorf("不支持的网络代理协议 %q（仅支持 http/https/socks5/socks5h）", pu.Scheme)
+	}
+	if hp := canonicalHostProxyAddr(pu); hp != "" {
+		pu.Host = hp
+	}
+	return pu, nil
+}
+
+func canonicalHostProxyAddr(u *url.URL) string {
+	if u == nil || strings.TrimSpace(u.Host) == "" {
+		return ""
+	}
+	if host, port, err := net.SplitHostPort(u.Host); err == nil && host != "" && port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	port := "80"
+	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
+	case "https":
+		port = "443"
+	case "socks5", "socks5h":
+		port = "1080"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// newSSRFSafeHTTPClient 构造带连接期二次 IP 校验（防 DNS Rebinding）与重定向目标校验的安全 HTTP 客户端（纯直连）。
 func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
+	cli, _ := newSSRFSafeHTTPClientWithProxy(timeout, nil, nil)
+	return cli
+}
+
+// newSSRFSafeHTTPClientWithProxy 构造带 SSRF 护栏且支持受控代理拨号的安全 HTTP 客户端：
+// 1. CheckRedirect 每一跳均执行 validateExternalFetchURL，严格拦截跳转到回环/私网/云元数据目标；
+// 2. 仅当拨号目标精确匹配用户显式配置（或环境变量配置）的代理服务器 host:port 时，放行标准 net.Dialer；
+// 3. 其余一切直连目标（无代理或命中 NO_PROXY）一律走连接期二次 IP 校验 DialContext，严防 DNS Rebinding。
+func newSSRFSafeHTTPClientWithProxy(
+	timeout time.Duration,
+	proxyFn func(*http.Request) (*url.URL, error),
+	allowedProxyAddrs map[string]struct{},
+) (*http.Client, *http.Transport) {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
 	transport := &http.Transport{
+		Proxy:                 proxyFn,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if len(allowedProxyAddrs) > 0 {
+				if _, ok := allowedProxyAddrs[strings.ToLower(strings.TrimSpace(addr))]; ok {
+					return dialer.DialContext(ctx, network, addr)
+				}
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, fmt.Errorf("无效目标地址 %q: %w", addr, err)
 			}
 			cleanHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 			if cleanHost == "" || cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") || strings.HasSuffix(cleanHost, ".local") || strings.HasSuffix(cleanHost, ".internal") {
-				return nil, errors.New("SSRF 拦截：禁止连接本机或内网域名")
+				return nil, errors.New("SSRF 安全策略拦截：禁止连接本机或内网域名")
+			}
+			if parsedAddr, perr := netip.ParseAddr(cleanHost); perr == nil {
+				unmapped := parsedAddr.Unmap()
+				if err := validateExternalIP(ctx, net.IP(unmapped.AsSlice())); err != nil {
+					return nil, err
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(unmapped.String(), port))
 			}
 			if ip := net.ParseIP(cleanHost); ip != nil {
-				if err := validateExternalIP(ip); err != nil {
+				if err := validateExternalIP(ctx, ip); err != nil {
 					return nil, err
 				}
 				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			if domain.IsNonCanonicalNumericIPv4Host(cleanHost) {
+				return nil, fmt.Errorf("SSRF 安全策略拦截：禁止连接非规范数字 IP 主机名 %q", host)
 			}
 			resolveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			ips, rerr := net.DefaultResolver.LookupIPAddr(resolveCtx, cleanHost)
@@ -1996,7 +2090,7 @@ func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
 				return nil, fmt.Errorf("解析外网目标域名失败: %s", cleanHost)
 			}
 			for _, ipAddr := range ips {
-				if err := validateExternalIP(ipAddr.IP); err != nil {
+				if err := validateExternalIP(ctx, ipAddr.IP); err != nil {
 					return nil, err
 				}
 			}
@@ -2020,7 +2114,7 @@ func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
 			}
 			return validateExternalFetchURL(req.Context(), req.URL.String())
 		},
-	}
+	}, transport
 }
 
 const (

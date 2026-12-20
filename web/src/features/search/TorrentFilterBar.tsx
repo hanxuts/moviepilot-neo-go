@@ -166,18 +166,18 @@ export function TorrentFilterBar({
             <Icon className="h-3.5 w-3.5 shrink-0" />
             <span>{TORRENT_FILTER_TITLES[dim]}</span>
             {hasSelection && (
-              <span className="h-[17px] min-w-[17px] px-1 rounded-[5px] bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center tabular-nums">
+              <span className="h-[17px] min-w-[17px] px-1 rounded-[5px] bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold inline-flex items-center justify-center tabular-nums">
                 {selected.length}
               </span>
             )}
           </button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-[min(320px,88vw)] p-3 space-y-2.5">
+        <PopoverContent align="start" className="w-[min(320px,88vw)] p-3 space-y-2">
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--border-subtle)]">
             <span className="text-xs font-semibold text-[var(--fg-primary)] inline-flex items-center gap-1.5">
               <Icon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
               {TORRENT_FILTER_TITLES[dim]}
-              <span className="text-[11px] font-normal text-[var(--fg-muted)] tabular-nums">
+              <span className="mp-text-ui font-normal text-[var(--fg-muted)] tabular-nums">
                 ({options.length})
               </span>
             </span>
@@ -246,7 +246,7 @@ export function TorrentFilterBar({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="min-w-[172px]">
-              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">排序方式</div>
+              <div className="px-2.5 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">排序方式</div>
               {SORT_FIELDS.map(field => {
                 const active = field === sortField
                 return (
@@ -359,7 +359,7 @@ export function TorrentFilterBar({
       {selectedTags.length > 0 && (
         <div className="pt-2 border-t border-[var(--mp-hairline)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-muted)] mr-0.5">
+            <span className="inline-flex items-center gap-1 mp-text-ui text-[var(--fg-muted)] mr-0.5">
               <Filter className="h-3 w-3" />
               已选条件
             </span>
@@ -368,7 +368,7 @@ export function TorrentFilterBar({
                 key={`${tag.dim}:${tag.value}`}
                 type="button"
                 onClick={() => onToggleFilterValue(tag.dim, tag.value)}
-                className="mp-touch-target inline-flex items-center gap-1 h-[22px] px-2 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] text-[11px] font-medium hover:opacity-85 transition-opacity cursor-pointer"
+                className="mp-touch-target inline-flex items-center gap-1 h-[22px] px-2 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-medium hover:opacity-85 transition-opacity cursor-pointer"
               >
                 <span className="opacity-75">{tag.label}:</span>
                 <span className={cn(tag.dim === 'site' && 'mp-privacy')}>{tag.value}</span>

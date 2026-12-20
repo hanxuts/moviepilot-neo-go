@@ -16,7 +16,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -349,11 +348,10 @@ export function WorkflowTemplateDialog({
             <Sparkles className="h-4 w-4 text-[var(--accent-text)]" />
             从内置模板创建工作流
           </DialogTitle>
-          <DialogDescription>选择一个高频自动化场景模板一键生成编排画布，创建后可继续微调节点参数。</DialogDescription>
         </DialogHeader>
 
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {BUILTIN_WORKFLOW_TEMPLATES.map(tpl => {
               const active = tpl.id === selected.id
               return (
@@ -365,7 +363,7 @@ export function WorkflowTemplateDialog({
                     setCustomName('')
                   }}
                   className={cn(
-                    'text-left rounded-xl p-3.5 border transition-all cursor-pointer space-y-2',
+                    'text-left rounded-xl p-4 border transition-[background-color,border-color,color] cursor-pointer space-y-2',
                     active
                       ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)]'
                       : 'bg-[var(--surface-recessed)] border-[var(--border-hairline)] hover:bg-[var(--tile-hover-bg)] hover:border-[var(--border-strong)]',
@@ -383,7 +381,7 @@ export function WorkflowTemplateDialog({
                       >
                         {tpl.icon}
                       </span>
-                      <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                      <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                         {tpl.name}
                       </span>
                     </div>
@@ -396,8 +394,8 @@ export function WorkflowTemplateDialog({
 
                   <div className="flex items-center gap-1 flex-wrap pt-0.5">
                     {tpl.actions.map((act, idx) => (
-                      <span key={act.id} className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-muted)]">
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--fg-secondary)]">
+                      <span key={act.id} className="inline-flex items-center gap-1 mp-text-ui text-[var(--fg-muted)]">
+                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface)] text-[var(--fg-secondary)]">
                           {act.name}
                         </span>
                         {idx < tpl.actions.length - 1 && <ArrowRight className="h-2.5 w-2.5 shrink-0" />}
@@ -409,7 +407,7 @@ export function WorkflowTemplateDialog({
             })}
           </div>
 
-          <div className="mp-well p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <div>
               <Label htmlFor={`${idPrefix}-custom-name`}>自定义工作流名称（留空默认模板名）</Label>
               <Input

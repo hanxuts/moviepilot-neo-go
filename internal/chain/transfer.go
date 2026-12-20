@@ -108,30 +108,30 @@ var ErrRapidOnlyMiss = errors.New("未命中云盘秒传（当前策略：仅允
 
 // TransferTask 描述单条进入统一整理状态机的媒体文件整理请求。
 type TransferTask struct {
-	SrcStorage       string              `json:"src_storage"` // local | u115
-	SrcPath          string              `json:"src_path"`
-	SrcRemoteFileID  string              `json:"src_remote_file_id,omitempty"`
-	SrcPickCode      string              `json:"src_pick_code,omitempty"`
-	DestStorage      string              `json:"dest_storage"` // local | u115
-	DestRoot         string              `json:"dest_root,omitempty"` // 可选：单次手动整理覆盖默认本地媒体库根目录
-	StorageSlug      string              `json:"storage_slug"` // 如 u115_main
-	MediaRelPath     domain.MediaRelPath `json:"media_rel_path"`
-	Mode             TransferMode        `json:"mode"`
-	OverwriteMode    string              `json:"overwrite_mode,omitempty"` // never | size | latest | always
-	CompanionFiles   []CompanionFile     `json:"companion_files,omitempty"` // 伴生 .ass/.srt/.nfo/.mka
-	Media            *domain.MediaInfo   `json:"media,omitempty"`
-	Parsed           *domain.ParsedMedia `json:"parsed,omitempty"`
-	DownloadHash     string              `json:"download_hash,omitempty"`
-	SubscribeID      int64               `json:"subscribe_id,omitempty"`
-	Season           int                 `json:"season,omitempty"`
-	HasSeason        bool                `json:"has_season,omitempty"` // 区分未设置季号与显式第 0 季 (S00)
-	Episodes         []int               `json:"episodes,omitempty"`
-	EpisodeGroup     string              `json:"episode_group,omitempty"`
-	VersionID        string              `json:"version_id,omitempty"`
-	FileSize         int64               `json:"file_size,omitempty"`
-	ServerName               string                  `json:"server_name,omitempty"`
-	TransferSource           string                  `json:"transfer_source,omitempty"` // organize | life_event | share_mount
-	StagingPrefixes          []string                `json:"staging_prefixes,omitempty"` // 禁止对其生成 STRM 的中转源目录（默认 /BT, /AnimeBT）
+	SrcStorage               string                   `json:"src_storage"` // local | u115
+	SrcPath                  string                   `json:"src_path"`
+	SrcRemoteFileID          string                   `json:"src_remote_file_id,omitempty"`
+	SrcPickCode              string                   `json:"src_pick_code,omitempty"`
+	DestStorage              string                   `json:"dest_storage"`        // local | u115
+	DestRoot                 string                   `json:"dest_root,omitempty"` // 可选：单次手动整理覆盖默认本地媒体库根目录
+	StorageSlug              string                   `json:"storage_slug"`        // 如 u115_main
+	MediaRelPath             domain.MediaRelPath      `json:"media_rel_path"`
+	Mode                     TransferMode             `json:"mode"`
+	OverwriteMode            string                   `json:"overwrite_mode,omitempty"`  // never | size | latest | always
+	CompanionFiles           []CompanionFile          `json:"companion_files,omitempty"` // 伴生 .ass/.srt/.nfo/.mka
+	Media                    *domain.MediaInfo        `json:"media,omitempty"`
+	Parsed                   *domain.ParsedMedia      `json:"parsed,omitempty"`
+	DownloadHash             string                   `json:"download_hash,omitempty"`
+	SubscribeID              int64                    `json:"subscribe_id,omitempty"`
+	Season                   int                      `json:"season,omitempty"`
+	HasSeason                bool                     `json:"has_season,omitempty"` // 区分未设置季号与显式第 0 季 (S00)
+	Episodes                 []int                    `json:"episodes,omitempty"`
+	EpisodeGroup             string                   `json:"episode_group,omitempty"`
+	VersionID                string                   `json:"version_id,omitempty"`
+	FileSize                 int64                    `json:"file_size,omitempty"`
+	ServerName               string                   `json:"server_name,omitempty"`
+	TransferSource           string                   `json:"transfer_source,omitempty"`    // organize | life_event | share_mount
+	StagingPrefixes          []string                 `json:"staging_prefixes,omitempty"`   // 禁止对其生成 STRM 的中转源目录（默认 /BT, /AnimeBT）
 	NonRapidStrategyOverride domain.NonRapidStrategy  `json:"non_rapid_strategy,omitempty"` // 可选：单次整理覆写 115 非秒传策略
 	AsyncUpload              bool                     `json:"async_upload,omitempty"`       // 为 true 时未命中秒传即转后台异步队列并返回 Queued
 	ReplaceLogIDs            []int64                  `json:"replace_log_ids,omitempty"`    // 重新整理完成后需额外清理的旧历史 ID
@@ -166,22 +166,22 @@ type CompanionFile struct {
 
 // TransferOutcome 表示统一整理状态机的执行结果。
 type TransferOutcome struct {
-	TransferID    int64               `json:"transfer_id"`
-	MediaRelPath  domain.MediaRelPath `json:"media_rel_path"`
-	DestPath      string              `json:"dest_path"`
-	DestStorage   string              `json:"dest_storage,omitempty"`
-	CloudPath     string              `json:"cloud_path,omitempty"`
-	StrmPath      string              `json:"strm_path,omitempty"`
-	PickCode      string              `json:"pick_code,omitempty"`
-	RemoteFileID  string              `json:"remote_file_id,omitempty"`
-	CloudUploaded bool                `json:"cloud_uploaded"`
-	Rapid         bool                `json:"rapid"`
-	ActualMode    TransferMode        `json:"mode,omitempty"`
-	Queued        bool                `json:"queued,omitempty"`
-	Deduplicated  bool                `json:"deduplicated,omitempty"`
-	QueueKey      string              `json:"queue_key,omitempty"`
-	QueueState    string              `json:"queue_state,omitempty"`
-	MediaProbed   bool                `json:"media_probed"`
+	TransferID      int64               `json:"transfer_id"`
+	MediaRelPath    domain.MediaRelPath `json:"media_rel_path"`
+	DestPath        string              `json:"dest_path"`
+	DestStorage     string              `json:"dest_storage,omitempty"`
+	CloudPath       string              `json:"cloud_path,omitempty"`
+	StrmPath        string              `json:"strm_path,omitempty"`
+	PickCode        string              `json:"pick_code,omitempty"`
+	RemoteFileID    string              `json:"remote_file_id,omitempty"`
+	CloudUploaded   bool                `json:"cloud_uploaded"`
+	Rapid           bool                `json:"rapid"`
+	ActualMode      TransferMode        `json:"mode,omitempty"`
+	Queued          bool                `json:"queued,omitempty"`
+	Deduplicated    bool                `json:"deduplicated,omitempty"`
+	QueueKey        string              `json:"queue_key,omitempty"`
+	QueueState      string              `json:"queue_state,omitempty"`
+	MediaProbed     bool                `json:"media_probed"`
 	Skipped         bool                `json:"skipped,omitempty"`
 	Status          bool                `json:"status"`
 	Error           string              `json:"error,omitempty"`
@@ -190,56 +190,56 @@ type TransferOutcome struct {
 
 // TransferCompleteEventPayload 广播至 EventBus（供 SubscribeChain 全通道回消缺集）。
 type TransferCompleteEventPayload struct {
-	TransferID    int64               `json:"transfer_id"`
-	SubscribeID   int64               `json:"subscribe_id,omitempty"`
-	TMDBID        int                 `json:"tmdb_id,omitempty"`
-	Title         string              `json:"title,omitempty"`
-	Year          string              `json:"year,omitempty"`
-	VoteAverage   float64             `json:"vote_average,omitempty"`
-	Category      string              `json:"category,omitempty"`
-	MediaType     domain.MediaType    `json:"media_type"`
-	Season        int                 `json:"season,omitempty"`
-	Episodes      []int               `json:"episodes,omitempty"`
+	TransferID     int64                 `json:"transfer_id"`
+	SubscribeID    int64                 `json:"subscribe_id,omitempty"`
+	TMDBID         int                   `json:"tmdb_id,omitempty"`
+	Title          string                `json:"title,omitempty"`
+	Year           string                `json:"year,omitempty"`
+	VoteAverage    float64               `json:"vote_average,omitempty"`
+	Category       string                `json:"category,omitempty"`
+	MediaType      domain.MediaType      `json:"media_type"`
+	Season         int                   `json:"season,omitempty"`
+	Episodes       []int                 `json:"episodes,omitempty"`
 	VersionID      string                `json:"version_id,omitempty"`
 	ContentVariant domain.ContentVariant `json:"content_variant,omitempty"`
 	DownloadHash   string                `json:"download_hash,omitempty"`
-	MediaRelPath  domain.MediaRelPath `json:"media_rel_path"`
-	CloudPath     string              `json:"cloud_path,omitempty"`
-	StrmPath      string              `json:"strm_path,omitempty"`
-	CloudUploaded bool                `json:"cloud_uploaded"`
-	Skipped       bool                `json:"skipped,omitempty"`
-	FileSize      int64               `json:"file_size,omitempty"`
-	TotalSize     int64               `json:"total_size,omitempty"`
-	ResourceTerm  string              `json:"resource_term,omitempty"`
-	ReleaseGroup  string              `json:"release_group,omitempty"`
-	ResourceType  string              `json:"resource_type,omitempty"`
-	VideoFormat   string              `json:"video_format,omitempty"`
-	VideoCodec    string              `json:"video_codec,omitempty"`
-	VideoBit      string              `json:"video_bit,omitempty"`
-	AudioCodec    string              `json:"audio_codec,omitempty"`
-	TorrentTitle  string              `json:"torrent_title,omitempty"`
-	OriginalTitle string              `json:"original_title,omitempty"`
-	Overview      string              `json:"overview,omitempty"`
-	IMDBID        string              `json:"imdb_id,omitempty"`
-	DoubanID      string              `json:"douban_id,omitempty"`
-	BangumiID     int                 `json:"bangumi_id,omitempty"`
-	Image         string              `json:"image,omitempty"`
+	MediaRelPath   domain.MediaRelPath   `json:"media_rel_path"`
+	CloudPath      string                `json:"cloud_path,omitempty"`
+	StrmPath       string                `json:"strm_path,omitempty"`
+	CloudUploaded  bool                  `json:"cloud_uploaded"`
+	Skipped        bool                  `json:"skipped,omitempty"`
+	FileSize       int64                 `json:"file_size,omitempty"`
+	TotalSize      int64                 `json:"total_size,omitempty"`
+	ResourceTerm   string                `json:"resource_term,omitempty"`
+	ReleaseGroup   string                `json:"release_group,omitempty"`
+	ResourceType   string                `json:"resource_type,omitempty"`
+	VideoFormat    string                `json:"video_format,omitempty"`
+	VideoCodec     string                `json:"video_codec,omitempty"`
+	VideoBit       string                `json:"video_bit,omitempty"`
+	AudioCodec     string                `json:"audio_codec,omitempty"`
+	TorrentTitle   string                `json:"torrent_title,omitempty"`
+	OriginalTitle  string                `json:"original_title,omitempty"`
+	Overview       string                `json:"overview,omitempty"`
+	IMDBID         string                `json:"imdb_id,omitempty"`
+	DoubanID       string                `json:"douban_id,omitempty"`
+	BangumiID      int                   `json:"bangumi_id,omitempty"`
+	Image          string                `json:"image,omitempty"`
 }
 
 // TransferFailedEventPayload 广播至 EventBus（供 SubscribeChain 撤回完成集并拉黑坏种）。
 type TransferFailedEventPayload struct {
-	TransferID   int64            `json:"transfer_id,omitempty"`
-	SubscribeID  int64            `json:"subscribe_id,omitempty"`
-	TMDBID       int              `json:"tmdb_id,omitempty"`
-	Title        string           `json:"title,omitempty"`
-	MediaType    domain.MediaType `json:"media_type"`
-	Season       int              `json:"season,omitempty"`
-	Episodes     []int            `json:"episodes,omitempty"`
+	TransferID     int64                 `json:"transfer_id,omitempty"`
+	SubscribeID    int64                 `json:"subscribe_id,omitempty"`
+	TMDBID         int                   `json:"tmdb_id,omitempty"`
+	Title          string                `json:"title,omitempty"`
+	MediaType      domain.MediaType      `json:"media_type"`
+	Season         int                   `json:"season,omitempty"`
+	Episodes       []int                 `json:"episodes,omitempty"`
 	VersionID      string                `json:"version_id,omitempty"`
 	ContentVariant domain.ContentVariant `json:"content_variant,omitempty"`
 	DownloadHash   string                `json:"download_hash,omitempty"`
-	SrcPath      string           `json:"src_path"`
-	Reason       string           `json:"reason"`
+	SrcPath        string                `json:"src_path"`
+	Reason         string                `json:"reason"`
 }
 
 // TransferHistoryRecord 严格兼容存量 transferhistory 21 表原列（严禁新增/改写原列）。
@@ -377,21 +377,21 @@ type TransferHistoryStore interface {
 
 // TransferChainDeps 汇总统一整理状态机的全部注入依赖。
 type TransferChainDeps struct {
-	Projector           domain.PathProjector
-	PathMutex           *keylock.PathMutex
-	LocalExec           LocalTransferExecutor
-	CloudExec           CloudTransferExecutor
-	StrmWriter          StrmWriter
+	Projector               domain.PathProjector
+	PathMutex               *keylock.PathMutex
+	LocalExec               LocalTransferExecutor
+	CloudExec               CloudTransferExecutor
+	StrmWriter              StrmWriter
 	StrmPathResolver        func(cloudPath string, rel domain.MediaRelPath, proj domain.PathProjector) string
 	StrmFollowSubtitles     func() bool
 	StagingPrefixesResolver func() []string
 	Prober                  LocalMediaProber
-	StrmStore           domain.StrmMetaStore
-	HistoryStore        TransferHistoryStore
-	Refresher           domain.MediaServerRefresher
-	Events              domain.EventPublisher
-	Logger              *slog.Logger
-	UploadPolicy        *domain.Cloud115UploadPolicy
+	StrmStore               domain.StrmMetaStore
+	HistoryStore            TransferHistoryStore
+	Refresher               domain.MediaServerRefresher
+	Events                  domain.EventPublisher
+	Logger                  *slog.Logger
+	UploadPolicy            *domain.Cloud115UploadPolicy
 }
 
 // ActiveTransferTask 描述当前正在整理/上传/延迟等待秒传中的任务实时快照（供 /api/v1/transfer/queue 展示进度条）。
@@ -1779,21 +1779,21 @@ func buildTransferCompletePayload(task TransferTask, outcome *TransferOutcome, r
 		VersionID:      task.VersionID,
 		ContentVariant: variant,
 		DownloadHash:   strings.ToLower(strings.TrimSpace(task.DownloadHash)),
-		MediaRelPath:  rel,
-		CloudPath:     cloudPath,
-		StrmPath:      strmPath,
-		CloudUploaded: cloudUploaded,
-		Skipped:       skipped,
-		FileSize:      fileSize,
-		TotalSize:     fileSize,
-		ResourceTerm:  resTerm,
-		ReleaseGroup:  releaseGroup,
-		ResourceType:  resourceType,
-		VideoFormat:   videoFormat,
-		VideoCodec:    videoCodec,
-		VideoBit:      videoBit,
-		AudioCodec:    audioCodec,
-		TorrentTitle:  torrentTitle,
+		MediaRelPath:   rel,
+		CloudPath:      cloudPath,
+		StrmPath:       strmPath,
+		CloudUploaded:  cloudUploaded,
+		Skipped:        skipped,
+		FileSize:       fileSize,
+		TotalSize:      fileSize,
+		ResourceTerm:   resTerm,
+		ReleaseGroup:   releaseGroup,
+		ResourceType:   resourceType,
+		VideoFormat:    videoFormat,
+		VideoCodec:     videoCodec,
+		VideoBit:       videoBit,
+		AudioCodec:     audioCodec,
+		TorrentTitle:   torrentTitle,
 	}
 	if task.Media != nil {
 		payload.TMDBID = task.Media.TMDBID
@@ -4143,6 +4143,88 @@ func BuildBlurayTargetRelPath(
 // IsSupportedLocalVideoExt 判断扩展名是否属于可整理的本地视频/光盘镜像文件。
 func IsSupportedLocalVideoExt(ext string) bool {
 	return supportedLocalVideoExts[strings.ToLower(strings.TrimSpace(ext))]
+}
+
+// IsSupportedLocalCompanionExt 判断扩展名是否属于本地视频伴生字幕/外挂音轨文件。
+func IsSupportedLocalCompanionExt(ext string) bool {
+	return supportedCompanionExts[strings.ToLower(strings.TrimSpace(ext))]
+}
+
+// FindSiblingLocalCompanions 扫描与单个本地视频文件同目录、严格同 stem 的伴生字幕/音轨文件。
+// 复用 supportedCompanionExts 与 matchCompanionStemPrefix 规则，并排除属于同目录其他更长主视频/STRM 文件的伴生文件，
+// 绝不误匹配诸如 Movie-part2.srt、Movie (Director Cut).srt 或其他集数的字幕文件。
+func FindSiblingLocalCompanions(videoPath string) []string {
+	cleanVideo := filepath.Clean(strings.TrimSpace(videoPath))
+	if !filepath.IsAbs(cleanVideo) || cleanVideo == "/" || cleanVideo == "." {
+		return nil
+	}
+	base := filepath.Base(cleanVideo)
+	ext := filepath.Ext(base)
+	if !IsSupportedLocalVideoExt(ext) {
+		return nil
+	}
+	videoStem := strings.TrimSuffix(base, ext)
+	if videoStem == "" {
+		return nil
+	}
+	dir := filepath.Dir(cleanVideo)
+	if dir == "" || dir == "/" || dir == "." {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+
+	// 收集同目录其他存活主文件（视频 / .strm）基础名，防止当前 stem 恰好是另一更长主文件名的前缀时误删对方伴生文件
+	var otherPrimaryStems []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if strings.EqualFold(name, base) || strings.HasPrefix(name, ".") {
+			continue
+		}
+		entExt := filepath.Ext(name)
+		if strings.EqualFold(entExt, ".strm") || IsSupportedLocalVideoExt(entExt) {
+			if st := strings.TrimSuffix(name, entExt); st != "" && !strings.EqualFold(st, videoStem) {
+				otherPrimaryStems = append(otherPrimaryStems, st)
+			}
+		}
+	}
+
+	var matched []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !IsSupportedLocalCompanionExt(filepath.Ext(name)) {
+			continue
+		}
+		if _, ok := matchCompanionStemPrefix(name, videoStem); !ok {
+			continue
+		}
+		belongsToOther := false
+		for _, otherStem := range otherPrimaryStems {
+			if len(otherStem) > len(videoStem) {
+				if _, ok := matchCompanionStemPrefix(name, otherStem); ok {
+					belongsToOther = true
+					break
+				}
+			}
+		}
+		if belongsToOther {
+			continue
+		}
+		matched = append(matched, filepath.Join(dir, name))
+	}
+	sort.Strings(matched)
+	return matched
 }
 
 // CollectLocalVideoFilesForMedia 安全扫描本地路径下待整理的正片视频/光盘实体：

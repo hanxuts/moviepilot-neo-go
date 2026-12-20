@@ -81,14 +81,14 @@ export function ShortcutToolsMenu({
         </PopoverTrigger>
         <PopoverContent align="end" className="w-[min(336px,calc(100vw-24px))] p-1.5">
           <div className="flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-2 border-b border-[var(--border-subtle)]">
-            <span className="text-[11.5px] font-medium text-[var(--fg-muted)]">
+            <span className="mp-text-ui font-medium text-[var(--fg-muted)]">
               快捷工具 · 点击图钉固定到顶栏
             </span>
             {!isDefaultPins && (
               <button
                 type="button"
                 onClick={resetPins}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>默认</span>
@@ -111,7 +111,7 @@ export function ShortcutToolsMenu({
                       setOpen(false)
                       onRunTool(tool)
                     }}
-                    className="flex-1 min-w-0 flex items-start gap-2.5 px-2 py-2 text-left cursor-pointer"
+                    className="flex-1 min-w-0 flex items-start gap-2 px-2 py-2 text-left cursor-pointer"
                   >
                     <span className="mt-px h-7 w-7 rounded-[7px] bg-[var(--tile-bg)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
                       <Icon className="h-3.5 w-3.5" />
@@ -120,7 +120,7 @@ export function ShortcutToolsMenu({
                       <span className="block text-[13px] font-medium text-[var(--fg-primary)] leading-snug">
                         {tool.label}
                       </span>
-                      <span className="block mt-0.5 text-[11.5px] leading-4 text-[var(--fg-muted)] truncate">
+                      <span className="block mt-0.5 text-xs leading-4 text-[var(--fg-muted)] truncate">
                         {tool.desc}
                       </span>
                     </span>
@@ -148,7 +148,7 @@ export function ShortcutToolsMenu({
             })}
           </div>
 
-          <div className="mt-0.5 px-2.5 pt-2 pb-1 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--fg-muted)]">
+          <div className="mt-0.5 px-2.5 pt-2 pb-1 border-t border-[var(--border-subtle)] text-xs text-[var(--fg-muted)]">
             按 ⌘K 输入工具名也可直达
           </div>
         </PopoverContent>

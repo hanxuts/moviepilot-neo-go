@@ -205,34 +205,50 @@ func parsePackTargets(raw string) ([]packTarget, error) {
 		if k == "" {
 			continue
 		}
-		if _, dup := seen[k]; dup {
-			continue
-		}
-		seen[k] = struct{}{}
 		segs := strings.Split(k, "/")
+		var tgt packTarget
 		switch len(segs) {
 		case 2:
-			out = append(out, packTarget{
-				Key:    segs[0] + "/" + segs[1],
-				GOOS:   segs[0],
-				GOARCH: segs[1],
-				Slug:   segs[0] + "-" + segs[1],
-			})
-		case 3:
-			if segs[1] == "arm" && (segs[2] == "v7" || segs[2] == "7") {
-				out = append(out, packTarget{
+			if segs[0] == "" || segs[1] == "" {
+				return nil, fmt.Errorf("无效的目标架构格式: %s（期望 os/arch 如 linux/amd64 或 linux/arm/v7）", k)
+			}
+			if segs[0] == "linux" && segs[1] == "arm" {
+				// 与 pluginhost.PlatformKeyFor("linux", "arm") 保持一致，规范化为 linux/arm/v7 + GOARM=7
+				tgt = packTarget{
 					Key:    "linux/arm/v7",
-					GOOS:   segs[0],
+					GOOS:   "linux",
 					GOARCH: "arm",
 					GOARM:  "7",
-					Slug:   segs[0] + "-armv7",
-				})
-				continue
+					Slug:   "linux-armv7",
+				}
+			} else {
+				tgt = packTarget{
+					Key:    segs[0] + "/" + segs[1],
+					GOOS:   segs[0],
+					GOARCH: segs[1],
+					Slug:   segs[0] + "-" + segs[1],
+				}
 			}
-			return nil, fmt.Errorf("不支持的目标架构: %s", k)
+		case 3:
+			if segs[0] == "linux" && segs[1] == "arm" && (segs[2] == "v7" || segs[2] == "7") {
+				tgt = packTarget{
+					Key:    "linux/arm/v7",
+					GOOS:   "linux",
+					GOARCH: "arm",
+					GOARM:  "7",
+					Slug:   "linux-armv7",
+				}
+			} else {
+				return nil, fmt.Errorf("不支持的目标架构: %s", k)
+			}
 		default:
 			return nil, fmt.Errorf("无效的目标架构格式: %s（期望 os/arch 如 linux/amd64 或 linux/arm/v7）", k)
 		}
+		if _, dup := seen[tgt.Key]; dup {
+			continue
+		}
+		seen[tgt.Key] = struct{}{}
+		out = append(out, tgt)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("至少需要指定一个目标架构")
@@ -521,18 +537,31 @@ func createPluginTarGz(pluginDir string, manifest *pluginsdk.Manifest, builtBinP
 	}
 	// License and attribution notices are part of the distributed plugin.
 	rootEntries, err := os.ReadDir(pluginDir)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	for _, entry := range rootEntries {
 		name := strings.ToUpper(entry.Name())
 		include := false
 		for _, prefix := range []string{"LICENSE", "COPYING", "NOTICE", "THIRD_PARTY_NOTICES"} {
-			if name == prefix || strings.HasPrefix(name, prefix+".") { include = true; break }
+			if name == prefix || strings.HasPrefix(name, prefix+".") {
+				include = true
+				break
+			}
 		}
-		if !include || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 { continue }
+		if !include || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		info, err := entry.Info()
-		if err != nil { return err }
-		if !info.Mode().IsRegular() { continue }
-		if err := writeFileEntry(entry.Name(), filepath.Join(pluginDir, entry.Name()), 0o644); err != nil { return err }
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := writeFileEntry(entry.Name(), filepath.Join(pluginDir, entry.Name()), 0o644); err != nil {
+			return err
+		}
 	}
 
 	// 4. 可选静态前端产物与附带资产目录（ui/dist、ui/index.html、ui/*.css、assets/、bin/），跳过 node_modules 与源码

@@ -710,7 +710,7 @@ export function AddDownloadDialog({
       <Dialog open={open} onOpenChange={handleDialogOpenChange}>
         <DialogContent size="md">
           <DialogHeader>
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
                 <Download className="h-4 w-4" />
               </span>
@@ -759,14 +759,14 @@ export function AddDownloadDialog({
 
                 <div className="min-h-[156px]">
                   {manualInputTab === 'url' ? (
-                    <div key="manual-url" className="space-y-2.5 mp-anim-tab-in">
+                    <div key="manual-url" className="space-y-3 mp-anim-tab-in">
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
                           <Label htmlFor={`${fieldIdPrefix}-urls`} className="mb-0">
                             种子 / 磁力链接（支持每行一条批量添加）
                           </Label>
                           {manualUrlLines.length > 0 && (
-                            <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                            <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                               {manualUrlLines.length} 条
                             </span>
                           )}
@@ -783,7 +783,7 @@ export function AddDownloadDialog({
                       </div>
                     </div>
                   ) : (
-                    <div key="manual-file" className="space-y-2.5 mp-anim-tab-in">
+                    <div key="manual-file" className="space-y-3 mp-anim-tab-in">
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -818,7 +818,7 @@ export function AddDownloadDialog({
                         }}
                         onDrop={handleDropFiles}
                         className={cn(
-                          'min-h-[148px] flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-5 text-center transition-all duration-150 cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring,var(--accent-primary))] focus-visible:outline-offset-2',
+                          'min-h-[148px] flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-5 text-center transition-[background-color,border-color,color] duration-150 cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2',
                           draggingOver
                             ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] scale-[1.005]'
                             : 'border-[var(--border-strong)] bg-[var(--surface-recessed)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--tile-hover-bg)]',
@@ -842,7 +842,7 @@ export function AddDownloadDialog({
                             <button
                               type="button"
                               onClick={() => setTorrentFiles([])}
-                              className="mp-touch-target text-[11px] text-[var(--fg-muted)] hover:text-[var(--status-err)] cursor-pointer transition-colors"
+                              className="mp-touch-target mp-text-ui text-[var(--fg-muted)] hover:text-[var(--status-err)] cursor-pointer transition-colors"
                             >
                               清空
                             </button>
@@ -860,7 +860,7 @@ export function AddDownloadDialog({
                                   >
                                     {tf.name}
                                   </div>
-                                  <div className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                                  <div className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                                     {formatBytes(tf.size)}
                                   </div>
                                 </div>
@@ -868,7 +868,7 @@ export function AddDownloadDialog({
                                   type="button"
                                   aria-label={`移除 ${tf.name}`}
                                   onClick={() => setTorrentFiles(prev => prev.filter((_, i) => i !== idx))}
-                                  className="mp-touch-target h-6 w-6 rounded inline-flex items-center justify-center text-[var(--fg-muted)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)] cursor-pointer transition-colors shrink-0"
+                                  className="mp-touch-target h-6 w-6 rounded-md inline-flex items-center justify-center text-[var(--fg-muted)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)] cursor-pointer transition-colors shrink-0"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -882,7 +882,7 @@ export function AddDownloadDialog({
                 </div>
 
                 {/* 可选标题 / 分类 / 标签 */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <Label htmlFor={`${fieldIdPrefix}-title`}>种子标题（可选）</Label>
                     <Input
@@ -936,7 +936,7 @@ export function AddDownloadDialog({
                       <div
                         key={`${itemKey}-${idx}`}
                         className={cn(
-                          'px-3.5 py-2 flex items-center justify-between gap-2.5 text-xs',
+                          'px-3.5 py-2 flex items-center justify-between gap-2 text-xs',
                           failReason && 'bg-[var(--status-err-soft)]/45',
                         )}
                       >
@@ -949,17 +949,17 @@ export function AddDownloadDialog({
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             {t.site_name && (
-                              <span className="text-[11px] text-[var(--fg-muted)] mp-privacy">{t.site_name}</span>
+                              <span className="mp-text-ui text-[var(--fg-muted)] mp-privacy">{t.site_name}</span>
                             )}
                             {m?.season_episode && (
-                              <span className="px-1.5 py-0 rounded bg-[var(--tile-bg)] text-[11px] tabular-nums text-[var(--fg-secondary)]">
+                              <span className="px-1.5 py-0 rounded-md bg-[var(--tile-bg)] mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                                 {m.season_episode}
                               </span>
                             )}
                             {promo && (
                               <span
                                 className={cn(
-                                  'px-1.5 py-0 rounded text-[11px] font-semibold',
+                                  'px-1.5 py-0 rounded-md mp-text-ui font-semibold',
                                   getPromotionPillClass(promo),
                                 )}
                               >
@@ -968,13 +968,13 @@ export function AddDownloadDialog({
                             )}
                           </div>
                           {failReason && (
-                            <div className="text-[11px] text-[var(--status-err)] flex items-center gap-1 pt-0.5">
+                            <div className="mp-text-ui text-[var(--status-err)] flex items-center gap-1 pt-0.5">
                               <AlertTriangle className="h-3 w-3 shrink-0" />
                               <span className="truncate">{failReason}</span>
                             </div>
                           )}
                         </div>
-                        <span className="text-[11px] tabular-nums text-[var(--fg-secondary)] shrink-0">
+                        <span className="mp-text-ui tabular-nums text-[var(--fg-secondary)] shrink-0">
                           {formatSize(t.size)}
                         </span>
                       </div>
@@ -983,8 +983,8 @@ export function AddDownloadDialog({
                 </div>
               </div>
             ) : singleCtx ? (
-              <div className="mp-well p-3.5 space-y-2">
-                <div className="text-[13.5px] font-semibold leading-snug text-[var(--fg-primary)] break-all mp-privacy">
+              <div className="mp-well p-4 space-y-2">
+                <div className="text-sm font-semibold leading-snug text-[var(--fg-primary)] break-all mp-privacy">
                   {singleCtx.torrent_info?.title || getTorrentMediaTitle(singleCtx)}
                 </div>
                 {singleDesc && (
@@ -999,29 +999,29 @@ export function AddDownloadDialog({
                     </Badge>
                   )}
                   {singleCtx.meta_info?.season_episode && (
-                    <span className="inline-flex items-center h-5 px-1.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] text-[11px] font-semibold tabular-nums">
+                    <span className="inline-flex items-center h-5 px-1.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-semibold tabular-nums">
                       {singleCtx.meta_info.season_episode}
                     </span>
                   )}
                   {singlePromo && (
                     <span
                       className={cn(
-                        'inline-flex items-center h-5 px-1.5 rounded-[5px] text-[11px] font-semibold tabular-nums',
+                        'inline-flex items-center h-5 px-1.5 rounded-[5px] mp-text-ui font-semibold tabular-nums',
                         getPromotionPillClass(singlePromo),
                       )}
                     >
                       {singlePromo.label}
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 h-5 px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] font-semibold tabular-nums">
+                  <span className="inline-flex items-center gap-1 h-5 px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-semibold tabular-nums">
                     <HardDrive className="h-2.5 w-2.5 opacity-75" />
                     {formatSize(singleCtx.torrent_info?.size)}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] text-[11px] font-semibold tabular-nums">
+                  <span className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] mp-text-ui font-semibold tabular-nums">
                     <ArrowUp className="h-2.5 w-2.5" />
                     {singleCtx.torrent_info?.seeders ?? 0}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] bg-[var(--status-warn-soft)] text-[var(--status-warn)] text-[11px] font-semibold tabular-nums">
+                  <span className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded-[5px] bg-[var(--status-warn-soft)] text-[var(--status-warn)] mp-text-ui font-semibold tabular-nums">
                     <ArrowDown className="h-2.5 w-2.5" />
                     {singleCtx.torrent_info?.peers ?? 0}
                   </span>
@@ -1030,7 +1030,7 @@ export function AddDownloadDialog({
             ) : null}
 
             {/* 区域 2：下载器 & 保存目录联想组合框 */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <Label htmlFor={`${fieldIdPrefix}-downloader`}>下载器</Label>
                 <Select
@@ -1084,7 +1084,7 @@ export function AddDownloadDialog({
                       }}
                       className="w-[var(--radix-popover-trigger-width)] min-w-[260px] p-1.5 space-y-0.5"
                     >
-                      <div className="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                      <div className="px-2 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">
                         常用下载目录
                       </div>
                       <div className="max-h-56 overflow-y-auto space-y-0.5 pr-0.5">
@@ -1126,7 +1126,7 @@ export function AddDownloadDialog({
                               {aliasTitle ? (
                                 <>
                                   <span className="text-xs leading-4 truncate mp-privacy">{aliasTitle}</span>
-                                  <span className="text-[11px] font-mono leading-3.5 text-[var(--fg-muted)] truncate mp-privacy">
+                                  <span className="mp-text-ui font-mono leading-3.5 text-[var(--fg-muted)] truncate mp-privacy">
                                     {dir.value}
                                   </span>
                                 </>
@@ -1137,7 +1137,7 @@ export function AddDownloadDialog({
                           )
                         })}
                         {filteredDirectorySuggestions.length === 0 && (
-                          <div className="px-2 py-2 text-[11px] text-[var(--fg-muted)]">无匹配常用目录，将直接使用输入路径</div>
+                          <div className="px-2 py-2 mp-text-ui text-[var(--fg-muted)]">无匹配常用目录，将直接使用输入路径</div>
                         )}
                       </div>
                     </PopoverContent>
@@ -1186,7 +1186,7 @@ export function AddDownloadDialog({
                 </button>
                 <Collapsible open={advancedOpen}>
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-[var(--mp-hairline)] space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <Label htmlFor={`${fieldIdPrefix}-media-source`}>数据源</Label>
                         <Select

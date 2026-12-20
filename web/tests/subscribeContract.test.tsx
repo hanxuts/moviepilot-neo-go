@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api } from '@/lib/api/client'
+import { useAuthStore } from '@/stores/authStore'
 import BroadcastCalendarPage from '@/features/calendar/BroadcastCalendarPage'
 import SubscribePage from '@/features/subscribe/SubscribePage'
 import { SubscribeFormDialog } from '@/features/subscribe/SubscribeFormDialog'
@@ -25,6 +26,7 @@ function renderWithProviders(ui: React.ReactElement) {
 
 afterEach(() => {
   cleanup()
+  useAuthStore.getState().resetSession()
   vi.restoreAllMocks()
 })
 
@@ -145,6 +147,10 @@ describe('SubscribePage 与 Go 后端契约对齐验证', () => {
   ]
 
   it('正确展示状态机、进度、在途集数、备注，并验证 S ↔ R 切换、刷新与决策追踪卡强放载荷', async () => {
+    useAuthStore.setState({
+      token: 'tok-admin-subscribe',
+      user: { id: 1, name: 'admin', is_superuser: true },
+    })
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'subscribe/') return mockSubs
       if (path === 'subscribe/calendar') return mockCalendar
@@ -222,6 +228,47 @@ describe('SubscribePage 与 Go 后端契约对齐验证', () => {
     fireEvent.click(screen.getByRole('button', { name: /#1 · 定时补搜/ }))
     expect(await screen.findByText('本轮已跳过搜索')).toBeInTheDocument()
     expect(screen.getAllByText(/订阅处于暂停或待定态/).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('普通非管理员用户在「更多」菜单中不展示「刷新订阅」入口且不触发 subscribe/refresh', async () => {
+    useAuthStore.setState({
+      token: 'tok-member-subscribe',
+      user: { id: 2, name: 'member', is_superuser: false },
+    })
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'subscribe/') return mockSubs
+      if (path === 'subscribe/calendar') return mockCalendar
+      return []
+    })
+
+    renderWithProviders(<SubscribePage />)
+    expect(await screen.findByText('葬送的芙莉莲')).toBeInTheDocument()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: '订阅工具菜单' }), { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: /默认订阅规则/ })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /刷新订阅/ })).not.toBeInTheDocument()
+    expect(getSpy).not.toHaveBeenCalledWith('subscribe/refresh')
+  })
+
+  it('authStore.logout 携带当前 Bearer 令牌调用 /api/v1/login/logout 并清理本地会话', async () => {
+    useAuthStore.setState({
+      token: 'jwt-to-revoke-on-logout',
+      user: { id: 1, name: 'admin', is_superuser: true },
+    })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
+
+    await useAuthStore.getState().logout()
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/login/logout',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: { Authorization: 'Bearer jwt-to-revoke-on-logout' },
+      }),
+    )
+    expect(useAuthStore.getState().token).toBeNull()
+    expect(useAuthStore.getState().user).toBeNull()
   })
 
   it('独立播出日历页融合 subscribe/calendar 展示日期分组、集数徽章与单集标题', async () => {

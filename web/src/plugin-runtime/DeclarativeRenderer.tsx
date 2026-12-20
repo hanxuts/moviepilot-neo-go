@@ -531,7 +531,7 @@ export function DeclarativeRenderer({
           return (
             <Surface key={sec.id} padding="md" className="space-y-3">
               <Skeleton className="h-5 w-40" />
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-12 w-full" />
               </div>
@@ -553,7 +553,7 @@ export function DeclarativeRenderer({
                 {sec.description && <p className="text-xs text-[var(--fg-muted)] mt-0.5">{sec.description}</p>}
               </div>
             )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {(sec.fields || []).map(field => {
                 if (field.visible_when) {
                   const cur = formValues[field.visible_when.field] ?? defaultFormValues[field.visible_when.field]
@@ -578,7 +578,7 @@ export function DeclarativeRenderer({
                               </span>
                             )}
                           </div>
-                          {field.help && <div className="text-[11px] text-[var(--fg-muted)]">{field.help}</div>}
+                          {field.help && <div className="mp-text-ui text-[var(--fg-muted)]">{field.help}</div>}
                         </label>
                         <Switch
                           id={fieldId}
@@ -587,7 +587,7 @@ export function DeclarativeRenderer({
                         />
                       </div>
                       {fieldError && (
-                        <p role="alert" className="text-[11px] text-[var(--status-err)]">
+                        <p role="alert" className="text-xs text-[var(--status-err)]">
                           {fieldError}
                         </p>
                       )}
@@ -706,7 +706,7 @@ export function DeclarativeRenderer({
                               title={`复制 ${field.label}`}
                               aria-label={`复制 ${field.label}`}
                               onClick={() => void handleCopySecret(strVal)}
-                              className="mp-touch-target h-6 w-6 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
+                              className="mp-touch-target h-6 w-6 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 cursor-pointer transition-colors"
                             >
                               <Copy className="h-3.5 w-3.5" />
                             </button>
@@ -741,11 +741,11 @@ export function DeclarativeRenderer({
                       />
                     )}
                     {fieldError && (
-                      <p role="alert" className="mt-1 text-[11px] text-[var(--status-err)]">
+                      <p role="alert" className="mt-1 text-xs text-[var(--status-err)]">
                         {fieldError}
                       </p>
                     )}
-                    {field.help && <p className="mt-1 text-[11px] text-[var(--fg-muted)]">{field.help}</p>}
+                    {field.help && <p className="mt-1 text-xs text-[var(--fg-muted)]">{field.help}</p>}
                   </div>
                 )
               })}
@@ -820,7 +820,7 @@ export function DeclarativeRenderer({
               <thead>
                 <tr className="bg-[var(--bg-sidebar)] border-b border-[var(--border-hairline)]">
                   {cols.map(col => (
-                    <th key={col.key} className="px-3.5 py-2 text-[11px] font-medium text-[var(--fg-muted)] whitespace-nowrap">
+                    <th key={col.key} className="px-3.5 py-2 mp-text-ui font-medium text-[var(--fg-muted)] whitespace-nowrap">
                       {col.label}
                     </th>
                   ))}
@@ -952,7 +952,7 @@ export function DeclarativeRenderer({
         }}
         title={pendingConfirm?.btn.confirm_title || `确认执行「${pendingConfirm?.btn.label || '此操作'}」`}
         description={pendingConfirm?.btn.confirm_message}
-        confirmText={pendingConfirm?.btn.label || '确认执行'}
+        confirmText={pendingConfirm?.btn.label || '继续执行'}
         tone={pendingConfirm?.btn.variant === 'danger' ? 'danger' : 'primary'}
         loading={Boolean(
           pendingConfirm && busyAction === (pendingConfirm.btn.id || pendingConfirm.btn.action),

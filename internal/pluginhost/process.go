@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,9 @@ const (
 
 // ErrMissingDependencies 标识插件缺少 manifest.requires.binaries 中声明的外部可执行依赖。
 var ErrMissingDependencies = errors.New("缺少外部二进制依赖")
+
+// ErrIncompatibleBinaryArch 标识插件二进制架构与当前宿主不匹配（如跨架构迁移 /config）。
+var ErrIncompatibleBinaryArch = errors.New("插件二进制架构与当前宿主不匹配")
 
 type managedPlugin struct {
 	mu                 sync.RWMutex
@@ -216,6 +220,10 @@ func (m *Manager) launchOnce(ctx context.Context, mp *managedPlugin) (chan error
 	}
 	if info.IsDir() {
 		return nil, fmt.Errorf("插件二进制路径是目录: %s", binPath)
+	}
+	if err := VerifyBinaryArchHeader(binPath, runtime.GOOS, runtime.GOARCH); err != nil {
+		return nil, fmt.Errorf("%w: 插件 %s 当前宿主平台为 %s/%s，请重新安装匹配架构版本 (%v)",
+			ErrIncompatibleBinaryArch, manifest.ID, runtime.GOOS, runtime.GOARCH, err)
 	}
 
 	// B3：准备插件持久化数据目录与临时目录
@@ -497,6 +505,17 @@ func (m *Manager) runWatchdog(wdCtx context.Context, mp *managedPlugin, initialW
 					return
 				}
 				if errors.Is(err, ErrMissingDependencies) {
+					return
+				}
+				if errors.Is(err, ErrIncompatibleBinaryArch) {
+					mp.mu.Lock()
+					mp.state = StateCrashed
+					mp.wantRunning = false
+					mp.lastError = err.Error()
+					mp.mu.Unlock()
+					m.logHost("ERROR", "plugin:"+pid, "插件二进制架构与当前宿主不匹配，已停止自动重启", map[string]any{
+						"error": err.Error(),
+					})
 					return
 				}
 				mp.mu.Lock()

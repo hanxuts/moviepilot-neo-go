@@ -413,7 +413,7 @@ export function MediaCard({
     >
       <div
         className={cn(
-          'relative aspect-[2/3] w-full rounded-[12px] overflow-hidden border transition-all duration-200 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-[var(--accent-primary)]',
+          'relative aspect-[2/3] w-full rounded-[12px] overflow-hidden border transition-[border-color,box-shadow] duration-200 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-[var(--accent-primary)]',
           isOverlayVisible
             ? '-translate-y-0.5 border-[var(--border-strong)] [box-shadow:var(--card-hover-shadow)]'
             : 'border-[var(--border-hairline)] [box-shadow:var(--card-shadow)]',
@@ -482,7 +482,7 @@ export function MediaCard({
             {fallbackSubtext && (
               <div
                 className={cn(
-                  'text-[11px] leading-[1.35] truncate tabular-nums',
+                  'mp-text-ui leading-[1.35] truncate tabular-nums',
                   isLightFallback ? 'text-[var(--fg-secondary)]' : 'text-[var(--media-stage-fg)]/70',
                 )}
               >
@@ -496,7 +496,7 @@ export function MediaCard({
         {!isOverlayVisible && typeLabel !== '其他' && (
           <span
             className={cn(
-              'pointer-events-none absolute top-[7px] left-[7px] z-[2] h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-1 text-[11px] font-semibold leading-none whitespace-nowrap border',
+              'pointer-events-none absolute top-[7px] left-[7px] z-[2] h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-1 mp-text-ui font-semibold leading-none whitespace-nowrap border',
               isLightFallback
                 ? 'bg-[var(--bg-elevated)]/95 border-[var(--border-hairline)] text-[var(--fg-primary)]'
                 : 'bg-[var(--media-pill-bg)] border-white/12 text-[var(--media-stage-fg)]',
@@ -524,7 +524,7 @@ export function MediaCard({
           ) : score ? (
             <span
               className={cn(
-                'pointer-events-none absolute top-[7px] right-[7px] z-[2] h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-[3px] text-[11px] font-semibold tabular-nums leading-none whitespace-nowrap border',
+                'pointer-events-none absolute top-[7px] right-[7px] z-[2] h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-[3px] mp-text-ui font-semibold tabular-nums leading-none whitespace-nowrap border',
                 isLightFallback
                   ? 'bg-[var(--bg-elevated)]/95 border-[var(--border-hairline)] text-[var(--fg-primary)] shadow-[0_2px_6px_rgba(15,23,42,0.08)]'
                   : 'bg-[var(--media-pill-bg)] border-white/12 text-[var(--media-stage-fg)] shadow-[0_2px_6px_rgba(0,0,0,0.24)]',
@@ -560,7 +560,7 @@ export function MediaCard({
               {item.year || typeLabel !== '其他' ? (
                 <span
                   className={cn(
-                    'h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums leading-none shrink-0 whitespace-nowrap border',
+                    'h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-1 mp-text-ui font-semibold tabular-nums leading-none shrink-0 whitespace-nowrap border',
                     isLightFallback
                       ? 'bg-[var(--bg-elevated)]/95 border-[var(--border-hairline)] text-[var(--fg-primary)]'
                       : 'bg-[var(--media-pill-bg)] border-white/12 text-[var(--media-stage-fg)]',
@@ -577,7 +577,7 @@ export function MediaCard({
                 {score && (
                   <span
                     className={cn(
-                      'h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-[3px] text-[11px] font-semibold tabular-nums leading-none shrink-0 border',
+                      'h-[20px] px-[6px] rounded-[5px] inline-flex items-center gap-[3px] mp-text-ui font-semibold tabular-nums leading-none shrink-0 border',
                       isLightFallback
                         ? 'bg-[var(--bg-elevated)]/95 border-[var(--border-hairline)] text-[var(--fg-primary)]'
                         : 'bg-[var(--media-pill-bg)] border-white/12 text-[var(--media-stage-fg)]',
@@ -611,7 +611,7 @@ export function MediaCard({
                   <p
                     title={tagsText}
                     className={cn(
-                      'text-[11px] leading-[15px] font-medium truncate',
+                      'mp-text-ui leading-[15px] font-medium truncate',
                       isLightFallback ? 'text-[var(--fg-secondary)]' : 'text-white/88 [text-shadow:0_1px_4px_rgba(0,0,0,0.65)]',
                     )}
                   >
@@ -622,7 +622,7 @@ export function MediaCard({
                   <p
                     title={subLineText}
                     className={cn(
-                      'text-[11px] leading-[15px] truncate',
+                      'mp-text-ui leading-[15px] truncate',
                       isLightFallback ? 'text-[var(--fg-muted)]' : 'text-white/75 [text-shadow:0_1px_4px_rgba(0,0,0,0.65)]',
                     )}
                   >
@@ -639,7 +639,7 @@ export function MediaCard({
                 onClick={handleSearchClick}
                 aria-label={`搜索 ${title}`}
                 className={cn(
-                  'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer',
+                  'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 mp-text-ui font-medium whitespace-nowrap border transition-colors cursor-pointer',
                   isLightFallback
                     ? 'bg-[var(--bg-elevated)]/90 hover:bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--fg-primary)]'
                     : 'bg-[var(--media-pill-bg)] hover:bg-[var(--media-pill-hover-bg)] border-white/14 text-[var(--media-stage-fg)]',
@@ -654,7 +654,7 @@ export function MediaCard({
                 onClick={handleSubscribeClick}
                 aria-label={subscribed ? `已订阅 ${title}` : `订阅 ${title}`}
                 className={cn(
-                  'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer',
+                  'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 mp-text-ui font-medium whitespace-nowrap border transition-colors cursor-pointer',
                   subscribed
                     ? isLightFallback
                       ? 'bg-[var(--status-ok-soft)] hover:bg-[color-mix(in_srgb,var(--status-ok)_18%,transparent)] border-[color-mix(in_srgb,var(--status-ok)_32%,transparent)] text-[var(--status-ok)]'
@@ -761,13 +761,13 @@ export function MediaRail({
   if (!loading && items.length === 0) return null
 
   return (
-    <section className="space-y-2.5">
+    <section className="space-y-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg-primary)]">{title}</h2>
         {moreHref && (
           <Link
             to={moreHref}
-            className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--accent-text)] hover:underline"
+            className="mp-touch-target py-1 px-1.5 -mr-1.5 inline-flex items-center gap-0.5 text-xs font-medium text-[var(--accent-text)] hover:underline"
           >
             <span>更多</span>
             <ChevronRight className="h-3.5 w-3.5" />

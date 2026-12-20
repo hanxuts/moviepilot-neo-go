@@ -138,6 +138,31 @@ func (c *SiteChain) AuthStatus() indexer.SiteAuthStatus {
 	return c.auth.Status()
 }
 
+// HasAuthManager 报告当前 SiteChain 是否装配了站点认证管理器。
+func (c *SiteChain) HasAuthManager() bool {
+	return c != nil && c.auth != nil
+}
+
+// IsSitePublic 判定站点是否为公开站（runtime 显式标记或内置目录标记 public=true）。
+func (c *SiteChain) IsSitePublic(domain, rawURL string, runtimePublic bool) bool {
+	if runtimePublic {
+		return true
+	}
+	if c == nil || c.registry == nil {
+		return false
+	}
+	key := firstNonEmptyStr(domain, rawURL)
+	if key == "" {
+		return false
+	}
+	return c.registry.IsCatalogSitePublic(key)
+}
+
+// CountAuthSkippedSites 统计因 authLevel < 2 未通过站点认证而被跳过的已启用私有站点数量。
+func (c *SiteChain) CountAuthSkippedSites(ctx context.Context, filterSiteIDs []int64, requireRSS bool) int {
+	return c.countAuthSkippedSites(ctx, filterSiteIDs, requireRSS)
+}
+
 // ReverifyAuth 立即触发手动强制认证复验（对应 POST /api/v1/site/auth/reverify）。
 func (c *SiteChain) ReverifyAuth(ctx context.Context) (indexer.AuthResult, error) {
 	if c.auth == nil {
@@ -595,12 +620,12 @@ func (c *SiteChain) expandCookieCloudBlacklist(base map[string]struct{}) map[str
 }
 
 type cookieCloudAutoCandidate struct {
-	dedupKey    string
-	def         indexer.SiteDefinition
-	ccData      indexer.CookieCloudDomainData
-	existing    *indexer.RuntimeSiteConfig
-	defRank     int
-	cookieRank  int
+	dedupKey   string
+	def        indexer.SiteDefinition
+	ccData     indexer.CookieCloudDomainData
+	existing   *indexer.RuntimeSiteConfig
+	defRank    int
+	cookieRank int
 }
 
 func catalogDefSpecificityRank(def indexer.SiteDefinition) int {
@@ -830,12 +855,12 @@ func (c *SiteChain) syncMissingAndInactiveCookieCloudSites(
 	}
 
 	type probeTask struct {
-		cand         *cookieCloudAutoCandidate
-		targetURL    string
-		cookie       string
-		ua           string
+		cand          *cookieCloudAutoCandidate
+		targetURL     string
+		cookie        string
+		ua            string
 		existingProxy bool
-		allowedHosts map[string]struct{}
+		allowedHosts  map[string]struct{}
 	}
 	tasks := make([]probeTask, 0, len(candidateOrder))
 	for _, key := range candidateOrder {
@@ -1586,9 +1611,9 @@ func (c *SiteChain) probeCookieCloudCandidateOnce(
 }
 
 // TestSiteLiveness 探测单个站点是否连通/存活：
-// - 公开站（含存量 DB site.public=0/NULL 但内置 bundle 标记 public=true 的公开站如 dmhy/mikan/anibt）：
-//   执行只读 HTTP 连通性探活（2xx/3xx），不误走私有站用户资料解析；
-// - 私有站：通过对应 schema 用户数据解析器校验登录态/APIKey 有效性。
+//   - 公开站（含存量 DB site.public=0/NULL 但内置 bundle 标记 public=true 的公开站如 dmhy/mikan/anibt）：
+//     执行只读 HTTP 连通性探活（2xx/3xx），不误走私有站用户资料解析；
+//   - 私有站：通过对应 schema 用户数据解析器校验登录态/APIKey 有效性。
 func (c *SiteChain) TestSiteLiveness(ctx context.Context, site indexer.RuntimeSiteConfig) bool {
 	return c.testSiteLivenessWithClient(ctx, site, nil, false)
 }

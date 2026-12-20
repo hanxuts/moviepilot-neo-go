@@ -63,6 +63,8 @@ import {
   SiteStatsDialog,
 } from './SiteEditDialog'
 import { SiteSettingsTab } from './SiteSettingsTab'
+import { SiteAuthRequiredNotice } from './SiteAuthRequiredNotice'
+import { useSiteAuthStatus } from './useSiteAuthStatus'
 import {
   SITE_STATUS_FILTER_OPTIONS,
   getApiFailureMessage,
@@ -88,6 +90,7 @@ function loadSiteViewMode(): SiteViewMode {
 
 export default function SitesPage() {
   const qc = useQueryClient()
+  const siteAuth = useSiteAuthStatus()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab: 'list' | 'setting' = searchParams.get('tab') === 'setting' ? 'setting' : 'list'
   const settingsConfirmLeaveRef = useRef<((proceed: () => void) => void) | null>(null)
@@ -675,7 +678,16 @@ export default function SitesPage() {
               <CloudDownload className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">CookieCloud 同步</span>
             </Button>
-            <Button size="sm" variant="primary" onClick={openCreateDialog}>
+            <Button
+              size="sm"
+              variant={
+                siteAuth.unauthenticated ||
+                (activeTab === 'list' && !sitesQ.isLoading && !sitesQ.isError && sites.length === 0)
+                  ? 'secondary'
+                  : 'primary'
+              }
+              onClick={openCreateDialog}
+            >
               <Plus className="h-3.5 w-3.5" />
               新增站点
             </Button>
@@ -684,7 +696,18 @@ export default function SitesPage() {
       />
 
       {activeTab === 'list' ? (
-        <div className="space-y-3.5">
+        <div className="space-y-4">
+          <SiteAuthRequiredNotice
+            description="当前尚未完成站点认证，私有站点测活、资源浏览、CookieCloud 自动同步及用户数据刷新暂不可用，请先完成站点认证。"
+            actionLabel="立即配置站点认证"
+            onAction={() => {
+              setActiveTab('setting')
+              if (typeof window !== 'undefined') {
+                window.location.hash = '#site-auth'
+              }
+            }}
+          />
+
           {/* 单层收敛工作栏：零站点时自动隐藏；移动端首行仅保留搜索框 + 筛选折叠按钮 */}
           {sites.length > 0 && (
             <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2">
@@ -711,7 +734,7 @@ export default function SitesPage() {
                   <Filter className="h-3.5 w-3.5" />
                   <span>筛选</span>
                   {mobileActiveFilterCount > 0 && (
-                    <span className="h-4 min-w-4 px-1 rounded bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center tabular-nums">
+                    <span className="h-4 min-w-4 px-1 rounded-md bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold inline-flex items-center justify-center tabular-nums">
                       {mobileActiveFilterCount}
                     </span>
                   )}
@@ -729,7 +752,7 @@ export default function SitesPage() {
                 className={cn(
                   'flex-1 flex-wrap items-center justify-between gap-2',
                   mobileFiltersOpen
-                    ? 'flex mp-well p-2.5 md:bg-transparent md:border-0 md:p-0 md:rounded-none'
+                    ? 'flex mp-well p-3 md:bg-transparent md:border-0 md:p-0 md:rounded-none'
                     : 'hidden md:flex',
                 )}
               >
@@ -745,7 +768,7 @@ export default function SitesPage() {
                         <Filter className="h-3.5 w-3.5" />
                         <span>{activeStatusLabel}</span>
                         {statusFilter !== 'all' && (
-                          <span className="text-[11px] tabular-nums">({filterCounts[statusFilter]})</span>
+                          <span className="mp-text-ui tabular-nums">({filterCounts[statusFilter]})</span>
                         )}
                         <ChevronDown className="h-3 w-3 opacity-70" />
                       </Button>
@@ -914,7 +937,7 @@ export default function SitesPage() {
                 type="button"
                 onClick={() => setStatsDialogOpen(true)}
                 aria-label="查看站点流量统计明细"
-                className="mp-touch-target px-2 py-1 rounded-md hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer flex items-center gap-3.5 flex-wrap text-xs tabular-nums mp-privacy focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1"
+                className="mp-touch-target px-2 py-1 rounded-md hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer flex items-center gap-3 flex-wrap text-xs tabular-nums mp-privacy focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-1"
               >
                 <span className="inline-flex items-center gap-1 text-[var(--fg-secondary)]">
                   <ArrowUp className="h-3 w-3 text-[var(--status-ok)]" aria-hidden="true" />
@@ -1024,7 +1047,7 @@ export default function SitesPage() {
                 title={sites.length === 0 ? '暂无站点' : '无匹配站点'}
                 description={
                   sites.length === 0
-                    ? '可点击右上角「新增站点」手动配置，或通过 CookieCloud 一键同步站点'
+                    ? '手动添加站点或通过 CookieCloud 同步'
                     : '可尝试清空关键词或切换筛选条件'
                 }
                 action={
@@ -1040,7 +1063,16 @@ export default function SitesPage() {
                     >
                       重置筛选
                     </Button>
-                  ) : undefined
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant={siteAuth.unauthenticated ? 'secondary' : 'primary'}
+                      onClick={openCreateDialog}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      新增站点
+                    </Button>
+                  )
                 }
               />
             </div>

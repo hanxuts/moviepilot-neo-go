@@ -45,7 +45,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -73,7 +72,10 @@ import {
 import { api } from '@/lib/api/client'
 import type { MediaItem, SubscribeCalendarItem, SubscribeItem, SubscribeSearchStatusesResponse } from '@/lib/api/types'
 import { formatEpisodeNumbersRange } from '@/lib/formatEpisodes'
+import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
+import { SiteAuthRequiredNotice } from '@/features/sites/SiteAuthRequiredNotice'
+import { isSiteAuthRequiredSignal, useSiteAuthStatus } from '@/features/sites/useSiteAuthStatus'
 import { SubscribeCard } from './SubscribeCard'
 import { SubscribeDecisionDialog } from './SubscribeDecisionDialog'
 import { SubscribeFilesDialog } from './SubscribeFilesDialog'
@@ -115,19 +117,19 @@ interface SubscribeHistoryItem {
   total_episode?: number
 }
 
-const STATE_FILTER_OPTIONS: Array<{ value: SubscribeStateFilter; label: string }> = [
+const STATE_FILTER_OPTIONS: Array<{ value: SubscribeStateFilter; label: string; title?: string }> = [
   { value: 'all', label: '全部状态' },
   { value: 'R', label: '订阅中' },
-  { value: 'H', label: '完结洗版待机' },
+  { value: 'H', label: '洗版待机', title: '已完结，持续监控更优画质' },
   { value: 'S', label: '已暂停' },
   { value: 'P', label: '待定' },
   { value: 'completed', label: '已完成' },
 ]
 
-const DESKTOP_STATE_SEGMENTS: Array<{ value: SubscribeStateFilter; label: string }> = [
+const DESKTOP_STATE_SEGMENTS: Array<{ value: SubscribeStateFilter; label: string; title?: string }> = [
   { value: 'all', label: '全部' },
   { value: 'R', label: '订阅中' },
-  { value: 'H', label: '完结洗版待机' },
+  { value: 'H', label: '洗版待机', title: '已完结，持续监控更优画质' },
   { value: 'S', label: '已暂停' },
 ]
 
@@ -258,6 +260,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
   const [draggingSubId, setDraggingSubId] = useState<number | null>(null)
   const [dragOverSubId, setDragOverSubId] = useState<number | null>(null)
   const desktopSearchRef = useRef<HTMLInputElement | null>(null)
+  const siteAuth = useSiteAuthStatus()
 
   const handleViewModeChange = (next: SubscribeViewMode) => {
     setViewMode(next)
@@ -499,15 +502,22 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
     placeholderData: keepPreviousData,
   })
 
+  const isAdmin = Boolean(useAuthStore(s => s.user?.is_superuser))
+
   const refreshMut = useMutation({
-    mutationFn: () => api.get<ApiWriteResult>('subscribe/refresh'),
+    mutationFn: () =>
+      api.get<ApiWriteResult & { data?: { code?: string; skipped_private_sites?: number } }>('subscribe/refresh'),
     onSuccess: async res => {
       const errMsg = getApiFailureMessage(res, '刷新请求失败')
       if (errMsg) {
         toast.error(errMsg)
         return
       }
-      toast.success(res?.message || '已触发全量订阅状态刷新')
+      if (isSiteAuthRequiredSignal(res) || (res?.data?.skipped_private_sites ?? 0) > 0) {
+        toast.warning(res?.message || '尚未完成站点认证，已跳过私有站点订阅刷新，请先完成站点认证')
+      } else {
+        toast.success(res?.message || '已触发全量订阅状态刷新')
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['subscribe', 'list'] }),
         queryClient.invalidateQueries({ queryKey: ['subscribe', 'calendar'] }),
@@ -1135,7 +1145,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
           const userNote = extractUserNote(sub)
           const thumbSrc = sub.poster || sub.backdrop || ''
           return (
-            <div className="flex items-center gap-2.5 min-w-[200px] max-w-[340px]">
+            <div className="flex items-center gap-2 min-w-[200px] max-w-[340px]">
               {thumbSrc ? (
                 <img
                   src={thumbSrc}
@@ -1159,11 +1169,11 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                     </Badge>
                   )}
                   {sub.year && (
-                    <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">{sub.year}</span>
+                    <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">{sub.year}</span>
                   )}
                 </div>
                 {(userNote || sub.username) && (
-                  <div className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] min-w-0">
+                  <div className="flex items-center gap-2 mp-text-ui text-[var(--fg-muted)] min-w-0">
                     {sub.username && (
                       <span className="shrink-0 truncate max-w-[96px] mp-privacy" title={`订阅用户：${sub.username}`}>
                         {sub.username}
@@ -1245,7 +1255,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                       setVersionsSubRef(sub)
                     }}
                     title={`已启用 ${enabledVersions.length} 个版本，已完成 ${completedVersionCount} 个（点击管理多版本）`}
-                    className="inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[11px] font-semibold text-[var(--fg-primary)] tabular-nums whitespace-nowrap cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-[4px] bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] mp-text-ui font-semibold text-[var(--fg-primary)] tabular-nums whitespace-nowrap cursor-pointer transition-colors"
                   >
                     <Layers className="h-2.5 w-2.5 text-[var(--fg-muted)]" />
                     {completedVersionCount} / {enabledVersions.length}
@@ -1388,7 +1398,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-48">
-                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-[var(--fg-muted)] select-none">
+                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 mp-text-ui font-medium text-[var(--fg-muted)] select-none">
                     搜索
                   </DropdownMenuPrimitive.Label>
                   <DropdownMenuItem disabled={rowSearching} onSelect={() => searchNowMut.mutate(sub.id)}>
@@ -1400,7 +1410,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                     {rowSearchStatus === 'queued' ? '强制重新搜索（升级绕过缓存）' : '强制重新搜索'}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-[var(--fg-muted)] select-none">
+                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 mp-text-ui font-medium text-[var(--fg-muted)] select-none">
                     追踪与详情
                   </DropdownMenuPrimitive.Label>
                   <DropdownMenuItem onSelect={() => openDecisionDrawer(sub)}>
@@ -1455,7 +1465,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                     {traceId ? '查看追踪日志' : '查看订阅日志'}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-[var(--fg-muted)] select-none">
+                  <DropdownMenuPrimitive.Label className="px-2.5 pt-1.5 pb-1 mp-text-ui font-medium text-[var(--fg-muted)] select-none">
                     维护
                   </DropdownMenuPrimitive.Label>
                   <DropdownMenuItem onSelect={() => handleRecomputeProgress(sub)}>
@@ -1496,23 +1506,18 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
     () => SORT_OPTIONS.find(opt => opt.value === sortBy)?.label || '最近更新',
     [sortBy],
   )
+  const hasActiveListFilter = allSubs.length > 0 && Boolean(searchKeyword.trim() || stateFilter !== 'all')
+  const showEmptyCreateCta = !listQuery.isLoading && !listQuery.isError && filteredSubs.length === 0 && !hasActiveListFilter
 
   return (
-    <div className="space-y-3.5">
-      {/* 精简独立页头：静默语义 <h1> + 右侧主控（桌面端零冗余筛选按钮，≤2 决策点） */}
-      <div className="flex items-center justify-between gap-2.5 min-w-0">
+    <div className="space-y-4">
+      {/* 精简独立页头：对齐 DashboardPage 纯字 PageHeader 风格 + 右侧主控（单屏唯一主按钮） */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="h-7 w-7 xl:h-8 xl:w-8 rounded-[8px] xl:rounded-[9px] bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
-            {isMovieView ? (
-              <Film className="h-3.5 w-3.5 xl:h-4 xl:w-4" />
-            ) : (
-              <Tv className="h-3.5 w-3.5 xl:h-4 xl:w-4" />
-            )}
-          </span>
-          <h1 className="text-[18px] xl:text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] leading-7 truncate">
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] leading-7 truncate">
             {currentTypeTitle}
           </h1>
-          <span className="px-1.5 xl:px-2 h-[19px] xl:h-[20px] rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] font-medium tabular-nums inline-flex items-center justify-center shrink-0">
+          <span className="px-1.5 xl:px-2 h-[19px] xl:h-[20px] rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium tabular-nums inline-flex items-center justify-center shrink-0">
             {currentTypeCount}
           </span>
         </div>
@@ -1530,7 +1535,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>筛选</span>
                 {activeFilterCount > 0 && (
-                  <span className="h-4 min-w-4 px-1 rounded bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center tabular-nums">
+                  <span className="h-4 min-w-4 px-1 rounded-md bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold inline-flex items-center justify-center tabular-nums">
                     {activeFilterCount}
                   </span>
                 )}
@@ -1548,12 +1553,13 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
 
               {/* 订阅状态单选 */}
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--fg-muted)]">订阅状态</div>
+                <div className="mp-text-ui font-medium text-[var(--fg-muted)]">订阅状态</div>
                 <div className="grid grid-cols-2 gap-1">
                   {STATE_FILTER_OPTIONS.map(opt => (
                     <button
                       key={opt.value}
                       type="button"
+                      title={opt.title}
                       onClick={() => setStateFilter(opt.value)}
                       className={cn(
                         'mp-tile h-7 px-2 rounded-[7px] text-xs flex items-center justify-between cursor-pointer',
@@ -1569,7 +1575,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
 
               {/* 排序方式 */}
               <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
-                <div className="text-[11px] font-medium text-[var(--fg-muted)]">排序方式</div>
+                <div className="mp-text-ui font-medium text-[var(--fg-muted)]">排序方式</div>
                 <div className="space-y-1">
                   {SORT_OPTIONS.map(opt => (
                     <button
@@ -1612,10 +1618,12 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => refreshMut.mutate()} disabled={refreshMut.isPending}>
-                <RefreshCw className={cn('h-3.5 w-3.5', refreshMut.isPending && 'animate-spin')} />
-                刷新订阅
-              </DropdownMenuItem>
+              {isAdmin && (
+                <DropdownMenuItem onSelect={() => refreshMut.mutate()} disabled={refreshMut.isPending}>
+                  <RefreshCw className={cn('h-3.5 w-3.5', refreshMut.isPending && 'animate-spin')} />
+                  刷新订阅
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={() => setDefaultRuleOpen(true)}>
                 <ClipboardList className="h-3.5 w-3.5" />
                 默认订阅规则
@@ -1655,8 +1663,12 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* 页内主操作：新建订阅 */}
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+          {/* 页内主操作：新建订阅（未认证/空态/排序态自动降级为 secondary，确保单屏唯一实底主按钮） */}
+          <Button
+            variant={siteAuth.unauthenticated || showEmptyCreateCta || sortMode ? 'secondary' : 'primary'}
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+          >
             <Plus className="h-3.5 w-3.5" />
             <span>新建订阅</span>
           </Button>
@@ -1664,6 +1676,10 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
       </div>
 
       {/* 移动与平板端（<xl）明置 2 段式类型切换，不再隐藏在 H1 旁下拉箭头 */}
+      <SiteAuthRequiredNotice
+        description="当前尚未完成站点认证，私有站点的自动订阅刷新与手动检索暂不可用，请先完成站点认证以解锁自动追更。"
+      />
+
       <div className="xl:hidden">
         <SegmentedControl<'电视剧' | '电影'>
           size="sm"
@@ -1679,7 +1695,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
       </div>
 
       {/* 桌面端外置控制条（≤4 决策组：搜索框 / 状态分段 / 排序下拉 / 视图切换） */}
-      <div className="hidden md:flex items-center justify-between gap-2.5 flex-wrap">
+      <div className="hidden md:flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <SearchInput
             ref={desktopSearchRef}
@@ -1687,7 +1703,8 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
             value={searchKeyword}
             onValueChange={setSearchKeyword}
             aria-label="搜索订阅片名、备注或规则组"
-            placeholder="搜索片名 / 备注 / 规则组 (按 / 聚焦)"
+            placeholder="搜索片名、备注或规则组"
+            shortcutHint="/"
             className="w-[224px] lg:w-[264px]"
           />
           <SegmentedControl<SubscribeStateFilter>
@@ -1751,7 +1768,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
             className="mp-well px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
           >
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="text-[11px] font-medium text-[var(--fg-muted)] shrink-0">排障链路</span>
+              <span className="mp-text-ui font-medium text-[var(--fg-muted)] shrink-0">排障链路</span>
               <span className="font-semibold text-[var(--fg-primary)] truncate max-w-[150px] mp-privacy" title={pSub.name}>
                 {pSub.name}
               </span>
@@ -1761,7 +1778,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
               <button
                 type="button"
                 onClick={() => openEditWithVersion(pSub)}
-                className="mp-tile mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium text-[var(--fg-primary)] cursor-pointer"
+                className="mp-tile mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium text-[var(--fg-primary)] cursor-pointer"
               >
                 <StatusDot status={pState.dot} pulse={pState.pulse} />
                 <span>订阅 · {pState.label}</span>
@@ -1773,7 +1790,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 type="button"
                 onClick={() => openDecisionDrawer(pSub)}
                 className={cn(
-                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors',
+                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium cursor-pointer transition-colors',
                   pHasError
                     ? 'bg-[var(--status-err-soft)] text-[var(--status-err)]'
                     : pSearchStatus
@@ -1805,7 +1822,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 type="button"
                 onClick={() => navigate('/downloads')}
                 className={cn(
-                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors tabular-nums',
+                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium cursor-pointer transition-colors tabular-nums',
                   pInFlight.length > 0
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : 'mp-tile text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
@@ -1821,7 +1838,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 type="button"
                 onClick={() => navigate(`/history?search=${encodeURIComponent(pSub.name)}`)}
                 className={cn(
-                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors tabular-nums',
+                  'mp-touch-target h-[24px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium cursor-pointer transition-colors tabular-nums',
                   pProgress.completed > 0
                     ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
                     : 'mp-tile text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]',
@@ -1896,7 +1913,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
 
       {/* 批量管理动作条 (.mp-batch-bar) */}
       {batchMode && (
-        <div className="mp-batch-bar flex flex-wrap items-center justify-between gap-2.5">
+        <div className="mp-batch-bar flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs text-[var(--fg-secondary)] tabular-nums">
             <Badge tone="accent">已选 {selectedIds.length} / {filteredSubs.length} 项</Badge>
             <Button variant="ghost" size="xs" onClick={handleSelectAll}>
@@ -1962,7 +1979,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 type="button"
                 onClick={() => setSearchKeyword('')}
                 aria-label="清除关键词筛选"
-                className="h-6 w-6 mp-touch-target inline-flex items-center justify-center rounded text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
+                className="h-6 w-6 mp-touch-target inline-flex items-center justify-center rounded-md text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1976,7 +1993,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 type="button"
                 onClick={() => setStateFilter('all')}
                 aria-label="清除状态筛选"
-                className="h-6 w-6 mp-touch-target inline-flex items-center justify-center rounded text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
+                className="h-6 w-6 mp-touch-target inline-flex items-center justify-center rounded-md text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] transition-colors cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1991,7 +2008,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
       {/* ==================== 我的订阅列表 ==================== */}
       {listQuery.isLoading ? (
         isMobile ? (
-          <div className="grid grid-cols-2 gap-2.5 auto-rows-fr items-stretch">
+          <div className="grid grid-cols-2 gap-2 auto-rows-fr items-stretch">
             {Array.from({ length: 6 }).map((_, i) => (
               <div
                 key={i}
@@ -1999,8 +2016,8 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
               >
                 <Skeleton className="w-full aspect-[16/9] rounded-none" />
                 <div className="p-2 h-[58px] flex flex-col justify-between">
-                  <Skeleton className="h-3.5 w-3/4 rounded" />
-                  <Skeleton className="h-3 w-1/2 rounded" />
+                  <Skeleton className="h-3.5 w-3/4 rounded-md" />
+                  <Skeleton className="h-3 w-1/2 rounded-md" />
                 </div>
               </div>
             ))}
@@ -2050,7 +2067,11 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                 </Button>
               ) : (
                 <div className="flex items-center justify-center gap-2 flex-wrap">
-                  <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Button
+                    variant={siteAuth.unauthenticated ? 'secondary' : 'primary'}
+                    size="sm"
+                    onClick={() => setCreateOpen(true)}
+                  >
                     <Plus className="h-3.5 w-3.5" />
                     新建订阅
                   </Button>
@@ -2063,7 +2084,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
           />
         </Surface>
       ) : isMobile ? (
-        <div className="grid grid-cols-2 gap-2.5 auto-rows-fr items-stretch">
+        <div className="grid grid-cols-2 gap-2 auto-rows-fr items-stretch">
           {filteredSubs.map((sub, idx) => (
             <SubscribeCard
               key={sub.id}
@@ -2175,7 +2196,6 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>订阅历史</DialogTitle>
-            <DialogDescription>查看已完成或归档的历史订阅记录，支持按类型筛选与清理</DialogDescription>
           </DialogHeader>
           <DialogBody className="space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2230,10 +2250,10 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                           src={item.poster}
                           alt={item.name}
                           loading="lazy"
-                          className="w-9 aspect-[2/3] rounded object-cover shrink-0 border border-[var(--mp-hairline)]"
+                          className="w-9 aspect-[2/3] rounded-md object-cover shrink-0 border border-[var(--mp-hairline)]"
                         />
                       ) : (
-                        <div className="w-9 aspect-[2/3] rounded bg-[var(--tile-bg)] flex items-center justify-center shrink-0 text-[var(--fg-muted)]">
+                        <div className="w-9 aspect-[2/3] rounded-md bg-[var(--tile-bg)] flex items-center justify-center shrink-0 text-[var(--fg-muted)]">
                           <Film className="h-4 w-4" />
                         </div>
                       )}
@@ -2258,7 +2278,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                             </span>
                           )}
                           {item.year && (
-                            <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                            <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                               ({item.year})
                             </span>
                           )}
@@ -2270,7 +2290,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                             <Badge tone="neutral">共 {item.total_episode} 集</Badge>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                        <div className="flex items-center gap-2 mp-text-ui text-[var(--fg-muted)] tabular-nums">
                           {item.username && <span className="mp-privacy">用户：{item.username}</span>}
                           {item.date && <span>归档于 {item.date}</span>}
                         </div>
@@ -2368,7 +2388,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         title={confirmDialog?.title || '请确认操作'}
         description={confirmDialog?.description}
         impacts={confirmDialog?.impacts}
-        confirmText={confirmDialog?.confirmLabel || '确认'}
+        confirmText={confirmDialog?.confirmLabel || '继续执行'}
         loading={confirmBusy}
         onConfirm={handleExecuteConfirm}
       />

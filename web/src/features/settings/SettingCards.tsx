@@ -104,7 +104,7 @@ export function FieldHelpTip({
       <PopoverContent align="start" className="w-64 space-y-1 text-xs leading-5">
         <div className="font-medium text-[var(--fg-primary)]">{label}</div>
         <p className="text-[var(--fg-secondary)]">{summary}</p>
-        {recommended && <p className="text-[11px] font-medium text-[var(--accent-text)]">推荐：{recommended}</p>}
+        {recommended && <p className="text-xs font-medium text-[var(--accent-text)]">推荐：{recommended}</p>}
       </PopoverContent>
     </Popover>
   )
@@ -154,7 +154,7 @@ export function SettingSectionCard({
         className,
       )}
     >
-      <header className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)]">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[18px] py-2.5 border-b border-[var(--mp-hairline)]">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={cn(
@@ -171,14 +171,14 @@ export function SettingSectionCard({
               </h2>
               {help && <FieldHelpTip label={help.label || title} summary={help.summary} recommended={help.recommended} />}
               {count !== undefined && count !== '' && (
-                <span className="px-1.5 h-[18px] rounded-full text-[11px] font-medium tabular-nums inline-flex items-center justify-center bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+                <span className="px-1.5 h-[18px] rounded-full mp-text-ui font-medium tabular-nums inline-flex items-center justify-center bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
                   {count}
                 </span>
               )}
               {instant && (
                 <span
                   className={cn(
-                    'text-[11px] font-medium leading-none shrink-0 transition-colors',
+                    'mp-text-ui font-medium leading-none shrink-0 transition-colors',
                     instantSaved ? 'text-[var(--status-ok)]' : 'text-[var(--fg-muted)]',
                   )}
                 >
@@ -191,7 +191,7 @@ export function SettingSectionCard({
                 </Badge>
               )}
             </div>
-            {subtitle && <p className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-4 truncate">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-xs text-[var(--fg-muted)] leading-4 truncate">{subtitle}</p>}
           </div>
         </div>
         {actions && <div className="flex items-center gap-1.5 flex-wrap shrink-0 ml-auto">{actions}</div>}
@@ -236,12 +236,12 @@ export function SettingSwitchTile({
           <span className="text-[13px] font-medium text-[var(--fg-primary)] leading-4 truncate">{label}</span>
           {help && <FieldHelpTip label={help.label || label} summary={help.summary} recommended={help.recommended} />}
           {instant && (
-            <span className="text-[11px] text-[var(--fg-muted)] leading-none shrink-0">
+            <span className="mp-text-ui text-[var(--fg-muted)] leading-none shrink-0">
               即时生效
             </span>
           )}
         </div>
-        {description && <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-4 truncate">{description}</div>}
+        {description && <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-4 truncate">{description}</div>}
       </div>
       <Switch aria-label={label} checked={checked} onCheckedChange={onCheckedChange} disabled={disabled} />
     </div>
@@ -267,7 +267,7 @@ export function AddInstanceCard({
       type="button"
       onClick={onClick}
       className={cn(
-        'group min-h-[66px] w-full rounded-[10px] border border-dashed border-[var(--border-strong)] bg-transparent px-3.5 py-3 flex items-center justify-center gap-2.5 text-[var(--fg-secondary)] hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)] hover:bg-[var(--accent-soft)] transition-all duration-150 cursor-pointer',
+        'group min-h-[66px] w-full rounded-[10px] border border-dashed border-[var(--border-strong)] bg-transparent px-3.5 py-3 flex items-center justify-center gap-2 text-[var(--fg-secondary)] hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)] hover:bg-[var(--accent-soft)] transition-[background-color,border-color,color] duration-150 cursor-pointer',
         className,
       )}
     >
@@ -276,7 +276,7 @@ export function AddInstanceCard({
       </span>
       <div className="text-left min-w-0">
         <div className="text-[13px] font-medium leading-4">{label}</div>
-        {hint && <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] truncate">{hint}</div>}
+        {hint && <div className="mt-0.5 text-xs text-[var(--fg-muted)] truncate">{hint}</div>}
       </div>
     </button>
   )
@@ -413,7 +413,7 @@ function CardIconAction({
         onClick()
       }}
       className={cn(
-        'mp-touch-target h-[26px] w-[26px] rounded-md flex items-center justify-center transition-all cursor-pointer disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40',
+        'mp-touch-target h-[26px] w-[26px] rounded-md flex items-center justify-center transition-[background-color,color,opacity] cursor-pointer disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40',
         inOverlay || alwaysVisible
           ? 'opacity-100 disabled:opacity-35'
           : 'opacity-100 disabled:opacity-35 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:disabled:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:disabled:opacity-35 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-focus-within:disabled:opacity-35 [@media(hover:hover)]:focus-visible:opacity-100',
@@ -522,16 +522,16 @@ export function DownloaderCard({
                   enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--fg-muted)]',
                 )}
               />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] break-words mp-privacy" title={downloader.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] break-words mp-privacy" title={downloader.name}>
                 {downloader.name}
               </span>
               {downloader.default && enabled && (
-                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium leading-none bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium leading-none bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                   默认
                 </span>
               )}
               {downloader.bt_default && enabled && (
-                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium leading-none bg-[var(--tile-bg)] text-[var(--fg-secondary)] shrink-0">
+                <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium leading-none bg-[var(--tile-bg)] text-[var(--fg-secondary)] shrink-0">
                   BT
                 </span>
               )}
@@ -550,7 +550,7 @@ export function DownloaderCard({
             </CardHoverActions>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--fg-muted)] min-w-0">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--fg-muted)] min-w-0">
             {hasStats ? (
               <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums text-[var(--fg-secondary)]">
                 <span className="whitespace-nowrap" aria-label={`上传 ${formatSpeed(stats?.upload_speed)}`}>
@@ -564,7 +564,7 @@ export function DownloaderCard({
               <>
                 <span className="shrink-0">{meta.label}</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-[11.5px]">{!enabled ? '未启用' : host ? '已启用' : '待填写地址'}</span>
+                <span className="mp-text-ui">{!enabled ? '未启用' : host ? '已启用' : '待填写地址'}</span>
               </>
             )}
             {hasSecret && <Lock className="h-3 w-3 shrink-0 opacity-75" aria-label="已配置凭据" />}
@@ -622,11 +622,11 @@ export function MediaServerCard({
                   enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--fg-muted)]',
                 )}
               />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] break-words mp-privacy" title={server.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] break-words mp-privacy" title={server.name}>
                 {server.name}
               </span>
               {typeKey === 'plex' && (
-                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium leading-none bg-[var(--tile-bg)] text-[var(--fg-muted)] shrink-0">
+                <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium leading-none bg-[var(--tile-bg)] text-[var(--fg-muted)] shrink-0">
                   仅局部刷新
                 </span>
               )}
@@ -645,7 +645,7 @@ export function MediaServerCard({
             </CardHoverActions>
           </div>
 
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--fg-muted)] min-w-0">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--fg-muted)] min-w-0">
             <span className="shrink-0">{meta.label}</span>
             <span aria-hidden="true">·</span>
             <span>{!enabled ? '未启用' : host ? '已启用' : '待配置'}</span>
@@ -703,7 +703,7 @@ export function StorageCard({
       footerBar={
         total > 0 ? (
           <div className="absolute inset-x-0 bottom-0 h-[3px] bg-[var(--tile-hover-bg)]">
-            <div className={cn('h-full transition-all duration-300', barTone)} style={{ width: `${pct}%` }} />
+            <div className={cn('h-full transition-[width] duration-300', barTone)} style={{ width: `${pct}%` }} />
           </div>
         ) : null
       }
@@ -732,11 +732,11 @@ export function StorageCard({
                   isConfigured ? 'bg-[var(--status-ok)]' : 'bg-[var(--fg-muted)]',
                 )}
               />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate" title={storage.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] truncate" title={storage.name}>
                 {storage.name}
               </span>
               {typeKey === 'u115' && account?.vip_level && (
-                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                   {account.vip_level}
                 </span>
               )}
@@ -752,7 +752,7 @@ export function StorageCard({
             </CardHoverActions>
           </div>
 
-          <div className="mt-1.5 text-[11.5px] text-[var(--fg-muted)]">
+          <div className="mt-1.5 text-xs text-[var(--fg-muted)]">
             {total > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 tabular-nums">
                 <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[var(--fg-secondary)]">
@@ -774,7 +774,7 @@ export function StorageCard({
                   {(typeKey === 'u115' || typeKey === 'u139') && account?.user_name ? account.user_name : meta.label}
                 </span>
                 <span>·</span>
-                <span className={cn('break-all text-[11px] mp-privacy', pathHint && 'font-mono')}>
+                <span className={cn('break-all mp-text-ui mp-privacy', pathHint && 'font-mono')}>
                   {pathHint || (isConfigured ? '已就绪' : '点击配置授权')}
                 </span>
               </div>
@@ -834,7 +834,7 @@ export function NotificationChannelCard({
                   enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--fg-muted)]',
                 )}
               />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate" title={channel.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] truncate" title={channel.name}>
                 {channel.name}
               </span>
             </div>
@@ -850,7 +850,7 @@ export function NotificationChannelCard({
             </div>
           </div>
 
-          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)] min-w-0 whitespace-nowrap overflow-hidden">
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--fg-muted)] min-w-0 whitespace-nowrap overflow-hidden">
             <span className="shrink-0">{meta.label}</span>
             <span className="opacity-45 shrink-0">·</span>
             <span className="shrink-0">{enabled ? '已启用' : '未启用'}</span>
@@ -946,10 +946,10 @@ export function FilterRuleGroupCard({
                   enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--fg-muted)]',
                 )}
               />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] leading-5 break-words" title={profile.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] leading-5 break-words" title={profile.name}>
                 {profile.name}
               </span>
-              <span className="text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0">
+              <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0">
                 {isPreFilter ? `${l1Count} 项 L1 红线` : `${tierCount} 档 · ${weightCount} 加权`}
               </span>
             </div>
@@ -976,10 +976,10 @@ export function FilterRuleGroupCard({
         </div>
       </div>
 
-      <div className="mt-2.5 pt-2 border-t border-[var(--border-hairline)]/60 flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)] flex-wrap">
+      <div className="mt-2.5 pt-2 border-t border-[var(--border-hairline)]/60 flex items-center gap-1.5 mp-text-ui text-[var(--fg-muted)] flex-wrap">
         <span
           className={cn(
-            'px-2 py-0.5 rounded-[5px] text-[11px] leading-4 break-words',
+            'px-2 py-0.5 rounded-[5px] mp-text-ui leading-4 break-words',
             isPreFilter
               ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)] font-medium'
               : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
@@ -992,7 +992,7 @@ export function FilterRuleGroupCard({
           <span
             key={b.label}
             className={cn(
-              'px-2 py-0.5 rounded-[5px] text-[11px] leading-4 shrink-0',
+              'px-2 py-0.5 rounded-[5px] mp-text-ui leading-4 shrink-0',
               b.tone === 'warn'
                 ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
                 : b.tone === 'accent'
@@ -1044,14 +1044,14 @@ export function CustomRuleCard({
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate" title={rule.name}>
+              <span className="text-sm font-semibold text-[var(--fg-primary)] truncate" title={rule.name}>
                 {rule.name}
               </span>
-              <span className="px-1.5 py-0.2 rounded font-mono text-[11px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] shrink-0">
+              <span className="px-1.5 py-0.2 rounded-md font-mono mp-text-ui bg-[var(--tile-bg)] text-[var(--fg-secondary)] shrink-0">
                 {rule.id}
               </span>
               {referencedByCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded text-[11px] bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                <span className="px-1.5 py-0.2 rounded-md mp-text-ui bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                   已联动 {referencedByCount} 组
                 </span>
               )}
@@ -1064,7 +1064,7 @@ export function CustomRuleCard({
             </div>
           </div>
 
-          <div className="mt-1 text-[11px] font-mono text-[var(--fg-muted)] truncate" title={exprSummary}>
+          <div className="mt-1 text-xs font-mono text-[var(--fg-muted)] truncate" title={exprSummary}>
             {exprSummary}
           </div>
         </div>
@@ -1164,6 +1164,19 @@ export function DirectoryCard({
   const scopeLabel = [draft.media_type, draft.media_category].filter(Boolean).join(' · ') || '全部'
   const monitorLabel = MONITOR_TYPE_LABELS[draft.monitor_type ?? ''] || draft.monitor_type || '不整理'
   const transferLabel = TRANSFER_TYPE_LABELS[draft.transfer_type || ''] || draft.transfer_type || '硬链接'
+  const useTypeFolder = draft.library_type_folder !== false
+  const useCategoryFolder = draft.library_category_folder !== false
+  const folderLayoutLabel =
+    useTypeFolder && useCategoryFolder
+      ? '类型+二级目录'
+      : useTypeFolder
+        ? '按类型目录'
+        : useCategoryFolder
+          ? '仅二级目录'
+          : '直出目标目录'
+  const folderLayoutTitle = useTypeFolder
+    ? '已开启按类型分类建目录（自动追加 电影/、电视剧/）'
+    : '已关闭按类型分类建目录（直接整理到目标路径下，不追加 电影/、电视剧/）'
 
   const updateDraft = <K extends keyof TransferDirectoryConf>(key: K, value: TransferDirectoryConf[K]) => {
     setDraft(prev => ({ ...prev, [key]: value }))
@@ -1198,7 +1211,15 @@ export function DirectoryCard({
     if (saving || submitting) return
     setSubmitting(true)
     try {
-      const ok = await onSave(draft)
+      const normalizedDraft: TransferDirectoryConf = {
+        ...draft,
+        library_type_folder: Boolean(draft.library_type_folder !== false),
+        library_category_folder: Boolean(draft.library_category_folder !== false),
+        renaming: Boolean(draft.renaming !== false),
+        scraping: Boolean(draft.scraping !== false),
+        notify: Boolean(draft.notify !== false),
+      }
+      const ok = await onSave(normalizedDraft)
       if (ok) {
         setExpanded(false)
       }
@@ -1216,7 +1237,7 @@ export function DirectoryCard({
       onDrop={dragProps?.onDrop}
       onDragEnd={dragProps?.onDragEnd}
       className={cn(
-        'group transition-all duration-150 overflow-hidden',
+        'group transition-[background-color,border-color,opacity] duration-150 overflow-hidden',
         expanded
           ? 'rounded-[10px] border border-[var(--tile-selected-border)] bg-[var(--bg-surface)]'
           : 'mp-tile',
@@ -1237,9 +1258,9 @@ export function DirectoryCard({
             setExpanded(v => !v)
           }
         }}
-        className="px-3.5 py-2.5 grid grid-cols-1 lg:grid-cols-[minmax(200px,240px)_1fr_auto_auto] items-center gap-2.5 sm:gap-3 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]/40"
+        className="px-3.5 py-2.5 grid grid-cols-1 lg:grid-cols-[minmax(200px,240px)_1fr_auto_auto] items-center gap-3 sm:gap-3 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]/40"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           {!expanded && dragProps?.draggable && (
             <span
               title="按住拖拽调整整理目录优先级"
@@ -1249,7 +1270,7 @@ export function DirectoryCard({
               <GripVertical className="h-4 w-4" />
             </span>
           )}
-          <span className="h-5 min-w-5 px-1 rounded-md bg-[var(--tile-bg)] text-[11px] font-semibold text-[var(--fg-muted)] tabular-nums inline-flex items-center justify-center shrink-0">
+          <span className="h-5 min-w-5 px-1 rounded-md bg-[var(--tile-bg)] mp-text-ui font-semibold text-[var(--fg-muted)] tabular-nums inline-flex items-center justify-center shrink-0">
             #{index + 1}
           </span>
           <div className="h-8 w-8 rounded-lg bg-[var(--status-info-soft)] text-[var(--status-info)] flex items-center justify-center shrink-0">
@@ -1264,13 +1285,13 @@ export function DirectoryCard({
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)] shrink-0" title="有未保存改动" />
               )}
             </div>
-            <div className="text-[11px] text-[var(--fg-muted)] truncate">{scopeLabel}</div>
+            <div className="mp-text-ui text-[var(--fg-muted)] truncate">{scopeLabel}</div>
           </div>
         </div>
 
         {/* 流水线路径带 */}
         <div className="flex items-center gap-1.5 flex-wrap lg:flex-nowrap min-w-0 text-xs">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui shrink-0">
             {resolveStorageName(draft.storage)}
           </span>
           <span className="font-mono text-xs text-[var(--fg-primary)] truncate mp-privacy" title={privacyMode ? undefined : draft.download_path}>
@@ -1279,7 +1300,7 @@ export function DirectoryCard({
           {draft.monitor_type && (
             <>
               <ArrowRight className="h-3.5 w-3.5 text-[var(--fg-muted)] shrink-0" />
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] text-[11px] shrink-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui shrink-0">
                 {resolveStorageName(draft.library_storage)}
               </span>
               <span className="font-mono text-xs text-[var(--fg-primary)] truncate mp-privacy" title={privacyMode ? undefined : draft.library_path}>
@@ -1290,9 +1311,14 @@ export function DirectoryCard({
         </div>
 
         {/* 模式与整理方式胶囊 */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           <Badge tone="neutral">{monitorLabel}</Badge>
           {draft.monitor_type && <Badge tone="accent">{transferLabel}</Badge>}
+          {draft.monitor_type && (
+            <Badge tone="neutral" title={folderLayoutTitle}>
+              {folderLayoutLabel}
+            </Badge>
+          )}
         </div>
 
         {/* 尾操作 */}
@@ -1382,9 +1408,9 @@ export function DirectoryCard({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* 左列：源目录与监控 */}
-            <div className="mp-well p-3.5 space-y-3">
+            <div className="mp-well p-4 space-y-3">
               <div className="text-xs font-semibold text-[var(--fg-primary)]">源目录与触发方式</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1464,7 +1490,7 @@ export function DirectoryCard({
             </div>
 
             {/* 右列：媒体库入库 */}
-            <div className="mp-well p-3.5 space-y-3">
+            <div className="mp-well p-4 space-y-3">
               <div className="text-xs font-semibold text-[var(--fg-primary)]">目标媒体库与入库行为</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1536,7 +1562,7 @@ export function DirectoryCard({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                 <SettingSwitchTile
                   label="重命名入库"
                   checked={draft.renaming !== false}
@@ -1548,7 +1574,21 @@ export function DirectoryCard({
                   onCheckedChange={v => updateDraft('scraping', v)}
                 />
                 <SettingSwitchTile
+                  label="按类型分类建目录"
+                  help={{
+                    summary:
+                      '开启后自动在目标路径下追加一级类型目录（如 电影/、电视剧/）；关闭时直接整理到目标路径下。',
+                    recommended: '通用总库建议开启；已指向具体分类目录时建议关闭',
+                  }}
+                  checked={draft.library_type_folder !== false}
+                  onCheckedChange={v => updateDraft('library_type_folder', v)}
+                />
+                <SettingSwitchTile
                   label="按二级分类建目录"
+                  help={{
+                    summary:
+                      '开启后按二级分类规则自动追加子目录（如 日番/、华语电影/）；若目标路径已精确到具体分类目录可关闭。',
+                  }}
                   checked={draft.library_category_folder !== false}
                   onCheckedChange={v => updateDraft('library_category_folder', v)}
                 />

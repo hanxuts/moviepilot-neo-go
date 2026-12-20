@@ -114,3 +114,50 @@ func TestPluginCLIKeygenValidatePackAndDev(t *testing.T) {
 		t.Fatalf("期望 dev --once 输出握手通过提示，实际: %s", devOut.String())
 	}
 }
+
+func TestParsePackTargetsNormalizationAndValidation(t *testing.T) {
+	// 1. linux/arm 规范化为 linux/arm/v7 + GOARM=7，与 pluginhost.PlatformKeyFor("linux", "arm") 完全一致
+	wantArmKey, err := pluginhost.PlatformKeyFor("linux", "arm")
+	if err != nil {
+		t.Fatalf("PlatformKeyFor(linux, arm) 失败: %v", err)
+	}
+	targets, err := parsePackTargets("linux/arm")
+	if err != nil {
+		t.Fatalf("parsePackTargets(linux/arm) 失败: %v", err)
+	}
+	if len(targets) != 1 {
+		t.Fatalf("期望 1 个目标，实际 %d: %+v", len(targets), targets)
+	}
+	got := targets[0]
+	if got.Key != wantArmKey || got.Key != "linux/arm/v7" || got.GOOS != "linux" || got.GOARCH != "arm" || got.GOARM != "7" || got.Slug != "linux-armv7" {
+		t.Fatalf("linux/arm 规范化结果异常: %+v (want Key=%q)", got, wantArmKey)
+	}
+
+	// 2. linux/arm、linux/arm/v7、linux/arm/7 规范化后应去重为单个 linux/arm/v7
+	deduped, err := parsePackTargets("linux/arm, linux/arm/v7, linux/arm/7, linux/amd64, linux/arm64")
+	if err != nil {
+		t.Fatalf("parsePackTargets 去重用例失败: %v", err)
+	}
+	if len(deduped) != 3 {
+		t.Fatalf("期望去重后 3 个目标，实际 %d: %+v", len(deduped), deduped)
+	}
+	if deduped[0].Key != "linux/arm/v7" || deduped[1].Key != "linux/amd64" || deduped[2].Key != "linux/arm64" {
+		t.Fatalf("去重结果顺序或键名异常: %+v", deduped)
+	}
+
+	// 3. 三段格式必须校验 segs[0] == "linux"，非法组合应直接拒绝
+	invalidInputs := []string{
+		"darwin/arm/v7",
+		"windows/arm/v7",
+		"freebsd/arm/7",
+		"linux/amd64/v2",
+		"linux/",
+		"/amd64",
+		"linux",
+	}
+	for _, raw := range invalidInputs {
+		if _, err := parsePackTargets(raw); err == nil {
+			t.Fatalf("期望 parsePackTargets(%q) 返回错误，但成功通过", raw)
+		}
+	}
+}

@@ -161,7 +161,7 @@ func (a *MetadataAggregatorAdapter) RecognizeMedia(ctx context.Context, parsed *
 		MediaType:      parsed.Type,
 		EpisodeGroup:   parsed.EpisodeGroup,
 		RecognizeMode:  true,
-		Parsed: parsed,
+		Parsed:         parsed,
 	}
 	if parsed.BeginSeason != nil {
 		q.Season = *parsed.BeginSeason
@@ -566,46 +566,54 @@ func (d *DownloaderDispatcherAdapter) DispatchDownload(ctx context.Context, sub 
 	} else {
 		opts.URL = enc
 	}
-	preHash, _ := downloader.ExtractInfoHash(opts.TorrentBytes, firstNonEmptyStr(opts.Magnet, opts.URL))
-	preHash = strings.ToLower(strings.TrimSpace(firstNonEmptyStr(preHash, tor.InfoHash)))
-	if d.db != nil && sub != nil && sub.TMDBID > 0 && preHash != "" {
-		if conflict, conflictTMDB, cerr := hasDownloadHashConflictForOtherTMDB(ctx, d.db, preHash, sub.TMDBID); cerr == nil && conflict {
-			if d.logger != nil {
-				d.logger.WarnContext(ctx, "预拉取种子命中跨作品 info_hash 冲突，拒绝推入下载器",
-					"sub_id", sub.ID,
-					"tmdb_id", sub.TMDBID,
-					"conflict_tmdb_id", conflictTMDB,
-					"hash", preHash,
-					"title", tor.Title,
-				)
+	preHashes, _ := downloader.ExtractInfoHashes(opts.TorrentBytes, firstNonEmptyStr(opts.Magnet, opts.URL))
+	preHash := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(preHashes.Primary(), tor.InfoHash)))
+	preHashCandidates := preHashes.Candidates()
+	if h := strings.ToLower(strings.TrimSpace(tor.InfoHash)); h != "" && !preHashes.Matches(h) {
+		preHashCandidates = append(preHashCandidates, h)
+	}
+	if d.db != nil && sub != nil && sub.TMDBID > 0 && len(preHashCandidates) > 0 {
+		for _, candHash := range preHashCandidates {
+			if conflict, conflictTMDB, cerr := hasDownloadHashConflictForOtherTMDB(ctx, d.db, candHash, sub.TMDBID); cerr == nil && conflict {
+				if d.logger != nil {
+					d.logger.WarnContext(ctx, "预拉取种子命中跨作品 info_hash 冲突，拒绝推入下载器",
+						"sub_id", sub.ID,
+						"tmdb_id", sub.TMDBID,
+						"conflict_tmdb_id", conflictTMDB,
+						"hash", candHash,
+						"title", tor.Title,
+					)
+				}
+				return "", fmt.Errorf("info_hash %s 已归属另一作品 (tmdb-%d)，拒绝跨作品复下", candHash, conflictTMDB)
 			}
-			return "", fmt.Errorf("info_hash %s 已归属另一作品 (tmdb-%d)，拒绝跨作品复下", preHash, conflictTMDB)
 		}
 	}
 
 	// 推送下载器前的历史成功整理查重 + .torrent 真实视频文件集数核验（终极防误下护栏）：
-	// 1. 非洗版订阅若 info_hash 已存在成功整理记录（与 transfer_wiring.HasHandledTransferByHash 对齐），
+	// 1. 非洗版订阅若 info_hash（含 BEP-52 Hybrid v1/v2 任一候选）已存在成功整理记录（与 transfer_wiring.HasHandledTransferByHash 对齐），
 	//    直接拦截重复推送与「开始下载」通知，杜绝“推完下完却被整理静默跳过”的死循环。
 	// 2. 对剧集订阅解析 .torrent 内真实视频文件清单，防止裸季号种子（如 `S01` 实为单集 `S01E18.mkv`）绕过媒体库已入库查重。
 	dispatchMeta := SubscribeDispatchMetaFromContext(ctx)
-	if d.db != nil && preHash != "" && (dispatchMeta == nil || !dispatchMeta.BestVersion) {
-		if done, herr := d.db.HasSuccessfulTransferByHash(ctx, preHash); herr == nil && done {
-			if d.logger != nil {
-				var subID int64
-				var subName string
-				if sub != nil {
-					subID = sub.ID
-					subName = sub.Name
+	if d.db != nil && len(preHashCandidates) > 0 && (dispatchMeta == nil || !dispatchMeta.BestVersion) {
+		for _, candHash := range preHashCandidates {
+			if done, herr := d.db.HasSuccessfulTransferByHash(ctx, candHash); herr == nil && done {
+				if d.logger != nil {
+					var subID int64
+					var subName string
+					if sub != nil {
+						subID = sub.ID
+						subName = sub.Name
+					}
+					d.logger.InfoContext(ctx, "预拉取种子 info_hash 已存在成功整理历史，拦截重复下载与通知",
+						"sub_id", subID,
+						"name", subName,
+						"hash", candHash,
+						"site", tor.SiteName,
+						"title", tor.Title,
+					)
 				}
-				d.logger.InfoContext(ctx, "预拉取种子 info_hash 已存在成功整理历史，拦截重复下载与通知",
-					"sub_id", subID,
-					"name", subName,
-					"hash", preHash,
-					"site", tor.SiteName,
-					"title", tor.Title,
-				)
+				return "", fmt.Errorf("%w: info_hash %s 已整理入库", ErrTorrentEpisodesAlreadyCovered, candHash)
 			}
-			return "", fmt.Errorf("%w: info_hash %s 已整理入库", ErrTorrentEpisodesAlreadyCovered, preHash)
 		}
 	}
 	var (
@@ -665,11 +673,11 @@ func (d *DownloaderDispatcherAdapter) DispatchDownload(ctx context.Context, sub 
 		}
 	}
 
-	// 若目标下载器已存在相同 info_hash（如正在做种或用户手动暂停的旧种），
+	// 若目标下载器已存在相同 info_hash（含 BEP-52 Hybrid v1/v2 任一候选，如正在做种或用户手动暂停的旧种），
 	// 严禁在 qB 返回 200 Ok. 或 rTorrent load.raw 返回 0 时误修改已有种子的文件优先级或强行恢复启动。
 	alreadyPresentBeforeAdd := false
-	if partialSkipPlan != nil && preHash != "" {
-		if existing, lerr := drv.ListTorrents(ctx, downloader.ListFilter{Hashes: []string{preHash}}); lerr == nil && len(existing) > 0 {
+	if partialSkipPlan != nil && len(preHashCandidates) > 0 {
+		if existing, lerr := drv.ListTorrents(ctx, downloader.ListFilter{Hashes: preHashCandidates}); lerr == nil && len(existing) > 0 {
 			alreadyPresentBeforeAdd = true
 			partialSkipPlan = nil
 		}

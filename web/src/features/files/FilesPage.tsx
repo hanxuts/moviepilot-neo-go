@@ -1444,7 +1444,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               aria-expanded={expanded}
               title={privacyMode ? (expanded ? '收起目录' : '展开目录') : `${expanded ? '收起' : '展开'} ${dir.name}`}
               onClick={() => toggleTreeDirExpanded(dir.path, dir.fileid)}
-              className="mp-touch-target h-5 w-5 rounded flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
+              className="mp-touch-target h-5 w-5 rounded-md flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
             >
               {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             </button>
@@ -1457,7 +1457,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               aria-current={active ? 'location' : undefined}
               title={privacyMode ? undefined : dir.path}
               onClick={() => navigateTo(dir.path, dir.fileid)}
-              className="flex-1 min-w-0 h-full px-1 rounded flex items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
+              className="flex-1 min-w-0 h-full px-1 rounded-md flex items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
             >
               {expanded ? (
                 <FolderOpen className="h-3.5 w-3.5 text-[var(--status-warn)] shrink-0" />
@@ -1640,25 +1640,35 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               ref={filterInputRef}
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="过滤名称 (* 通配符，/ 聚焦)"
+              placeholder="过滤当前目录（支持 *）"
               aria-label="按名称过滤当前目录（支持 * 与 ? 通配符）"
-              className="pl-8 pr-8 h-8 max-sm:h-10 text-xs"
+              className={cn('pl-8 h-8 max-sm:h-10 text-xs', search ? 'pr-8' : 'pr-14 sm:pr-14')}
             />
-            <button
-              type="button"
-              onClick={() => setCaseSensitive(prev => !prev)}
-              title={caseSensitive ? '区分大小写（已开启）' : '忽略大小写（点击开启区分大小写）'}
-              aria-label="区分大小写"
-              aria-pressed={caseSensitive}
-              className={cn(
-                'mp-touch-target absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer',
-                caseSensitive
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)]',
+            <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1">
+              {!search && (
+                <kbd
+                  aria-hidden="true"
+                  className="pointer-events-none hidden sm:inline-flex items-center justify-center h-[18px] min-w-[18px] px-1 rounded-[4px] bg-[var(--tile-bg)] border border-[var(--border-subtle)] font-mono mp-text-ui text-[var(--fg-muted)]"
+                >
+                  /
+                </kbd>
               )}
-            >
-              <CaseSensitive className="h-3.5 w-3.5" />
-            </button>
+              <button
+                type="button"
+                onClick={() => setCaseSensitive(prev => !prev)}
+                title={caseSensitive ? '区分大小写（已开启）' : '忽略大小写（点击开启区分大小写）'}
+                aria-label="区分大小写"
+                aria-pressed={caseSensitive}
+                className={cn(
+                  'mp-touch-target h-6 w-6 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer',
+                  caseSensitive
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)]',
+                )}
+              >
+                <CaseSensitive className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           {/* 4. 右侧动作组：多选批量条 / 高频带标签按钮（新建 + 多选 + 更多） */}
@@ -1771,7 +1781,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       {treeOpen ? '收起目录树' : '展开目录树'}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">排序方式</div>
+                    <div className="px-2.5 py-1 mp-text-ui font-medium text-[var(--fg-muted)]">排序方式</div>
                     <DropdownMenuItem
                       onSelect={() => toggleSort('name')}
                       className="justify-between"
@@ -1815,7 +1825,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     onClick={() => void loadTreeNode('/')}
                     title="刷新目录树"
                     aria-label="刷新目录树"
-                    className="mp-touch-target h-6 w-6 rounded inline-flex items-center justify-center hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] cursor-pointer"
+                    className="mp-touch-target h-6 w-6 rounded-md inline-flex items-center justify-center hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] cursor-pointer"
                   >
                     <RefreshCw className="h-3 w-3" />
                   </button>
@@ -1908,10 +1918,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
           <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
             {/* 极简状态条（仅展示目录统计与云盘余量，消除冗余二级工具栏按钮堆叠） */}
             {(statsText || (isCloudStorage && u115UsageQ.data?.configured)) && (
-              <div className="min-h-[30px] px-4 py-1 border-b border-[var(--mp-hairline)] bg-[var(--surface-recessed)]/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)] shrink-0">
+              <div className="min-h-[30px] px-4 py-1 border-b border-[var(--mp-hairline)] bg-[var(--surface-recessed)]/50 flex flex-wrap items-center justify-between gap-2 mp-text-ui text-[var(--fg-muted)] shrink-0">
                 <span className="tabular-nums">{statsText}</span>
                 {isCloudStorage && u115UsageQ.data?.configured && (
-                  <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)]">
+                  <div className="inline-flex items-center gap-1.5 mp-text-ui text-[var(--fg-secondary)]">
                     <Cloud className="h-3 w-3 text-[var(--accent-text)] shrink-0" />
                     {u115UsageQ.data.user_name && (
                       <span className="font-medium text-[var(--fg-primary)] max-w-[110px] truncate mp-privacy">
@@ -1919,7 +1929,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       </span>
                     )}
                     {u115UsageQ.data.vip_level && (
-                      <span className="px-1 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] text-[11px]">
+                      <span className="px-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui">
                         {u115UsageQ.data.vip_level}
                       </span>
                     )}
@@ -2093,7 +2103,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                         )}
                       >
                         {/* 左侧图标 / 多选框 + 名称（移动端双行紧凑布局展示大小与修改时间） */}
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
                           {multiSelectMode ? (
                             <Checkbox
                               checked={checked}
@@ -2123,18 +2133,18 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                                 openRowItem()
                               }}
                               title={privacyMode ? undefined : item.name}
-                              className="min-w-6 min-h-6 max-w-full pr-3 inline-flex items-center text-left text-[13.5px] text-[var(--fg-primary)] group-hover:text-[var(--accent-text)] cursor-pointer transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
+                              className="min-w-6 min-h-6 max-w-full pr-3 inline-flex items-center text-left text-sm text-[var(--fg-primary)] group-hover:text-[var(--accent-text)] cursor-pointer transition-colors rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45"
                             >
                               <span className="truncate mp-privacy">{item.name}</span>
                             </button>
 
                             {/* 移动端第二行紧凑元信息（11px tabular-nums） */}
-                            <div className="sm:hidden text-[11px] leading-[1.35] tabular-nums text-[var(--fg-muted)] truncate">
+                            <div className="sm:hidden mp-text-ui leading-[1.35] tabular-nums text-[var(--fg-muted)] truncate">
                               {mobileMetaText}
                             </div>
 
                             {item.type !== 'dir' && item.pickcode && (
-                              <span className="hidden xl:inline-flex rounded px-1.5 py-0.5 text-[11px] font-mono text-[var(--fg-muted)] bg-[var(--surface-recessed)] shrink-0 mp-privacy">
+                              <span className="hidden xl:inline-flex rounded-md px-1.5 py-0.5 mp-text-ui font-mono text-[var(--fg-muted)] bg-[var(--surface-recessed)] shrink-0 mp-privacy">
                                 {item.pickcode}
                               </span>
                             )}
@@ -2266,7 +2276,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             </div>
 
             {/* 移动端目录统计底栏（390px 收口至列表底栏，保持顶部操作条紧凑） */}
-            <div className="sm:hidden px-4 py-2 border-t border-[var(--mp-hairline)] bg-[var(--surface-recessed)]/60 flex items-center justify-between gap-2 text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+            <div className="sm:hidden px-4 py-2 border-t border-[var(--mp-hairline)] bg-[var(--surface-recessed)]/60 flex items-center justify-between gap-2 mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
               <span>{statsText}</span>
               <span
                 className="font-mono truncate max-w-[48%] mp-privacy"
@@ -2406,7 +2416,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             {renameTarget?.type === 'dir' && (
               <label
                 htmlFor={`${idPrefix}-rename-recursive`}
-                className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-3 py-2.5 cursor-pointer select-none"
+                className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-3 py-2.5 cursor-pointer select-none"
               >
                 <Checkbox
                   id={`${idPrefix}-rename-recursive`}
@@ -2419,7 +2429,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                   <span className="block text-xs font-medium text-[var(--fg-primary)]">
                     自动重命名目录内文件
                   </span>
-                  <span className="block text-[11px] leading-relaxed text-[var(--fg-muted)]">
+                  <span className="block text-xs leading-relaxed text-[var(--fg-muted)]">
                     递归识别目录内媒体文件并按当前重命名模板统一改名，同步处理同名伴生字幕
                   </span>
                 </span>
@@ -2520,14 +2530,14 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               {(deleteRunning || deleteOutcomes || previewPaths) && (
                 <DialogBody className="space-y-3">
                   {deleteRunning && deleteProgress ? (
-                    <div className="mp-well p-3.5 space-y-2.5" role="status" aria-live="polite">
+                    <div className="mp-well p-4 space-y-3" role="status" aria-live="polite">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-medium text-[var(--fg-primary)] tabular-nums">
                           {deleteProgress.stopping
                             ? '正在停止剩余任务…'
                             : `已完成 ${deleteProgress.done} / ${deleteProgress.total}`}
                         </span>
-                        <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">{deletePercent}%</span>
+                        <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">{deletePercent}%</span>
                       </div>
                       <ProgressBar value={deletePercent} tone={deleteProgress.stopping ? 'warn' : 'err'} />
                       <div className="flex items-center gap-1.5 text-xs text-[var(--fg-secondary)] min-w-0">
@@ -2541,7 +2551,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       </div>
                     </div>
                   ) : deleteOutcomes ? (
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       <div className="mp-well px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="text-[var(--fg-secondary)] tabular-nums">
                           成功 <strong className="text-[var(--status-ok)]">{okCount}</strong> 项
@@ -2579,7 +2589,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                               </div>
                               <div
                                 className={cn(
-                                  'text-[11px] break-words',
+                                  'mp-text-ui break-words',
                                   entry.status === 'ok'
                                     ? 'text-[var(--fg-muted)]'
                                     : entry.status === 'fail'
@@ -2670,7 +2680,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             ) : (
               <>
                 {recognizeData.media_info && (
-                  <div className="mp-well p-3.5 flex items-start gap-3">
+                  <div className="mp-well p-4 flex items-start gap-3">
                     {recognizeData.media_info.poster_path && (
                       <div className="w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 border border-[var(--mp-hairline)]">
                         <img
@@ -2684,7 +2694,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     )}
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[15px] font-semibold text-[var(--fg-primary)] mp-privacy">
+                        <span className="text-sm font-semibold text-[var(--fg-primary)] mp-privacy">
                           {recognizeData.media_info.title || '未匹配 TMDB'}
                         </span>
                         {recognizeData.media_info.year && (
@@ -2712,7 +2722,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 )}
 
                 {recognizeData.meta_info && (
-                  <div className="mp-well p-3.5 grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="mp-well p-4 grid grid-cols-2 gap-2 text-xs">
                     <div>
                       <span className="text-[var(--fg-muted)]">解析标题：</span>
                       <span className="text-[var(--fg-primary)] font-medium mp-privacy">
@@ -2924,7 +2934,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>{currentStorageMeta.name} · 默认路径与快捷目录</DialogTitle>
-            <DialogDescription>配置当前存储默认打开的目录路径，或一键跳转至常用媒体目录</DialogDescription>
+            <DialogDescription>设置默认打开路径或快速跳转常用目录</DialogDescription>
           </DialogHeader>
           <DialogBody className="space-y-4">
             <div className="space-y-2">
@@ -2982,7 +2992,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             </div>
 
             <div className="pt-2 border-t border-[var(--mp-hairline)] space-y-1.5 max-h-60 overflow-y-auto">
-              <div className="text-[11px] font-medium text-[var(--fg-muted)] px-1">快捷目录</div>
+              <div className="mp-text-ui font-medium text-[var(--fg-muted)] px-1">快捷目录</div>
               {dynamicQuickDirs.map(sc => (
                 <button
                   key={`${sc.label}-${sc.path}`}
@@ -2998,7 +3008,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 >
                   <span className="font-medium text-[var(--fg-primary)] truncate">{sc.label}</span>
                   <span
-                    className="font-mono text-[11px] text-[var(--fg-muted)] truncate max-w-[180px] mp-privacy"
+                    className="font-mono mp-text-ui text-[var(--fg-muted)] truncate max-w-[180px] mp-privacy"
                     title={privacyMode ? undefined : sc.path}
                   >
                     {sc.path}

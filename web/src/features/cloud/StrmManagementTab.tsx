@@ -515,9 +515,9 @@ export function StrmManagementTab({
   return (
     <div className="space-y-4">
       {/* 1. 顶部概览与核心操作栏 */}
-      <div className="mp-card p-4 space-y-3.5">
+      <div className="mp-card p-4 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <FolderSync className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
             <h2 className="text-[14px] font-semibold text-[var(--fg-primary)]">STRM 生成与同步</h2>
             <span className="text-xs text-[var(--fg-muted)] tabular-nums">
@@ -607,7 +607,7 @@ export function StrmManagementTab({
         {/* 3 项核心状态指标（无缝分割指标带，告别盒套盒） */}
         <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--mp-hairline)] pt-2 border-t border-[var(--mp-hairline)]">
           <div className="py-2 sm:py-0.5 sm:pr-4">
-            <div className="text-[11px] text-[var(--fg-muted)]">STRM 文件总数</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">STRM 文件总数</div>
             {overviewQ.isLoading ? (
               <div className="mt-1.5 flex items-center justify-between gap-2">
                 <Skeleton className="h-6 w-16" />
@@ -619,7 +619,7 @@ export function StrmManagementTab({
                   {totalStrm}
                 </span>
                 <span
-                  className="text-[11px] font-mono text-[var(--fg-muted)] truncate max-w-[65%] mp-privacy"
+                  className="mp-text-ui font-mono text-[var(--fg-muted)] truncate max-w-[65%] mp-privacy"
                   title={privacyMode ? undefined : overview?.config?.strm_output_dir || '/media/strm'}
                 >
                   {overview?.config?.strm_output_dir || '/media/strm'}
@@ -628,7 +628,7 @@ export function StrmManagementTab({
             )}
           </div>
           <div className="py-2 sm:py-0.5 sm:px-4">
-            <div className="text-[11px] text-[var(--fg-muted)]">MediaInfo 秒开就绪</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">MediaInfo 秒开就绪</div>
             {overviewQ.isLoading ? (
               <div className="mt-1.5 flex items-center justify-between gap-2">
                 <Skeleton className="h-6 w-20" />
@@ -640,29 +640,29 @@ export function StrmManagementTab({
                   <span className="text-lg font-semibold tabular-nums text-[var(--status-ok)] mp-privacy">
                     {miReady}
                   </span>
-                  <span className="text-[11px] tabular-nums text-[var(--fg-muted)] mp-privacy">{miRate}%</span>
+                  <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] mp-privacy">{miRate}%</span>
                 </div>
                 {miPending > 0 ? (
                   <button
                     type="button"
                     disabled={backfillMIMut.isPending}
                     onClick={() => backfillMIMut.mutate()}
-                    className="mp-touch-target text-[11px] font-medium text-[var(--status-warn)] hover:underline cursor-pointer disabled:opacity-50"
+                    className="mp-touch-target mp-text-ui font-medium text-[var(--status-warn)] hover:underline cursor-pointer disabled:opacity-50"
                   >
                     待补全 {miPending} · 立即补全
                   </button>
                 ) : miFailed > 0 ? (
-                  <span className="text-[11px] font-medium text-[var(--status-err)]">探测异常 {miFailed}</span>
+                  <span className="mp-text-ui font-medium text-[var(--status-err)]">探测异常 {miFailed}</span>
                 ) : miMissing > 0 ? (
-                  <span className="text-[11px] font-medium text-[var(--status-warn)]">未就绪 {miMissing}</span>
+                  <span className="mp-text-ui font-medium text-[var(--status-warn)]">未就绪 {miMissing}</span>
                 ) : (
-                  <span className="text-[11px] text-[var(--fg-muted)]">{totalStrm > 0 ? '全部就绪' : '暂无索引'}</span>
+                  <span className="mp-text-ui text-[var(--fg-muted)]">{totalStrm > 0 ? '全部就绪' : '暂无索引'}</span>
                 )}
               </div>
             )}
           </div>
           <div className="py-2 sm:py-0.5 sm:pl-4">
-            <div className="text-[11px] text-[var(--fg-muted)]">健康巡检（死链 / 孤立）</div>
+            <div className="mp-text-ui text-[var(--fg-muted)]">健康巡检（死链 / 孤立）</div>
             {auditQ.isLoading ? (
               <div className="mt-1.5 flex items-center justify-between gap-2">
                 <Skeleton className="h-6 w-20" />
@@ -674,7 +674,7 @@ export function StrmManagementTab({
                 <button
                   type="button"
                   onClick={() => void auditQ.refetch()}
-                  className="mp-touch-target text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+                  className="mp-touch-target mp-text-ui font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                 >
                   重试
                 </button>
@@ -691,12 +691,12 @@ export function StrmManagementTab({
                   <button
                     type="button"
                     onClick={onOpenCleanOrphan}
-                    className="mp-touch-target text-[11px] font-medium text-[var(--status-err)] hover:underline cursor-pointer"
+                    className="mp-touch-target mp-text-ui font-medium text-[var(--status-err)] hover:underline cursor-pointer"
                   >
                     清理失效
                   </button>
                 ) : (
-                  <span className="text-[11px] text-[var(--fg-muted)]">无异常</span>
+                  <span className="mp-text-ui text-[var(--fg-muted)]">无异常</span>
                 )}
               </div>
             )}
@@ -714,14 +714,14 @@ export function StrmManagementTab({
                 </span>
                 {gen.current_dir && (
                   <span
-                    className="font-mono text-[11px] text-[var(--fg-muted)] truncate max-w-[320px] mp-privacy"
+                    className="font-mono mp-text-ui text-[var(--fg-muted)] truncate max-w-[320px] mp-privacy"
                     title={privacyMode ? undefined : gen.current_dir}
                   >
                     {gen.current_dir}
                   </span>
                 )}
               </div>
-              <div className="text-[11px] tabular-nums text-[var(--fg-secondary)] flex items-center gap-2.5 flex-wrap">
+              <div className="mp-text-ui tabular-nums text-[var(--fg-secondary)] flex items-center gap-2 flex-wrap">
                 {gen.running && gen.mappings_total === 0 && (
                   <span className="text-[var(--fg-muted)]">
                     已扫描 {gen.scanned_dirs} 目录 · {gen.scanned_files} 文件
@@ -755,7 +755,7 @@ export function StrmManagementTab({
                   <div className="h-full w-full rounded-full bg-[var(--accent-primary)]/75 animate-pulse" />
                 </div>
               ))}
-            {gen.last_error && <div className="text-[11px] text-[var(--status-err)] font-mono mp-privacy">{gen.last_error}</div>}
+            {gen.last_error && <div className="mp-text-ui text-[var(--status-err)] font-mono mp-privacy">{gen.last_error}</div>}
           </div>
         )}
       </div>
@@ -814,7 +814,7 @@ export function StrmManagementTab({
               {mappings.map(m => (
                 <div
                   key={m.id}
-                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--tile-bg)]/35 transition-colors"
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--tile-bg)]/35 transition-colors"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -828,7 +828,7 @@ export function StrmManagementTab({
                       {!m.enabled && <Badge tone="warn">已停用</Badge>}
                     </div>
                     <div
-                      className="font-mono text-[11px] text-[var(--fg-muted)] truncate mp-privacy"
+                      className="font-mono mp-text-ui text-[var(--fg-muted)] truncate mp-privacy"
                       title={privacyMode ? undefined : `${m.cloud_dir} → ${m.strm_dir}`}
                     >
                       <span className="text-[var(--fg-secondary)]">{m.cloud_dir}</span>
@@ -868,8 +868,8 @@ export function StrmManagementTab({
         </div>
 
         <div className="mp-card overflow-hidden xl:col-span-7">
-          <div className="px-4 py-3 border-b border-[var(--mp-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="px-4 py-3 border-b border-[var(--mp-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
               <FileCode2 className="h-4 w-4 text-[var(--accent-text)]" />
               <h3 className="text-[14px] font-semibold text-[var(--fg-primary)]">STRM 索引</h3>
               <SegmentedControl
@@ -971,7 +971,7 @@ export function StrmManagementTab({
                           </Badge>
                         </div>
                         <div
-                          className="flex items-center gap-2 text-[11px] text-[var(--fg-muted)] min-w-0"
+                          className="flex items-center gap-2 mp-text-ui text-[var(--fg-muted)] min-w-0"
                           title={privacyMode ? undefined : rec.cloud_path}
                         >
                           <span className="shrink-0 text-[var(--fg-secondary)]">{formatStrmSourceLabel(rec.source)}</span>
@@ -979,14 +979,14 @@ export function StrmManagementTab({
                           <span className="font-mono truncate mp-privacy">{rec.cloud_path}</span>
                         </div>
                         {miStatus === 'failed' && rec.mediainfo_error && (
-                          <div className="flex items-center gap-1 text-[11px] text-[var(--status-err)] min-w-0" title={privacyMode ? undefined : rec.mediainfo_error}>
+                          <div className="flex items-center gap-1 mp-text-ui text-[var(--status-err)] min-w-0" title={privacyMode ? undefined : rec.mediainfo_error}>
                             <span className="shrink-0">失败原因：</span>
                             <span className="truncate mp-privacy">{rec.mediainfo_error}</span>
                           </div>
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] tabular-nums text-[var(--fg-secondary)] mr-1">
+                        <span className="mp-text-ui tabular-nums text-[var(--fg-secondary)] mr-1">
                           {formatBytes(rec.file_size)}
                         </span>
                         {/* 桌面端直接展示行级图标按钮 */}
@@ -1115,9 +1115,9 @@ export function StrmManagementTab({
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>添加云盘同步目录</DialogTitle>
-            <DialogDescription>整理目录中的云盘路径已自动同步，此处仅用于补充纯云盘存量目录（支持 115 与中国移动云盘）。</DialogDescription>
+            <DialogDescription>仅补充未在整理目录中的存量云盘路径（115 / 移动云盘）</DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-3.5">
+          <DialogBody className="space-y-4">
             <div>
               <Label htmlFor={`${idPrefix}-map-storage`}>所属云盘</Label>
               <Select
@@ -1327,7 +1327,7 @@ export function StrmManagementTab({
               ]
             : ['仅删除本地 .strm 文件，同目录外挂字幕与云端源文件均保留']
         }
-        confirmText="确认删除"
+        confirmText="删除 STRM"
         loading={Boolean(deleteTarget && rowBusyKey === `${deleteTarget.id}:delete`)}
         onConfirm={() => {
           if (deleteTarget) {

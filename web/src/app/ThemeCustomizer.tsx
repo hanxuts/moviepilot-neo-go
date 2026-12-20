@@ -165,7 +165,7 @@ function ChoiceTile({
           <span>{label}</span>
         </span>
         {detail && (
-          <span className="font-sans text-[11px] font-medium leading-4 tabular-nums text-[var(--fg-muted)]">
+          <span className="font-sans mp-text-ui font-medium leading-4 tabular-nums text-[var(--fg-muted)]">
             {detail}
           </span>
         )}
@@ -241,8 +241,8 @@ function WorkbenchPreview({
   return (
     <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-3">
       <div className="mb-2.5 flex items-center justify-between gap-3">
-        <h3 className="text-[12.5px] font-semibold text-[var(--fg-primary)]">实时预览</h3>
-        <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+        <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">实时预览</h3>
+        <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
           {themeLabel} · {widthOption.badge}
         </span>
       </div>
@@ -298,7 +298,7 @@ function WorkbenchPreview({
             </div>
           )}
 
-          <div className="min-w-0 flex-1 overflow-hidden p-2.5">
+          <div className="min-w-0 flex-1 overflow-hidden p-3">
             <div
               className="mx-auto flex h-full min-w-0 flex-col transition-[width] duration-200"
               style={{ width: previewWidth }}
@@ -453,7 +453,7 @@ export function ThemeCustomizer() {
         )}
       >
         <header className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <SlidersHorizontal className="h-[18px] w-[18px] shrink-0 text-[var(--fg-secondary)]" />
             <h2 className="truncate text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg-primary)]">
               外观与布局
@@ -480,7 +480,7 @@ export function ThemeCustomizer() {
             />
           </section>
 
-          <section className="space-y-2.5">
+          <section className="space-y-3">
             <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">色彩模式</h3>
             <div role="radiogroup" aria-label="色彩模式" className="grid grid-cols-3 gap-2">
               {THEME_MODE_OPTIONS.map(option => (
@@ -502,10 +502,10 @@ export function ThemeCustomizer() {
             <div className="flex min-h-[30px] items-center justify-between gap-3">
               <h3 className="shrink-0 text-[13px] font-semibold text-[var(--fg-primary)]">强调色</h3>
               <div className="flex min-w-0 items-center justify-end gap-2 text-right">
-                <span className="truncate text-[11.5px] text-[var(--fg-secondary)]">
+                <span className="truncate text-xs text-[var(--fg-secondary)]">
                   {activeAccent?.name ?? '自定义'}
                 </span>
-                <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[var(--fg-muted)]">
+                <span className="shrink-0 font-mono mp-text-ui font-medium tabular-nums text-[var(--fg-muted)]">
                   {normalizedAccent}
                 </span>
               </div>
@@ -541,8 +541,8 @@ export function ThemeCustomizer() {
               })}
             </div>
 
-            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--field-bg)] p-2.5">
-              <div className="flex items-center gap-2.5">
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--field-bg)] p-3">
+              <div className="flex items-center gap-2">
                 <label
                   className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-black/15 transition-transform hover:-translate-y-0.5 focus-within:ring-2 focus-within:ring-[var(--accent-primary)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--field-bg)]"
                   style={{ backgroundColor: normalizedAccent }}
@@ -600,7 +600,7 @@ export function ThemeCustomizer() {
               <p
                 id="custom-accent-feedback"
                 className={cn(
-                  'min-h-[16px] pt-1.5 text-[11px] leading-[14px]',
+                  'min-h-[16px] pt-1.5 mp-text-ui leading-[14px]',
                   isHexDraftValid ? 'text-[var(--fg-muted)]' : 'text-[var(--status-err)]',
                 )}
               >
@@ -609,7 +609,7 @@ export function ThemeCustomizer() {
             </div>
           </section>
 
-          <section className="hidden space-y-2.5 lg:block">
+          <section className="hidden space-y-3 lg:block">
             <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">桌面导航布局</h3>
             <div role="radiogroup" aria-label="桌面导航布局" className="grid grid-cols-3 gap-2">
               {NAV_LAYOUT_OPTIONS.map(option => (
@@ -656,7 +656,7 @@ export function ThemeCustomizer() {
           </section>
 
           {navLayout === 'vertical' && (
-            <section className="hidden space-y-2.5 lg:block">
+            <section className="hidden space-y-3 lg:block">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">侧边栏宽度</h3>
                 <span className="font-mono text-[12px] font-medium tabular-nums text-[var(--fg-secondary)]">
@@ -693,14 +693,14 @@ export function ThemeCustomizer() {
                     )
                   })}
                 </div>
-                <p className="text-[11px] leading-[1.45] text-[var(--fg-muted)]">
+                <p className="text-xs leading-[1.45] text-[var(--fg-muted)]">
                   提示：也可直接拖拽桌面左侧边栏右边缘微调，双击边界恢复默认
                 </p>
               </div>
             </section>
           )}
 
-          <section className="hidden space-y-2.5 lg:block">
+          <section className="hidden space-y-3 lg:block">
             <h3 className="text-[13px] font-semibold text-[var(--fg-primary)]">页面内容宽度</h3>
             <div role="radiogroup" aria-label="页面内容宽度" className="grid grid-cols-3 gap-2">
               {CONTENT_WIDTH_OPTIONS.map(option => {
@@ -737,7 +737,7 @@ export function ThemeCustomizer() {
         </div>
 
         <footer className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-5 py-2.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--fg-muted)]">
+          <span className="inline-flex items-center gap-1.5 mp-text-ui text-[var(--fg-muted)]">
             <CircleCheck className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" aria-hidden="true" />
             自动保存至当前浏览器
           </span>

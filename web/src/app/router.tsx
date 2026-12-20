@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react'
-import { Navigate, createBrowserRouter } from 'react-router-dom'
-import { Skeleton } from '@/design-system'
+import { Navigate, createBrowserRouter, useLocation, useNavigate } from 'react-router-dom'
+import { ArrowLeft, Compass, Home } from 'lucide-react'
+import { Button, Skeleton } from '@/design-system'
 import { AppShell } from './AppShell'
 import { RouteErrorElement } from './RouteErrorBoundary'
 
@@ -39,12 +40,52 @@ function PageFallback({ fullScreen = false }: { fullScreen?: boolean }) {
   }, [])
   if (!visible) return null
   return (
-    <div className={fullScreen ? 'min-h-dvh bg-[var(--bg-canvas)] p-6 space-y-4 animate-in fade-in duration-150' : 'space-y-4 animate-in fade-in duration-150'}>
+    <div className={fullScreen ? 'min-h-dvh bg-[var(--bg-canvas)] p-6 space-y-4 mp-anim-fade-in' : 'space-y-4 mp-anim-fade-in'}>
       <Skeleton className="h-9 w-56" />
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Skeleton className="h-36 w-full" />
         <Skeleton className="h-36 w-full" />
         <Skeleton className="h-36 w-full" />
+      </div>
+    </div>
+  )
+}
+
+/** 轻量 404 兜底页：复用 RouteErrorBoundary 卡片视觉风格，遵循双主题 CSS 变量 */
+export function NotFoundPage() {
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  return (
+    <div className="py-12 px-4 flex items-center justify-center mp-anim-page-in">
+      <div className="w-full max-w-[560px] mp-card p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <span className="h-10 w-10 rounded-[10px] bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
+            <Compass className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <h1 className="text-[16px] font-semibold text-[var(--fg-primary)] leading-snug">页面不存在</h1>
+            <p className="text-[13px] text-[var(--fg-secondary)] leading-relaxed">
+              当前访问的地址无效或已移除，请检查路径是否正确，或返回仪表板继续使用。
+            </p>
+            <div className="pt-0.5">
+              <code className="inline-block max-w-full truncate rounded-md bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-mono text-[var(--fg-muted)]">
+                {location.pathname}
+              </code>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button variant="primary" size="sm" onClick={() => navigate('/', { replace: true })}>
+            <Home className="h-3.5 w-3.5" aria-hidden="true" />
+            返回仪表板
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => navigate(-1)}>
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            返回上一页
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -113,7 +154,7 @@ export const routes = [
             path: r.from.replace(/^\//, ''),
             element: <Navigate to={r.to} replace />,
           })),
-          { path: '*', element: <Navigate to="/" replace /> },
+          { path: '*', element: <NotFoundPage /> },
         ],
       },
     ],

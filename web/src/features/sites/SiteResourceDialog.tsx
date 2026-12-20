@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Filter,
   HardDrive,
+  KeyRound,
   Loader2,
   MoreHorizontal,
   RefreshCw,
@@ -51,6 +52,8 @@ import {
   getSiteResourceItemKey,
   normalizeSiteResourceItem,
 } from './siteHelpers'
+import { SITE_AUTH_SETTINGS_PATH } from './SiteAuthRequiredNotice'
+import { isSiteAuthRequiredSignal } from './useSiteAuthStatus'
 
 type ResourceSortKey = 'default' | 'pubdate' | 'seeders' | 'size'
 
@@ -414,7 +417,7 @@ export function SiteResourceDialog({
                   <div className="flex items-center gap-2 min-w-0">
                     <DialogTitle className="text-base leading-5 truncate mp-privacy">{site.name}</DialogTitle>
                     {countText && (
-                      <span className="px-1.5 h-[19px] rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] font-medium tabular-nums inline-flex items-center shrink-0">
+                      <span className="px-1.5 h-[19px] rounded-md bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium tabular-nums inline-flex items-center shrink-0">
                         {countText}
                       </span>
                     )}
@@ -425,7 +428,7 @@ export function SiteResourceDialog({
                         rel="noopener noreferrer"
                         title="打开原站"
                         aria-label="打开原站"
-                        className="mp-touch-target inline-flex items-center justify-center rounded text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                        className="mp-touch-target inline-flex items-center justify-center rounded-md text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
@@ -435,7 +438,7 @@ export function SiteResourceDialog({
                         disabled
                         title="站点地址无效，已禁用外链跳转"
                         aria-label="打开原站"
-                        className="mp-touch-target inline-flex items-center justify-center rounded text-[var(--fg-muted)] opacity-40 cursor-not-allowed shrink-0"
+                        className="mp-touch-target inline-flex items-center justify-center rounded-md text-[var(--fg-muted)] opacity-40 cursor-not-allowed shrink-0"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </button>
@@ -521,7 +524,7 @@ export function SiteResourceDialog({
                   >
                     <span>仅 Free</span>
                     {promoStats.freeCount > 0 && (
-                      <span className="text-[11px] tabular-nums opacity-75">{promoStats.freeCount}</span>
+                      <span className="mp-text-ui tabular-nums opacity-75">{promoStats.freeCount}</span>
                     )}
                   </button>
 
@@ -538,7 +541,7 @@ export function SiteResourceDialog({
                     <Filter className="h-3.5 w-3.5" />
                     <span>筛选</span>
                     {secondaryFilterCount > 0 && (
-                      <span className="h-4 min-w-4 px-1 rounded bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center tabular-nums">
+                      <span className="h-4 min-w-4 px-1 rounded-md bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold inline-flex items-center justify-center tabular-nums">
                         {secondaryFilterCount}
                       </span>
                     )}
@@ -681,7 +684,7 @@ export function SiteResourceDialog({
               <div
                 role="status"
                 aria-live="polite"
-                className="px-4 sm:px-5 py-1.5 border-b border-[var(--mp-hairline)] bg-[var(--accent-soft)]/50 text-[11px] text-[var(--accent-text)] flex items-center gap-2 shrink-0"
+                className="px-4 sm:px-5 py-1.5 border-b border-[var(--mp-hairline)] bg-[var(--accent-soft)]/50 mp-text-ui text-[var(--accent-text)] flex items-center gap-2 shrink-0"
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
                 <span>
@@ -693,32 +696,47 @@ export function SiteResourceDialog({
             {/* 种子资源列表主体 */}
             <div className="flex-1 min-h-0 overflow-y-auto">
               {loading && results.length === 0 ? (
-                <div className="p-5 space-y-2.5">
+                <div className="p-5 space-y-3">
                   {Array.from({ length: 8 }).map((_, i) => (
                     <Skeleton key={i} className="h-14 w-full rounded-lg" />
                   ))}
                 </div>
               ) : fetchError && results.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center p-5">
+                <div className="h-full flex flex-col items-center justify-center p-5 gap-2">
                   <QueryErrorState
                     framed={false}
-                    title="拉取站点资源失败"
+                    title={isSiteAuthRequiredSignal(fetchError) ? '尚未完成站点认证' : '拉取站点资源失败'}
                     error={fetchError}
                     onRetry={() => void fetchSiteResources(site, keyword)}
                     retrying={loading}
                     className="py-4"
                   />
-                  <Button
-                    size="sm"
-                    variant="tonal"
-                    onClick={() => {
-                      onOpenChange(false)
-                      onEditSite(site)
-                    }}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    编辑站点凭据
-                  </Button>
+                  <div className="flex items-center gap-2 flex-wrap justify-center">
+                    {isSiteAuthRequiredSignal(fetchError) && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          onOpenChange(false)
+                          navigate(SITE_AUTH_SETTINGS_PATH)
+                        }}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        前往站点认证
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => {
+                        onOpenChange(false)
+                        onEditSite(site)
+                      }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      编辑站点凭据
+                    </Button>
+                  </div>
                 </div>
               ) : visibleItems.length === 0 ? (
                 <EmptyState
@@ -818,7 +836,7 @@ export function SiteResourceDialog({
                                   {promo && (
                                     <span
                                       className={cn(
-                                        'inline-flex items-center h-[20px] px-1.5 rounded-[5px] border text-[11px] font-semibold tabular-nums',
+                                        'inline-flex items-center h-[20px] px-1.5 rounded-[5px] border mp-text-ui font-semibold tabular-nums',
                                         getPromoCls(promo.kind),
                                       )}
                                     >
@@ -826,32 +844,32 @@ export function SiteResourceDialog({
                                     </span>
                                   )}
                                   {freeDiff && (
-                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px] tabular-nums">
+                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui tabular-nums">
                                       <Timer className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                       {freeDiff}
                                     </span>
                                   )}
                                   {t.hit_and_run && (
-                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--status-err-soft)] text-[var(--status-err)] text-[11px] font-semibold">
+                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--status-err-soft)] text-[var(--status-err)] mp-text-ui font-semibold">
                                       <ShieldAlert className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                       H&amp;R
                                     </span>
                                   )}
                                   {downloaded && (
-                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] text-[11px] font-medium">
+                                    <span className="inline-flex items-center gap-0.5 h-[20px] px-1.5 rounded-[5px] bg-[var(--status-ok-soft)] text-[var(--status-ok)] mp-text-ui font-medium">
                                       <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                       已下载
                                     </span>
                                   )}
                                   {cat && (
-                                    <span className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--accent-soft)]/70 text-[var(--accent-text)] text-[11px] font-medium">
+                                    <span className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--accent-soft)]/70 text-[var(--accent-text)] mp-text-ui font-medium">
                                       {cat}
                                     </span>
                                   )}
                                   {dedupLabels.slice(0, 6).map((lb, li) => (
                                     <span
                                       key={`${lb}-${li}`}
-                                      className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] text-[11px]"
+                                      className="inline-flex items-center h-[20px] px-1.5 rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui"
                                     >
                                       {cleanText(lb)}
                                     </span>
@@ -860,7 +878,7 @@ export function SiteResourceDialog({
                               )}
 
                               {/* 窄屏内联补充元信息 */}
-                              <div className="flex sm:hidden items-center flex-wrap gap-x-3 gap-y-0.5 pt-0.5 text-[11px] tabular-nums text-[var(--fg-muted)]">
+                              <div className="flex sm:hidden items-center flex-wrap gap-x-3 gap-y-0.5 pt-0.5 mp-text-ui tabular-nums text-[var(--fg-muted)]">
                                 <span>{t.size ? formatBytes(t.size) : '—'}</span>
                                 <span className="text-[var(--status-ok)]">↑ {t.seeders ?? 0}</span>
                                 <span className="text-[var(--status-warn)]">↓ {t.peers ?? 0}</span>

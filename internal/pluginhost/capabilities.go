@@ -128,14 +128,14 @@ type StorageReadRequest struct {
 // - 若 Stream != nil，宿主直接流式透传（支持本地 ReadSeekCloser 自动 Range 处理）；
 // - 若 ShortURL != nil，宿主返回 5 分钟短时 Range 流 URL（经 Neo-Warp 转发，不含 115 Cookie）。
 type StorageReadResult struct {
-	Stream      io.ReadCloser // 若同时实现 io.ReadSeeker，host_bridge 自动用 http.ServeContent 支持 Range
-	Name        string
-	Size        int64
-	ModTime     time.Time
-	ContentType string
-	StatusCode  int    // 可选：透传远端 Range 206 状态码
+	Stream       io.ReadCloser // 若同时实现 io.ReadSeeker，host_bridge 自动用 http.ServeContent 支持 Range
+	Name         string
+	Size         int64
+	ModTime      time.Time
+	ContentType  string
+	StatusCode   int    // 可选：透传远端 Range 206 状态码
 	ContentRange string // 可选：透传远端 Content-Range
-	ShortURL    *pluginsdk.StorageReadURLResponse
+	ShortURL     *pluginsdk.StorageReadURLResponse
 }
 
 // StorageWriteFileRequest 描述校验通过后的文件写入请求（宿主已完成扩展名白名单、≤20MB 与媒体库根校验）。
@@ -391,27 +391,29 @@ type Capabilities struct {
 
 // Config 定义插件宿主运行期参数。
 type Config struct {
-	PluginsDir            string        // 扫描目录：<CONFIG_DIR>/plugins
-	ConfigDir             string        // <CONFIG_DIR>，用于 plugin_data/、plugin_tmp/、plugin_backups/（空则取 PluginsDir 父目录）
-	RunDir                string        // Unix Socket 与 pids 存放目录（Socket 路径过长自动回退到 /tmp 短路径）
-	CoreVersion           string        // 当前核心版本号（注入 MP_CORE_VERSION，默认 "v2.0.0-go"）
-	Superuser             string        // 本地超级管理员用户名（默认 "admin"）
-	HookTimeout           time.Duration // 同步拦截 Hook 硬超时上限（默认 800ms）
-	HealthInterval        time.Duration // Watchdog 心跳间隔（默认 10s）
-	ResourceCheckInterval time.Duration // 进程组 RSS 资源看门狗采样间隔（默认 15s）
-	HealthFailThreshold   int           // 连续健康检查失败触发重启次数（默认 3）
-	RestartBaseBackoff    time.Duration // 崩溃指数退避初始时长（默认 500ms）
-	RestartMaxBackoff     time.Duration // 崩溃退避上限（默认 10s）
-	MaxConsecutiveCrashes int           // 连续秒崩触发熔断次数（默认 3）
-	CrashResetWindow      time.Duration // 稳定运行超过该时长后重置崩溃计数（默认 30s）
-	StartTimeout          time.Duration // 子进程启动就绪等待超时（默认 8s）
-	StopTimeout           time.Duration // 子进程优雅退出等待超时（默认 3s）
-	EnableInternalCron    bool          // 是否启用内置轻量 5 段 Cron 触发器
-	OfficialRegistryURL   string        // 内置官方源 registry.json URL（空则使用默认内置地址）
-	OfficialPublicKey         string        // 内置官方源 ed25519 公钥 hex（空则使用内置常量）
-	ProxySignSecret           []byte        // 短时代理 URL 签名 HMAC 密钥（空则每次启动随机生成 32 字节）
-	HTTPClient                *http.Client  // 拉取插件源与下载安装包的 HTTP 客户端（可选，供测试覆盖）
-	AllowLocalRegistryForTest bool          // 仅单测使用：允许本地 httptest.NewServer 作为插件源与下载代理
+	PluginsDir                string                       // 扫描目录：<CONFIG_DIR>/plugins
+	ConfigDir                 string                       // <CONFIG_DIR>，用于 plugin_data/、plugin_tmp/、plugin_backups/（空则取 PluginsDir 父目录）
+	RunDir                    string                       // Unix Socket 与 pids 存放目录（Socket 路径过长自动回退到 /tmp 短路径）
+	CoreVersion               string                       // 当前核心版本号（注入 MP_CORE_VERSION，默认 "v2.0.0-go"）
+	Superuser                 string                       // 本地超级管理员用户名（默认 "admin"）
+	HookTimeout               time.Duration                // 同步拦截 Hook 硬超时上限（默认 800ms）
+	HealthInterval            time.Duration                // Watchdog 心跳间隔（默认 10s）
+	ResourceCheckInterval     time.Duration                // 进程组 RSS 资源看门狗采样间隔（默认 15s）
+	HealthFailThreshold       int                          // 连续健康检查失败触发重启次数（默认 3）
+	RestartBaseBackoff        time.Duration                // 崩溃指数退避初始时长（默认 500ms）
+	RestartMaxBackoff         time.Duration                // 崩溃退避上限（默认 10s）
+	MaxConsecutiveCrashes     int                          // 连续秒崩触发熔断次数（默认 3）
+	CrashResetWindow          time.Duration                // 稳定运行超过该时长后重置崩溃计数（默认 30s）
+	StartTimeout              time.Duration                // 子进程启动就绪等待超时（默认 8s）
+	StopTimeout               time.Duration                // 子进程优雅退出等待超时（默认 3s）
+	EnableInternalCron        bool                         // 是否启用内置轻量 5 段 Cron 触发器
+	OfficialRegistryURL       string                       // 内置官方源 registry.json URL（空则使用默认内置地址）
+	OfficialPublicKey         string                       // 内置官方源 ed25519 公钥 hex（空则使用内置常量）
+	ProxySignSecret           []byte                       // 短时代理 URL 签名 HMAC 密钥（空则每次启动随机生成 32 字节）
+	HTTPClient                *http.Client                 // 拉取插件源与下载安装包的 HTTP 客户端（可选，供测试覆盖）
+	ProxyURLProvider          func(context.Context) string // 动态全局网络代理提供函数（如 PROXY_HOST；空则回退环境变量 HTTP_PROXY/HTTPS_PROXY/NO_PROXY）
+	GitHubProxyProvider       func(context.Context) string // 动态系统 GitHub 加速前缀提供函数（如 GITHUB_PROXY；PluginDownloadProxy 留空时自动回退）
+	AllowLocalRegistryForTest bool                         // 仅单测使用：允许本地 httptest.NewServer 作为插件源与下载代理
 }
 
 func (c *Config) applyDefaults() {

@@ -22,12 +22,55 @@ func (s *Server) registerAuthRoutes() {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	revokedCount := 0
+	var revokeErr error
 	if s.deps.Auth != nil {
+		ctx := r.Context()
+		revokeEither := func(token, firstPurpose, secondPurpose string) (bool, error) {
+			revoked, err := s.deps.Auth.RevokeToken(ctx, token, firstPurpose)
+			if err != nil || revoked {
+				return revoked, err
+			}
+			return s.deps.Auth.RevokeToken(ctx, token, secondPurpose)
+		}
+		if bearer := extractBearerToken(r); bearer != "" {
+			revoked, err := revokeEither(bearer, auth.PurposeAuthentication, auth.PurposeResource)
+			if err != nil {
+				revokeErr = err
+			} else if revoked {
+				revokedCount++
+			}
+		}
+		if revokeErr == nil {
+			cookieName := "MoviePilot"
+			if s.deps.Config != nil && s.deps.Config.Bootstrap != nil && s.deps.Config.Bootstrap.ProjectName != "" {
+				cookieName = s.deps.Config.Bootstrap.ProjectName
+			}
+			if c, err := r.Cookie(cookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+				revoked, err := revokeEither(c.Value, auth.PurposeResource, auth.PurposeAuthentication)
+				if err != nil {
+					revokeErr = err
+				} else if revoked {
+					revokedCount++
+				}
+			}
+		}
 		s.deps.Auth.ClearResourceCookie(r, w)
+	}
+	if revokeErr != nil {
+		if s.deps.Logs != nil {
+			s.deps.Logs.Logger(domain.ScopeSystem).ErrorContext(r.Context(), "退出登录时持久化令牌吊销状态失败",
+				"error", revokeErr.Error(),
+				"client_ip", clientIPFromRequest(r),
+			)
+		}
+		writeDetailError(w, http.StatusInternalServerError, "退出登录失败")
+		return
 	}
 	if s.deps.Logs != nil {
 		s.deps.Logs.Logger(domain.ScopeSystem).InfoContext(r.Context(), "用户已退出登录并清除会话 Cookie",
 			"client_ip", clientIPFromRequest(r),
+			"revoked_tokens", revokedCount,
 		)
 	}
 	writeJSON(w, http.StatusOK, APIResponse{

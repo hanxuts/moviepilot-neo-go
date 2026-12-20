@@ -1575,7 +1575,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
 
     // 点击「取消」后通过确认弹窗调用 transfer/queue/cancel
     fireEvent.click(screen.getByLabelText('取消 信号 S02E03'))
-    const confirmCancelBtn = await screen.findByRole('button', { name: '确认取消' })
+    const confirmCancelBtn = await screen.findByRole('button', { name: '取消上传' })
     fireEvent.click(confirmCancelBtn)
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith('transfer/queue/cancel', { key: 'TV/Signal/S02E03.mkv' })
@@ -2622,5 +2622,163 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     fireEvent.click(probeBtn)
     expect(await screen.findByText('请先填写网关地址')).toBeTruthy()
     expect(postSpy.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('Issue #147: 目录编辑表单渲染并持久化 library_type_folder 开关（新建默认开启、关闭精准提交 false、重新打开保持关闭）', async () => {
+    let persistedDirectories: any[] = [
+      {
+        name: '日番专库',
+        storage: 'u115',
+        download_path: '/云下载',
+        monitor_type: 'downloader',
+        transfer_type: 'move',
+        library_storage: 'u115',
+        library_path: '/media/Anime/日番',
+        media_type: '电视剧',
+        media_category: '日番',
+        library_type_folder: false,
+        library_category_folder: false,
+        renaming: true,
+        scraping: true,
+        notify: true,
+      },
+    ]
+
+    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (url: string, payload: any) => {
+      if (url === 'system/setting/Directories' && Array.isArray(payload)) {
+        persistedDirectories = structuredClone(payload)
+      }
+      return { success: true }
+    }) as any)
+
+    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
+      if (url === 'system/env') return { data: {} }
+      if (url === 'system/setting/Storages') {
+        return {
+          data: {
+            value: [
+              { name: '本地存储', type: 'local', config: { path: '/media' } },
+              { name: '115网盘', type: 'u115', config: {} },
+            ],
+          },
+        }
+      }
+      if (url === 'system/setting/Directories') {
+        return { data: { value: structuredClone(persistedDirectories) } }
+      }
+      if (url.startsWith('system/settings/batch')) {
+        return {
+          data: {
+            values: {
+              Storages: [
+                { name: '本地存储', type: 'local', config: { path: '/media' } },
+                { name: '115网盘', type: 'u115', config: {} },
+              ],
+              Directories: structuredClone(persistedDirectories),
+            },
+          },
+        }
+      }
+      return { data: { value: [] } }
+    }) as any)
+
+    // 1. 回显已有 library_type_folder=false 目录：列表胶囊显示「直出目标目录」，展开后开关保持关闭（绝不被吞回 true）
+    const view1 = renderSettings('/settings?tab=directory')
+    const existingTitle = await screen.findByText('日番专库')
+    expect(screen.getByText('直出目标目录')).toBeTruthy()
+    fireEvent.click(existingTitle)
+
+    const existingTypeSwitch = await screen.findByRole('switch', { name: '按类型分类建目录' })
+    expect(existingTypeSwitch.getAttribute('aria-checked')).toBe('false')
+    const existingCatSwitch = screen.getByRole('switch', { name: '按二级分类建目录' })
+    expect(existingCatSwitch.getAttribute('aria-checked')).toBe('false')
+
+    // 直接保存已有目录，payload 仍精确携带 library_type_folder: false
+    fireEvent.click(screen.getByRole('button', { name: /保存目录/ }))
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        'system/setting/Directories',
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: '日番专库',
+            library_type_folder: false,
+            library_category_folder: false,
+          }),
+        ]),
+      )
+    })
+
+    // 2. 点击「添加目录」新建目录：默认开启 library_type_folder: true，手动关闭并保存后 payload 精确携带 false
+    fireEvent.click(screen.getByRole('button', { name: /添加目录/ }))
+    const newTypeSwitch = await screen.findByRole('switch', { name: '按类型分类建目录' })
+    expect(newTypeSwitch.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(newTypeSwitch)
+    expect(newTypeSwitch.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: /保存目录/ }))
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenLastCalledWith(
+        'system/setting/Directories',
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: '目录配置 2',
+            library_type_folder: false,
+            library_category_folder: true,
+          }),
+        ]),
+      )
+    })
+    expect(persistedDirectories).toHaveLength(2)
+    expect(persistedDirectories[1].library_type_folder).toBe(false)
+    expect(screen.getByText('仅二级目录')).toBeTruthy()
+
+    view1.unmount()
+
+    // 3. 重新加载页面并展开新建的目录，验证 library_type_folder: false 回显不丢失
+    renderSettings('/settings?tab=directory')
+    const createdTitle = await screen.findByText('目录配置 2')
+    fireEvent.click(createdTitle)
+    const reopenedSwitch = await screen.findByRole('switch', { name: '按类型分类建目录' })
+    expect(reopenedSwitch.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('Batch UI 2: 卡片副标题升 12px、双列 items-start 对齐、去重副标题与弹窗空泛描述', async () => {
+    mockSettingsApi()
+    renderSettings('/settings?tab=system')
+
+    // 1. 媒体服务器副标题去重且升级为 text-xs (12px)
+    const mediaSubtitle = await screen.findByText('下方防抖窗口随底栏统一保存')
+    expect(mediaSubtitle.className).toContain('text-xs')
+    expect(screen.queryByText(/实例增删与排序即时生效/)).toBeNull()
+
+    // 2. 防抖底部说明精简消孤字
+    expect(screen.getByText('同步删除与局部刷新请在各服务器卡片内配置')).toBeTruthy()
+
+    // 3. 下载器 / 媒体服务器双列容器使用 items-start 防左侧空洞拉伸
+    const downloadersCard = document.getElementById('sec-system-downloaders')
+    expect(downloadersCard?.parentElement?.className).toContain('items-start')
+    expect(downloadersCard?.parentElement?.className).not.toContain('items-stretch')
+
+    // 4. 下载器弹窗不再展示空泛描述
+    fireEvent.click(screen.getAllByRole('button', { name: /添加下载器/ })[0])
+    await screen.findByPlaceholderText('如：qB-Main')
+    expect(screen.queryByText(/配置下载器连接地址、认证凭据/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    // 5. 切到存储页验证存储弹窗移除空泛描述
+    fireEvent.click(screen.getByRole('tab', { name: /存储 & 目录/ }))
+    const addStorageBtn = await screen.findByRole('button', { name: /添加存储/ })
+    fireEvent.click(addStorageBtn)
+    await screen.findByText('添加存储实例')
+    expect(screen.queryByText(/配置本地目录或云盘存储实例的连接凭据/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    // 6. 切到规则页打开导入规则弹窗验证精简描述
+    fireEvent.click(screen.getByRole('tab', { name: /^规则$/ }))
+    const toolsBtn = await screen.findByRole('button', { name: /工具/ })
+    fireEvent.pointerDown(toolsBtn)
+    fireEvent.keyDown(toolsBtn, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /导入规则/ }))
+    expect(await screen.findByText('支持 Base64 分享码与 JSON 导入导出')).toBeTruthy()
   })
 })

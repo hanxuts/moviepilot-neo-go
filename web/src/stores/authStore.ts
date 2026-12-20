@@ -171,11 +171,17 @@ export const useAuthStore = create<AuthState>()(
         set({ token: null, user: null })
       },
       logout: async () => {
+        const token = get().token
         try {
           if (typeof fetch === 'function') {
+            const headers: Record<string, string> = {}
+            if (token) {
+              headers.Authorization = `Bearer ${token}`
+            }
             await fetch('/api/v1/login/logout', {
               method: 'POST',
               credentials: 'include',
+              headers,
               keepalive: true,
             })
           }

@@ -226,13 +226,13 @@ export function SiteTableView({
                     />
                   </td>
                   <td
-                    className="px-2 py-2 align-middle text-[11px] text-[var(--fg-muted)] tabular-nums"
+                    className="px-2 py-2 align-middle mp-text-ui text-[var(--fg-muted)] tabular-nums"
                     title={site.pri ? `优先级 ${site.pri}（数字越小越优先）` : undefined}
                   >
                     {site.pri ?? '—'}
                   </td>
                   <td className="px-3 py-2 align-middle">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <SiteFavicon site={site} size="sm" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
@@ -248,24 +248,24 @@ export function SiteTableView({
                             {site.name}
                           </button>
                           {isPublic && (
-                            <Badge tone="ok" className="text-[11px] px-1 py-0 shrink-0">
+                            <Badge tone="ok" className="mp-text-ui px-1 py-0 shrink-0">
                               公开
                             </Badge>
                           )}
                           {site.is_active === false && (
-                            <Badge tone="neutral" className="text-[11px] px-1 py-0 shrink-0">
+                            <Badge tone="neutral" className="mp-text-ui px-1 py-0 shrink-0">
                               停用
                             </Badge>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--fg-muted)] truncate max-w-[220px] mp-privacy">
+                        <div className="mp-text-ui font-mono text-[var(--fg-muted)] truncate max-w-[220px] mp-privacy">
                           {displayHost}
                         </div>
                       </div>
                     </div>
                   </td>
                   <td className="px-3 py-2 align-middle">
-                    <div className="inline-flex items-center gap-1.5 text-[11px] tabular-nums flex-wrap">
+                    <div className="inline-flex items-center gap-1.5 mp-text-ui tabular-nums flex-wrap">
                       <span className={cn('h-2 w-2 rounded-full shrink-0', dotCls)} aria-hidden="true" />
                       {stat?.circuit_open ? (
                         <>
@@ -282,7 +282,7 @@ export function SiteTableView({
                               loading={resettingCircuitDomain === site.domain}
                               onClick={() => onResetCircuit(site)}
                               aria-label={`解除 ${site.name} 熔断`}
-                              className="mp-touch-target h-5 px-1.5 text-[11px] text-[var(--status-err)] hover:bg-[var(--status-err-soft)]"
+                              className="mp-touch-target h-5 px-1.5 mp-text-ui text-[var(--status-err)] hover:bg-[var(--status-err-soft)]"
                             >
                               <RotateCcw className="h-3 w-3" />
                               解除

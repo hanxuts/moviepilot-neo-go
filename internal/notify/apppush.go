@@ -11,11 +11,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -36,168 +33,31 @@ var (
 	ErrSSRFBlocked = errors.New("目标地址被 SSRF 安全策略拦截")
 )
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
-var (
-	allowedPrivateRangesMu       sync.RWMutex
-	allowedPrivateRangesResolver func(context.Context) []string
-)
-
 // SetAllowedPrivateRangesResolver 注入运行期私网/FakeIP 白名单读取器（例如读取 systemconfig / app.env 中的 IMAGE_PROXY_ALLOWED_PRIVATE_RANGES）。
 func SetAllowedPrivateRangesResolver(fn func(context.Context) []string) {
-	allowedPrivateRangesMu.Lock()
-	allowedPrivateRangesResolver = fn
-	allowedPrivateRangesMu.Unlock()
+	domain.SetAllowedPrivateRangesResolver(fn)
 }
 
 // ExtractAllowedPrivateRangeTokens 解析 IMAGE_PROXY_ALLOWED_PRIVATE_RANGES（支持 JSON 数组、逗号/空白分隔 CIDR 或字符串切片）。
 func ExtractAllowedPrivateRangeTokens(raw any) []string {
-	switch v := raw.(type) {
-	case nil:
-		return nil
-	case []string:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s := strings.TrimSpace(item); s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					out = append(out, trimmed)
-				}
-			}
-		}
-		return out
-	case string:
-		trimmed := strings.TrimSpace(v)
-		if trimmed == "" {
-			return nil
-		}
-		if strings.HasPrefix(trimmed, "[") {
-			var arr []string
-			if err := json.Unmarshal([]byte(trimmed), &arr); err == nil {
-				return ExtractAllowedPrivateRangeTokens(arr)
-			}
-		}
-		fields := strings.FieldsFunc(trimmed, func(r rune) bool {
-			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-		})
-		out := make([]string, 0, len(fields))
-		for _, f := range fields {
-			if s := strings.TrimSpace(strings.Trim(f, `"'`)); s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func parseAllowedPrivatePrefixes(tokens []string) []netip.Prefix {
-	if len(tokens) == 0 {
-		return nil
-	}
-	prefixes := make([]netip.Prefix, 0, len(tokens))
-	for _, tok := range tokens {
-		s := strings.TrimSpace(tok)
-		if s == "" {
-			continue
-		}
-		if p, err := netip.ParsePrefix(s); err == nil {
-			unmapped := netip.PrefixFrom(p.Addr().Unmap(), p.Bits())
-			if unmapped.IsValid() && unmapped.Bits() > 0 {
-				prefixes = append(prefixes, unmapped)
-			}
-			continue
-		}
-		if addr, err := netip.ParseAddr(s); err == nil {
-			u := addr.Unmap()
-			if u.IsValid() {
-				prefixes = append(prefixes, netip.PrefixFrom(u, u.BitLen()))
-			}
-		}
-	}
-	return prefixes
-}
-
-func allowedPrivatePrefixes(ctx context.Context) []netip.Prefix {
-	var tokens []string
-	if rawEnv := strings.TrimSpace(os.Getenv("IMAGE_PROXY_ALLOWED_PRIVATE_RANGES")); rawEnv != "" {
-		tokens = append(tokens, ExtractAllowedPrivateRangeTokens(rawEnv)...)
-	}
-	allowedPrivateRangesMu.RLock()
-	resolver := allowedPrivateRangesResolver
-	allowedPrivateRangesMu.RUnlock()
-	if resolver != nil {
-		tokens = append(tokens, resolver(ctx)...)
-	}
-	return parseAllowedPrivatePrefixes(tokens)
+	return domain.ExtractAllowedPrivateRangeTokens(raw)
 }
 
 func isAllowedPrivateIP(ctx context.Context, ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	for _, p := range allowedPrivatePrefixes(ctx) {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return domain.IsAllowedPrivateIP(ctx, ip)
 }
 
 func isBlockedExternalIP(ctx context.Context, ip net.IP) bool {
-	return IsRestrictedIP(ip) && !isAllowedPrivateIP(ctx, ip)
+	return domain.IsBlockedExternalIP(ctx, ip)
 }
 
 // IsRestrictedIP 判断 IP 是否属于回环、内网私网、链路本地、云元数据、CGNAT 或未指定地址。
 func IsRestrictedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		addr.IsInterfaceLocalMulticast() ||
-		cgnatPrefix.Contains(addr) {
-		return true
-	}
-	return false
+	return domain.IsRestrictedIP(ip)
 }
 
 func isNonCanonicalNumericIPv4Host(lowHost string) bool {
-	parts := strings.Split(lowHost, ".")
-	if len(parts) == 0 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 32); err != nil {
-			return false
-		}
-	}
-	return true
+	return domain.IsNonCanonicalNumericIPv4Host(lowHost)
 }
 
 // ValidateExternalURL 校验推送目标 URL 合法性并阻断内网/元数据/回环 SSRF 目标。

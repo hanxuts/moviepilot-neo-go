@@ -305,4 +305,16 @@ describe('StrmManagementTab 搜索防抖、IME 组合态与 AbortSignal 回归�
     expect(recordCalls).toHaveLength(3)
     expect(recordCalls[2]?.params?.q).toBeUndefined()
   })
+
+  it('Batch UI 2: 添加云盘同步目录弹窗描述精简为单行明确指引', async () => {
+    mockBaseOverviewAndAudit(() => Promise.resolve({ items: [] }))
+
+    renderStrmTab()
+    const addBtn = await screen.findByRole('button', { name: /添加目录/ })
+    fireEvent.click(addBtn)
+
+    expect(
+      await screen.findByText('仅补充未在整理目录中的存量云盘路径（115 / 移动云盘）'),
+    ).toBeTruthy()
+  })
 })

@@ -89,6 +89,8 @@ type InstanceConfig struct {
 type TorrentItem struct {
 	Downloader        string   `json:"downloader,omitempty"`
 	Hash              string   `json:"hash"` // 统一 40 位小写 hex
+	InfoHashV1        string   `json:"infohash_v1,omitempty"`
+	InfoHashV2        string   `json:"infohash_v2,omitempty"`
 	Name              string   `json:"name"`
 	Size              int64    `json:"size"`
 	Completed         int64    `json:"completed,omitempty"`
@@ -788,6 +790,77 @@ func NormalizeTags(raw []string) []string {
 // NormalizeHash 将种子 InfoHash 规范化为小写去空白字符串。
 func NormalizeHash(h string) string {
 	return strings.ToLower(strings.TrimSpace(h))
+}
+
+func isLowerHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// TorrentHashCandidates 返回面向下载器查询的规范化 InfoHash 候选列表。
+// 当入参为 BEP-52 64 位 SHA-256 v2 InfoHash 时，同时追加其前 40 位截断索引，以兼容 qBittorrent 5.x 索引口径。
+func TorrentHashCandidates(rawHash string) []string {
+	nh := NormalizeHash(rawHash)
+	if nh == "" || nh == "all" || strings.Contains(nh, "|") {
+		return nil
+	}
+	if len(nh) == 64 && isLowerHexString(nh) {
+		return []string{nh, nh[:40]}
+	}
+	return []string{nh}
+}
+
+// MatchTorrentByHash 判断 TorrentItem 是否命中给定 InfoHash（兼容 v1、BEP-52 Hybrid v1+v2 与纯 v2 64 位/40 位截断索引）。
+// 命中时返回下载器中该种子的真实索引 Hash（item.Hash）。
+func MatchTorrentByHash(item TorrentItem, rawHash string) (string, bool) {
+	cands := TorrentHashCandidates(rawHash)
+	if len(cands) == 0 {
+		return "", false
+	}
+	candSet := make(map[string]struct{}, len(cands))
+	for _, c := range cands {
+		candSet[c] = struct{}{}
+	}
+	itemHash := NormalizeHash(item.Hash)
+	check := func(val string) bool {
+		nv := NormalizeHash(val)
+		if nv == "" {
+			return false
+		}
+		if _, ok := candSet[nv]; ok {
+			return true
+		}
+		if len(nv) == 64 && isLowerHexString(nv) {
+			if _, ok := candSet[nv[:40]]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	if check(itemHash) || check(item.InfoHashV1) || check(item.InfoHashV2) {
+		if itemHash != "" {
+			return itemHash, true
+		}
+		if v1 := NormalizeHash(item.InfoHashV1); v1 != "" {
+			return v1, true
+		}
+		if v2 := NormalizeHash(item.InfoHashV2); v2 != "" {
+			if len(v2) == 64 && isLowerHexString(v2) {
+				return v2[:40], true
+			}
+			return v2, true
+		}
+		return cands[0], true
+	}
+	return "", false
 }
 
 // HasTransferredTag 判断种子标签列表是否已包含「已整理」标签。

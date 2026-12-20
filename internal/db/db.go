@@ -78,18 +78,28 @@ type DB struct {
 	SQLitePath     string
 	LastBackupPath string
 
-	siteCache      atomic.Pointer[siteCacheSnapshot]
-	siteCacheGen   atomic.Uint64
-	siteCacheMu    sync.Mutex
-	userCache      atomic.Pointer[userCacheSnapshot]
-	userCacheGen   atomic.Uint64
-	userCacheMu    sync.Mutex
-	configCache    atomic.Pointer[configCacheSnapshot]
-	configCacheGen   atomic.Uint64
-	configCacheMu    sync.Mutex
-	schedWrites      atomic.Int64
-	pgTVDBIsIntState atomic.Int32 // 0=未探测，1=非整型(VARCHAR)，2=整型(存量 Python PG INTEGER)
+	siteCache           atomic.Pointer[siteCacheSnapshot]
+	siteCacheGen        atomic.Uint64
+	siteCacheMu         sync.Mutex
+	userCache           atomic.Pointer[userCacheSnapshot]
+	userCacheGen        atomic.Uint64
+	userCacheMu         sync.Mutex
+	configCache         atomic.Pointer[configCacheSnapshot]
+	configCacheGen      atomic.Uint64
+	configCacheMu       sync.Mutex
+	schedWrites         atomic.Int64
+	pgTVDBIsIntState    atomic.Int32 // 0=未探测，1=非整型(VARCHAR)，2=整型(存量 Python PG INTEGER)
+	pgSiteUserIDColKind atomic.Int32 // 0=未探测，1=非整型(VARCHAR/TEXT)，2=bigint，3=integer，4=smallint
+	pgMsgUserIDColKind  atomic.Int32 // 0=未探测，1=非整型(VARCHAR/TEXT)，2=bigint，3=integer，4=smallint
 }
+
+const (
+	pgColKindUnknown  int32 = 0
+	pgColKindText     int32 = 1
+	pgColKindBigInt   int32 = 2
+	pgColKindInteger  int32 = 3
+	pgColKindSmallInt int32 = 4
+)
 
 // nextSQLToken 从 lowSQL[pos:] 读取下一个轻量 SQL 词元（保留引号剥离与 '.' 分隔符），用于精确识别 DML/DDL 目标表名。
 func nextSQLToken(s string, pos int) (tok string, nextPos int, ok bool) {

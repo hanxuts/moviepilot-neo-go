@@ -967,6 +967,62 @@ func (s *Server) handleReverifySiteAuth(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, APIResponse{Success: res.Success, Message: res.Message, Data: res})
 }
 
+const (
+	errCodeSiteAuthRequired = "site_auth_required"
+)
+
+func (s *Server) siteAuthRequiredData(skippedPrivate int) map[string]any {
+	data := map[string]any{
+		"code":               errCodeSiteAuthRequired,
+		"site_authenticated": false,
+	}
+	if skippedPrivate > 0 {
+		data["skipped_private_sites"] = skippedPrivate
+	}
+	return data
+}
+
+func (s *Server) isSiteAuthBlockedForSearch(ctx context.Context, siteIDs []int64) (bool, int, string) {
+	authenticated, _, _, managed := s.siteAuthSummary(ctx)
+	if !managed || authenticated {
+		return false, 0, ""
+	}
+	if s.deps.SiteChain != nil && s.deps.SiteChain.HasAnyActiveSite(ctx, siteIDs) {
+		return false, 0, ""
+	}
+	skipped := 0
+	if s.deps.SiteChain != nil {
+		skipped = s.deps.SiteChain.CountAuthSkippedSites(ctx, siteIDs, false)
+	}
+	if skipped > 0 {
+		return true, skipped, fmt.Sprintf("尚未完成站点认证，已跳过 %d 个私有站点，请先前往「站点 → 站点配置」完成站点认证", skipped)
+	}
+	return true, 0, "尚未完成站点认证，私有站点检索暂不可用，请先前往「站点 → 站点配置」完成站点认证"
+}
+
+func (s *Server) isTargetSitePublic(ctx context.Context, target string) bool {
+	if s.deps.DB == nil {
+		return false
+	}
+	rows, err := s.deps.DB.ListSites(ctx)
+	if err != nil {
+		return false
+	}
+	normTarget := indexer.NormalizeDomain(target)
+	for _, row := range rows {
+		if fmt.Sprintf("%d", row.ID) == target ||
+			strings.EqualFold(row.Domain, target) ||
+			strings.EqualFold(indexer.NormalizeDomain(firstNonEmptyStr(row.Domain, row.URL)), normTarget) ||
+			strings.EqualFold(row.Name, target) {
+			if s.deps.SiteChain != nil {
+				return s.deps.SiteChain.IsSitePublic(row.Domain, row.URL, row.Public != 0)
+			}
+			return row.Public != 0
+		}
+	}
+	return false
+}
+
 func (s *Server) handleTestSite(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -980,6 +1036,15 @@ func (s *Server) handleTestSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.deps.SiteChain == nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "站点索引器未初始化"})
+		return
+	}
+	isPublic := s.deps.SiteChain.IsSitePublic(site.Domain, site.URL, site.Public != 0)
+	if authenticated, _, _, managed := s.siteAuthSummary(r.Context()); managed && !authenticated && !isPublic {
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: "尚未完成站点认证，私有站点暂无法测活，请先前往「站点 → 站点配置」完成站点认证",
+			Data:    s.siteAuthRequiredData(1),
+		})
 		return
 	}
 	start := time.Now()
@@ -1229,6 +1294,17 @@ func (s *Server) handleSiteUserDataRefresh(w http.ResponseWriter, r *http.Reques
 	if target == "" && req.SiteID > 0 {
 		target = strconv.FormatInt(req.SiteID, 10)
 	}
+	if authenticated, _, _, managed := s.siteAuthSummary(r.Context()); managed && !authenticated {
+		if target == "" || !s.isTargetSitePublic(r.Context(), target) {
+			skipped := s.deps.SiteChain.CountAuthSkippedSites(r.Context(), nil, false)
+			writeJSON(w, http.StatusOK, APIResponse{
+				Success: false,
+				Message: "尚未完成站点认证，暂无法刷新私有站点用户数据，请先前往「站点 → 站点配置」完成站点认证",
+				Data:    s.siteAuthRequiredData(skipped),
+			})
+			return
+		}
+	}
 	start := time.Now()
 	if target != "" {
 		ud, err := s.deps.SiteChain.RefreshSingleUserData(r.Context(), target)
@@ -1292,6 +1368,15 @@ func (s *Server) handleSiteMessagesCheck(w http.ResponseWriter, r *http.Request)
 	target := strings.TrimSpace(req.Domain)
 	if target == "" && req.SiteID > 0 {
 		target = strconv.FormatInt(req.SiteID, 10)
+	}
+	if authenticated, _, _, managed := s.siteAuthSummary(r.Context()); managed && !authenticated {
+		skipped := s.deps.SiteChain.CountAuthSkippedSites(r.Context(), nil, false)
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: "尚未完成站点认证，暂无法巡检私有站点站内信，请先前往「站点 → 站点配置」完成站点认证",
+			Data:    s.siteAuthRequiredData(skipped),
+		})
+		return
 	}
 	start := time.Now()
 	report, err := s.deps.SiteChain.CheckUnreadMessages(r.Context(), target, 4)
@@ -1996,7 +2081,16 @@ func (s *Server) executeSyncSearch(w http.ResponseWriter, r *http.Request, media
 		writeJSON(w, http.StatusOK, APIResponse{Success: true, Data: []any{}})
 		return
 	}
-	items, err := s.deps.SearchChain.SearchStream(r.Context(), s.buildSearchParams(r, mediaID), nil)
+	params := s.buildSearchParams(r, mediaID)
+	if blocked, skipped, msg := s.isSiteAuthBlockedForSearch(r.Context(), params.SiteIDs); blocked {
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: msg,
+			Data:    s.siteAuthRequiredData(skipped),
+		})
+		return
+	}
+	items, err := s.deps.SearchChain.SearchStream(r.Context(), params, nil)
 	if err != nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error(), Data: []any{}})
 		return
@@ -2037,8 +2131,15 @@ func (s *Server) executeSSESearch(w http.ResponseWriter, r *http.Request, mediaI
 		emit("done", map[string]any{"total": 0})
 		return
 	}
+	params := s.buildSearchParams(r, mediaID)
+	if blocked, skipped, msg := s.isSiteAuthBlockedForSearch(r.Context(), params.SiteIDs); blocked {
+		errPayload := s.siteAuthRequiredData(skipped)
+		errPayload["message"] = msg
+		emit("error", errPayload)
+		return
+	}
 	doneEmitted := false
-	items, err := s.deps.SearchChain.SearchStream(r.Context(), s.buildSearchParams(r, mediaID), func(ev indexer.SearchSSEEvent) {
+	items, err := s.deps.SearchChain.SearchStream(r.Context(), params, func(ev indexer.SearchSSEEvent) {
 		if ev.Event == indexer.SSEEventDone {
 			doneEmitted = true
 		}

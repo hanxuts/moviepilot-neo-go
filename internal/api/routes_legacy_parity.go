@@ -3402,6 +3402,21 @@ func (s *Server) handleSiteResource(w http.ResponseWriter, r *http.Request) {
 		writeDetailError(w, http.StatusNotFound, "站点不存在")
 		return
 	}
+	isPublic := site.Public != 0
+	if s.deps.SiteChain != nil {
+		isPublic = s.deps.SiteChain.IsSitePublic(site.Domain, site.URL, site.Public != 0)
+	}
+	if authenticated, _, _, managed := s.siteAuthSummary(ctx); managed && !authenticated && !isPublic {
+		msg := "尚未完成站点认证，暂无法浏览私有站点资源，请先前往「站点 → 站点配置」完成站点认证"
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"success":            false,
+			"code":               errCodeSiteAuthRequired,
+			"site_authenticated": false,
+			"detail":             msg,
+			"message":            msg,
+		})
+		return
+	}
 
 	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
 	cat := strings.TrimSpace(r.URL.Query().Get("cat"))
@@ -3675,7 +3690,7 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 
 	flatFiles := make([]map[string]any, 0)
 	if s.deps.DB != nil {
-		// 1. 汇总 transferhistory（关联 strm_record）
+		// 1. 汇总 transferhistory（经路径一致性校验关联 strm_record，防止 1:N 重复与串号）
 		var thWhere string
 		var thArgs []any
 		if sub.TMDBID > 0 {
@@ -3685,64 +3700,94 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 			thWhere = `t.title = ? AND t.status = ?`
 			thArgs = []any{sub.Name, true}
 		}
-		thQuery := `SELECT COALESCE(t.src,''), COALESCE(t.dest,''), COALESCE(t.dest_storage,'local'),
-			COALESCE(t.seasons,''), COALESCE(t.episodes,''), COALESCE(t.downloader,''), COALESCE(t.download_hash,''),
-			COALESCE(s.strm_path,''), COALESCE(s.cloud_path,'')
+		thQuery := `SELECT t.id, COALESCE(t.src,''), COALESCE(t.dest,''), COALESCE(t.dest_storage,'local'), t.dest_fileitem,
+			COALESCE(t.seasons,''), COALESCE(t.episodes,''), COALESCE(t.downloader,''), COALESCE(t.download_hash,'')
 			FROM transferhistory t
-			LEFT JOIN strm_record s ON s.transfer_id = t.id
 			WHERE ` + thWhere + ` ORDER BY t.id DESC`
+		type subTransferRow struct {
+			id           int64
+			src          string
+			dest         string
+			destStorage  string
+			destFileItem string
+			seasonsRaw   string
+			episodesRaw  string
+			dlName       string
+			dlHash       string
+		}
+		var thRows []subTransferRow
+		var thKeys []db.TransferHistoryStrmKey
 		if rows, qerr := s.deps.DB.Query(ctx, thQuery, thArgs...); qerr == nil {
-			defer rows.Close()
 			for rows.Next() {
-				var src, dest, destStorage, seasonsRaw, episodesRaw, dlName, dlHash, strmPath, cloudPath string
-				if rows.Scan(&src, &dest, &destStorage, &seasonsRaw, &episodesRaw, &dlName, &dlHash, &strmPath, &cloudPath) != nil {
+				var r subTransferRow
+				var destItemRaw sql.NullString
+				if rows.Scan(&r.id, &r.src, &r.dest, &r.destStorage, &destItemRaw, &r.seasonsRaw, &r.episodesRaw, &r.dlName, &r.dlHash) != nil {
 					continue
 				}
-				if destStorage == "" {
-					destStorage = "local"
+				if r.destStorage == "" {
+					r.destStorage = "local"
 				}
-				epNums := []int{1}
-				if sub.Type != domain.MediaTypeMovie {
-					seasons := parseNumberRangeString(seasonsRaw, true)
-					if len(seasons) > 0 && !containsInt(seasons, targetSeason) {
-						continue
-					}
-					parsedEps := parseNumberRangeString(episodesRaw, false)
-					if len(parsedEps) == 0 {
-						continue
-					}
-					epNums = parsedEps
+				r.destFileItem = destItemRaw.String
+				thRows = append(thRows, r)
+				thKeys = append(thKeys, db.TransferHistoryStrmKey{
+					ID:           r.id,
+					Status:       true,
+					Dest:         r.dest,
+					DestStorage:  r.destStorage,
+					DestFileItem: r.destFileItem,
+					Src:          r.src,
+				})
+			}
+			_ = rows.Close()
+		}
+		matchedStrms, _ := s.deps.DB.BatchFindMatchedStrmByTransferHistory(ctx, thKeys)
+		for _, r := range thRows {
+			epNums := []int{1}
+			if sub.Type != domain.MediaTypeMovie {
+				seasons := parseNumberRangeString(r.seasonsRaw, true)
+				if len(seasons) > 0 && !containsInt(seasons, targetSeason) {
+					continue
 				}
-				libPath := dest
-				if strmPath != "" {
-					libPath = strmPath
-				} else if cloudPath != "" && libPath == "" {
-					libPath = cloudPath
+				parsedEps := parseNumberRangeString(r.episodesRaw, false)
+				if len(parsedEps) == 0 {
+					continue
 				}
-				for _, ep := range epNums {
-					slot := ensureEp(ep)
-					if src != "" {
-						slot.Download = append(slot.Download, subscribeDownloadFileView{
-							Downloader: dlName,
-							Hash:       dlHash,
-							FilePath:   src,
-						})
-					}
-					if libPath != "" {
-						slot.Library = append(slot.Library, subscribeLibraryFileView{
-							Storage:  destStorage,
-							FilePath: libPath,
-						})
-					}
-					flatFiles = append(flatFiles, map[string]any{
-						"episode":  ep,
-						"src":      src,
-						"dest":     libPath,
-						"storage":  destStorage,
-						"status":   "transferred",
-						"hash":     dlHash,
+				epNums = parsedEps
+			}
+			var strmPath, cloudPath string
+			if rec := matchedStrms[r.id]; rec != nil {
+				strmPath = rec.StrmPath
+				cloudPath = rec.CloudPath
+			}
+			libPath := r.dest
+			if strmPath != "" {
+				libPath = strmPath
+			} else if cloudPath != "" && libPath == "" {
+				libPath = cloudPath
+			}
+			for _, ep := range epNums {
+				slot := ensureEp(ep)
+				if r.src != "" {
+					slot.Download = append(slot.Download, subscribeDownloadFileView{
+						Downloader: r.dlName,
+						Hash:       r.dlHash,
+						FilePath:   r.src,
 					})
 				}
+				if libPath != "" {
+					slot.Library = append(slot.Library, subscribeLibraryFileView{
+						Storage:  r.destStorage,
+						FilePath: libPath,
+					})
+				}
+				flatFiles = append(flatFiles, map[string]any{
+					"episode": ep,
+					"src":     r.src,
+					"dest":    libPath,
+					"storage": r.destStorage,
+					"status":  "transferred",
+					"hash":    r.dlHash,
+				})
 			}
 		}
 

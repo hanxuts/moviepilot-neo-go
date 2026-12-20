@@ -506,7 +506,7 @@ func NewPluginCapabilities(
 	return pluginhost.Capabilities{
 		KV:             &pluginKVAdapter{db: database},
 		Config:         &pluginConfigAdapter{db: database},
-		Downloader:     &pluginDownloaderAdapter{dl: dl},
+		Downloader:     &pluginDownloaderAdapter{dl: dl, subChain: subChain},
 		TransferSafety: pluginhost.DomainTransferSafetyAdapter{Checker: database},
 		EmbyUsers:      &pluginEmbyUserAdapter{ms: ms, db: database},
 		LocalUsers:     &pluginLocalUserAdapter{db: database},
@@ -595,7 +595,24 @@ func (a *pluginConfigAdapter) DeletePluginConfig(ctx context.Context, pluginID s
 	return a.db.DeleteConfig(ctx, "PluginConfig:"+pluginID)
 }
 
-type pluginDownloaderAdapter struct{ dl *downloader.MultiManager }
+type pluginDownloaderAdapter struct {
+	mu       sync.RWMutex
+	dl       *downloader.MultiManager
+	subChain *chain.SubscribeChain
+}
+
+func (a *pluginDownloaderAdapter) setSubChain(subChain *chain.SubscribeChain) {
+	a.mu.Lock()
+	a.subChain = subChain
+	a.mu.Unlock()
+}
+
+func (a *pluginDownloaderAdapter) getSubChain() *chain.SubscribeChain {
+	a.mu.RLock()
+	sc := a.subChain
+	a.mu.RUnlock()
+	return sc
+}
 
 func (a *pluginDownloaderAdapter) ListDownloaders(ctx context.Context) ([]pluginsdk.DownloaderSnapshot, error) {
 	if a.dl == nil {
@@ -678,15 +695,30 @@ func (a *pluginDownloaderAdapter) DeleteTorrent(ctx context.Context, req plugins
 	if a.dl == nil {
 		return false, "下载器未初始化", nil
 	}
-	drv, err := a.dl.Get(req.Downloader)
+	normHash := downloader.NormalizeHash(req.Hash)
+	if len(downloader.TorrentHashCandidates(normHash)) == 0 {
+		return false, "非法的下载任务 hash", nil
+	}
+	drv, err := a.dl.Get(strings.TrimSpace(req.Downloader))
 	if err != nil || drv == nil {
 		return false, "未找到下载器: " + req.Downloader, nil
 	}
-	res, err := drv.RemoveTorrents(ctx, []string{req.Hash}, req.DeleteFiles)
+	matchedItem, targetHash, found, lerr := findTorrentInDriver(ctx, drv, normHash)
+	if lerr != nil {
+		return false, lerr.Error(), lerr
+	}
+	if !found {
+		return false, "下载任务不存在: " + normHash, nil
+	}
+	res, err := drv.RemoveTorrents(ctx, []string{targetHash}, req.DeleteFiles)
 	if err != nil {
 		return false, err.Error(), err
 	}
-	return res != nil && res.DeletedCount > 0, "ok", nil
+	deleted := res != nil && res.DeletedCount > 0
+	if deleted {
+		releaseSubscribeLeasesForTorrent(a.getSubChain(), normHash, targetHash, matchedItem)
+	}
+	return deleted, "ok", nil
 }
 
 type pluginLocalUserAdapter struct{ db *db.DB }
@@ -973,6 +1005,9 @@ func BindPluginSubscribeChain(caps pluginhost.Capabilities, subChain *chain.Subs
 		adapter.chain = subChain
 		adapter.mu.Unlock()
 	}
+	if dlAdapter, ok := caps.Downloader.(*pluginDownloaderAdapter); ok && dlAdapter != nil {
+		dlAdapter.setSubChain(subChain)
+	}
 }
 
 func (a *pluginSubscribeAdapter) ListSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error) {
@@ -1181,6 +1216,7 @@ func (a *pluginSubscribeAdapter) AddSubscribe(ctx context.Context, req pluginsdk
 		ReplaceOldOnUpgrade: req.ReplaceOldOnUpgrade,
 		SearchIMDBID:        req.SearchIMDBID,
 		SkipLibraryCheck:    req.SkipLibraryCheck,
+		SkipNotify:          req.SkipNotify,
 		UserNote:            strings.TrimSpace(req.UserNote),
 		EpisodeGroup:        epGroup,
 		State:               chain.SubscribeStateNew,
@@ -2191,6 +2227,13 @@ func (a *mcpSubscribeAdapter) Add(ctx context.Context, username string, args map
 		}
 		rec.SearchIMDBID = b
 	}
+	if rawSN, exists := args["skip_notify"]; exists && rawSN != nil {
+		b, ok := mcpArgBool(rawSN)
+		if !ok {
+			return 0, "skip_notify 必须为布尔值或 0/1", errors.New("skip_notify 必须为布尔值或 0/1")
+		}
+		rec.SkipNotify = b
+	}
 	if v, ok := args["custom_words"].(string); ok {
 		rec.CustomWords = v
 	}
@@ -2572,35 +2615,132 @@ func (a *mcpDownloadAdapter) List(ctx context.Context, dlName string) ([]mcp.Dow
 	return out, nil
 }
 
+// findTorrentInDriver 在单个下载器实例中按规范化 InfoHash（兼容 BEP-52 Hybrid/v2 候选）精确定位真实存在的种子及其索引 Hash。
+// 首轮按 Hashes 候选列表走 O(1) 过滤；若无错但未命中（如 qBittorrent 5.2.0 对 Hybrid 种子仅按 v2 截断主 hash 索引，
+// 传 40 位 infohash_v1 服务端会返回空数组），则回退执行一次全量 ListTorrents 并遍历 MatchTorrentByHash 匹配 Hash/InfoHashV1/InfoHashV2。
+func findTorrentInDriver(ctx context.Context, drv downloader.Downloader, rawHash string) (downloader.TorrentItem, string, bool, error) {
+	cands := downloader.TorrentHashCandidates(rawHash)
+	if drv == nil || len(cands) == 0 {
+		return downloader.TorrentItem{}, "", false, nil
+	}
+	torrents, err := drv.ListTorrents(ctx, downloader.ListFilter{Hashes: cands})
+	if err != nil {
+		return downloader.TorrentItem{}, "", false, err
+	}
+	for _, t := range torrents {
+		if targetHash, ok := downloader.MatchTorrentByHash(t, rawHash); ok {
+			return t, targetHash, true, nil
+		}
+	}
+	allTorrents, err := drv.ListTorrents(ctx, downloader.ListFilter{})
+	if err != nil {
+		return downloader.TorrentItem{}, "", false, err
+	}
+	for _, t := range allTorrents {
+		if targetHash, ok := downloader.MatchTorrentByHash(t, rawHash); ok {
+			return t, targetHash, true, nil
+		}
+	}
+	return downloader.TorrentItem{}, "", false, nil
+}
+
+// releaseSubscribeLeasesForTorrent 释放入参 hash、真实索引 targetHash 及 Hybrid v1/v2 关联 hash 上的全部订阅在途租约。
+func releaseSubscribeLeasesForTorrent(subChain *chain.SubscribeChain, inputHash, targetHash string, item downloader.TorrentItem) {
+	if subChain == nil {
+		return
+	}
+	rawList := []string{inputHash, targetHash, item.Hash, item.InfoHashV1, item.InfoHashV2}
+	if v2 := downloader.NormalizeHash(item.InfoHashV2); len(v2) == 64 {
+		rawList = append(rawList, v2[:40])
+	}
+	if in := downloader.NormalizeHash(inputHash); len(in) == 64 {
+		rawList = append(rawList, in[:40])
+	}
+	seen := make(map[string]struct{}, len(rawList))
+	for _, raw := range rawList {
+		nh := downloader.NormalizeHash(raw)
+		if nh == "" {
+			continue
+		}
+		if _, dup := seen[nh]; dup {
+			continue
+		}
+		seen[nh] = struct{}{}
+		subChain.ReleaseLeasesByHash(nh)
+	}
+}
+
 func (a *mcpDownloadAdapter) Control(ctx context.Context, hash, action, dlName string) (bool, error) {
 	if a.deps.Downloader == nil {
 		return false, errors.New("下载器未初始化")
 	}
-	names := a.deps.Downloader.ListNames()
-	if dlName != "" {
-		names = []string{dlName}
+	normHash := downloader.NormalizeHash(hash)
+	if len(downloader.TorrentHashCandidates(normHash)) == 0 {
+		return false, errors.New("非法的下载任务 hash")
 	}
+	normAction := strings.ToLower(strings.TrimSpace(action))
+	switch normAction {
+	case "start", "resume", "stop", "pause", "delete", "remove":
+	default:
+		return false, fmt.Errorf("不支持的下载控制操作: %s", strings.TrimSpace(action))
+	}
+
+	targetDL := strings.TrimSpace(dlName)
+	names := a.deps.Downloader.ListNames()
+	if targetDL != "" {
+		if _, err := a.deps.Downloader.Get(targetDL); err != nil {
+			return false, fmt.Errorf("下载器实例不存在: %s", targetDL)
+		}
+		names = []string{targetDL}
+	}
+
+	availableDrivers := 0
+	foundHash := false
+	var lastOpErr error
 	for _, n := range names {
 		drv, err := a.deps.Downloader.Get(n)
 		if err != nil || drv == nil {
 			continue
 		}
-		switch strings.ToLower(action) {
+		availableDrivers++
+		matchedItem, targetHash, found, lerr := findTorrentInDriver(ctx, drv, normHash)
+		if lerr != nil {
+			lastOpErr = lerr
+			continue
+		}
+		if !found {
+			continue
+		}
+		foundHash = true
+		switch normAction {
 		case "start", "resume":
-			if err := drv.StartTorrents(ctx, []string{hash}); err == nil {
-				return true, nil
-			}
+			err = drv.StartTorrents(ctx, []string{targetHash})
 		case "stop", "pause":
-			if err := drv.StopTorrents(ctx, []string{hash}); err == nil {
-				return true, nil
-			}
+			err = drv.StopTorrents(ctx, []string{targetHash})
 		case "delete", "remove":
-			if _, err := drv.RemoveTorrents(ctx, []string{hash}, false); err == nil {
-				return true, nil
+			_, err = drv.RemoveTorrents(ctx, []string{targetHash}, false)
+			if err == nil {
+				releaseSubscribeLeasesForTorrent(a.deps.SubscribeChain, normHash, targetHash, matchedItem)
 			}
 		}
+		if err == nil {
+			return true, nil
+		}
+		lastOpErr = err
 	}
-	return false, errors.New("操作未命中任何下载器任务")
+	if !foundHash {
+		if availableDrivers == 0 && lastOpErr == nil {
+			return false, errors.New("没有可用的下载器实例")
+		}
+		if lastOpErr == nil {
+			return false, fmt.Errorf("下载任务不存在: %s", normHash)
+		}
+		return false, lastOpErr
+	}
+	if lastOpErr != nil {
+		return false, lastOpErr
+	}
+	return false, errors.New("操作下载任务失败")
 }
 
 func decodeMCPTorrentContent(raw string) ([]byte, error) {

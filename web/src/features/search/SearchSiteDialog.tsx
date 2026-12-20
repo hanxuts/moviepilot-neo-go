@@ -289,7 +289,7 @@ export function SearchSiteDialog({
                 extra: (
                   <span
                     className={cn(
-                      'px-1.5 h-[16px] rounded-[4px] text-[11px] tabular-nums inline-flex items-center',
+                      'px-1.5 h-[16px] rounded-[4px] mp-text-ui tabular-nums inline-flex items-center',
                       ruleMode === 'none'
                         ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
                         : 'bg-[var(--tile-bg)] text-[var(--fg-muted)]',
@@ -307,7 +307,7 @@ export function SearchSiteDialog({
           <div key={`search-site-tab-${activeTab}`} className="mp-anim-tab-in">
           {activeTab === 'sites' ? (
             sitesLoading ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {Array.from({ length: 6 }).map((_, idx) => (
                   <Skeleton key={idx} className="h-10 w-full rounded-[9px]" />
                 ))}
@@ -424,13 +424,13 @@ export function SearchSiteDialog({
                     <span>本次搜索不启用任何过滤规则</span>
                   </div>
                   <p className="text-xs text-[var(--fg-muted)] leading-5">
-                    将携带 <code className="font-mono text-[11px]">rule_groups=none</code> 检索站点并原样展示全部命中结果，便于排查冷门资源。
+                    将携带 <code className="font-mono mp-text-ui">rule_groups=none</code> 检索站点并原样展示全部命中结果，便于排查冷门资源。
                   </p>
                 </div>
               )}
 
               {ruleMode === 'custom' && (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {rulesQuery.isLoading ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {Array.from({ length: 3 }).map((_, i) => (
@@ -459,7 +459,7 @@ export function SearchSiteDialog({
                           >
                             <span className="inline-flex items-center gap-2 min-w-0">
                               {checked ? (
-                                <span className="h-[18px] w-[18px] rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0">
+                                <span className="h-[18px] w-[18px] rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold tabular-nums inline-flex items-center justify-center shrink-0">
                                   {seq + 1}
                                 </span>
                               ) : (

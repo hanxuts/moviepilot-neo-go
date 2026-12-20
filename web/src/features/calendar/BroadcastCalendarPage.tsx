@@ -247,7 +247,7 @@ function CalendarPoster({
         >
           <Tv className="h-4 w-4 opacity-60" />
           {!showImg && initialChar && (
-            <span className="text-[11px] font-semibold tracking-wider opacity-70">{initialChar}</span>
+            <span className="mp-text-ui font-semibold tracking-wider opacity-70">{initialChar}</span>
           )}
         </div>
       )}
@@ -294,7 +294,7 @@ function SchedulePosterCard({
   return (
     <article
       className={cn(
-        'group relative rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] p-2.5 flex items-center gap-3.5 overflow-hidden min-w-0 transition-all duration-150 ease-linear',
+        'group relative rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] p-3 flex items-center gap-3 overflow-hidden min-w-0 transition-[background-color,border-color,box-shadow] duration-150 ease-linear',
         'hover:border-[var(--border-strong)] hover:[box-shadow:var(--card-hover-shadow)] hover:-translate-y-0.5 focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/40',
       )}
     >
@@ -375,12 +375,12 @@ function SchedulePosterCard({
 
         <div className="flex items-center gap-1.5 flex-wrap">
           {item.episodeBadge && (
-            <span className="inline-flex items-center w-fit h-[22px] px-2 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] text-[11px] font-semibold tracking-tight tabular-nums">
+            <span className="inline-flex items-center w-fit h-[22px] px-2 rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-semibold tracking-tight tabular-nums">
               {item.episodeBadge}
             </span>
           )}
           {trackingStatus && (
-            <Badge tone={trackingStatus.tone} className="h-[22px] text-[11px]">
+            <Badge tone={trackingStatus.tone} className="h-[22px] mp-text-ui">
               {trackingStatus.label}
             </Badge>
           )}
@@ -631,23 +631,18 @@ export function BroadcastCalendarPage() {
     <div className="space-y-5">
       {/* 极简顶栏：20px PageTitle + 7 天汇总 + 刷新按钮 */}
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-          <span className="h-9 w-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
-            <CalendarDays className="h-[18px] w-[18px]" />
-          </span>
-          <div className="flex items-baseline gap-2.5 min-w-0 flex-wrap">
-            <PageTitle visible className="truncate">
-              播出日历
-            </PageTitle>
-            {!isLoadingInitial && !calendarQuery.isError && (
-              <span
-                data-testid="calendar-summary"
-                className="text-xs text-[var(--fg-muted)] tabular-nums"
-              >
-                今日 {todayCount} 部 · 7 天共 {totalScheduledSlots} 部
-              </span>
-            )}
-          </div>
+        <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
+          <PageTitle visible className="truncate">
+            播出日历
+          </PageTitle>
+          {!isLoadingInitial && !calendarQuery.isError && (
+            <span
+              data-testid="calendar-summary"
+              className="text-xs text-[var(--fg-muted)] tabular-nums"
+            >
+              今日 {todayCount} 部 · 7 天共 {totalScheduledSlots} 部
+            </span>
+          )}
         </div>
 
         <Button
@@ -683,7 +678,7 @@ export function BroadcastCalendarPage() {
       {/* 7 天周历胶囊导航条（保留顶部留白防止悬停上移裁边） */}
       {isLoadingInitial ? (
         <div className="space-y-5">
-          <div className="flex sm:grid sm:grid-cols-7 gap-2 sm:gap-2.5 overflow-x-auto sm:overflow-visible mp-no-scrollbar">
+          <div className="flex sm:grid sm:grid-cols-7 gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible mp-no-scrollbar">
             {Array.from({ length: 7 }).map((_, i) => (
               <Skeleton key={i} className="h-[92px] min-w-[92px] flex-1 sm:min-w-0 w-full rounded-xl shrink-0" />
             ))}
@@ -717,7 +712,7 @@ export function BroadcastCalendarPage() {
                   }
                 : undefined
             }
-            className="flex sm:grid sm:grid-cols-7 gap-2 sm:gap-2.5 overflow-x-auto sm:overflow-visible pt-1 -mt-1 pb-2 -mb-1 px-0.5 -mx-0.5 sm:px-0 sm:mx-0 mp-no-scrollbar"
+            className="flex sm:grid sm:grid-cols-7 gap-2 sm:gap-3 overflow-x-auto sm:overflow-visible pt-1 -mt-1 pb-2 -mb-1 px-0.5 -mx-0.5 sm:px-0 sm:mx-0 mp-no-scrollbar"
           >
             {weekDays.map((day, idx) => {
               const isSelected = selectedDayKey === day.dateKey
@@ -738,7 +733,7 @@ export function BroadcastCalendarPage() {
                   onFocus={() => setFocusedTabIdx(idx)}
                   onClick={() => handleSelectDay(day.dateKey, idx)}
                   className={cn(
-                    'relative min-w-[92px] flex-1 sm:min-w-0 rounded-xl px-3 py-3 flex flex-col items-center justify-between gap-2 border transition-all duration-150 ease-linear cursor-pointer select-none overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]',
+                    'relative min-w-[92px] flex-1 sm:min-w-0 rounded-xl px-3 py-3 flex flex-col items-center justify-between gap-2 border transition-[background-color,border-color,color,box-shadow] duration-150 ease-linear cursor-pointer select-none overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]',
                     isSelected
                       ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)]'
                       : day.isToday
@@ -768,17 +763,17 @@ export function BroadcastCalendarPage() {
                       {day.primaryLabel}
                     </span>
                     {(day.isToday || day.isTomorrow) && (
-                      <span className="hidden md:inline text-[11px] font-medium text-[var(--fg-secondary)]">
+                      <span className="hidden md:inline mp-text-ui font-medium text-[var(--fg-secondary)]">
                         {day.weekdayLabel}
                       </span>
                     )}
                   </div>
 
                   <div className="flex items-baseline gap-0.5 tabular-nums">
-                    <span className="text-[11px] font-medium text-[var(--fg-muted)]">{day.monthNum}月</span>
+                    <span className="mp-text-ui font-medium text-[var(--fg-muted)]">{day.monthNum}月</span>
                     <span
                       className={cn(
-                        'text-[21px] font-bold tracking-[-0.03em] leading-none',
+                        'text-[20px] font-bold tracking-[-0.03em] leading-none',
                         isSelected || day.isToday
                           ? 'text-[var(--fg-primary)]'
                           : isEmptyDay
@@ -793,7 +788,7 @@ export function BroadcastCalendarPage() {
                   {count > 0 ? (
                     <span
                       className={cn(
-                        'inline-flex items-center justify-center h-[20px] min-w-[40px] px-2 rounded-full text-[11px] font-semibold tabular-nums',
+                        'inline-flex items-center justify-center h-[20px] min-w-[40px] px-2 rounded-full mp-text-ui font-semibold tabular-nums',
                         isSelected
                           ? 'bg-[var(--accent-primary)] text-[var(--accent-fg)]'
                           : day.isToday
@@ -804,7 +799,7 @@ export function BroadcastCalendarPage() {
                       {count} 部
                     </span>
                   ) : (
-                    <span className="inline-flex items-center justify-center h-[20px] px-2 text-[11px] text-[var(--fg-muted)]">
+                    <span className="inline-flex items-center justify-center h-[20px] px-2 mp-text-ui text-[var(--fg-muted)]">
                       无更新
                     </span>
                   )}

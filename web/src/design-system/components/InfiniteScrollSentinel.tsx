@@ -98,7 +98,7 @@ export function InfiniteScrollSentinel({
       ) : loadedCount > 0 ? (
         <div className="flex items-center gap-3 w-full max-w-xs">
           <span className="h-px flex-1 bg-[var(--mp-hairline)]" />
-          <span className="text-[11.5px] text-[var(--fg-muted)] tabular-nums shrink-0">
+          <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
             已展示全部 {loadedCount} 项
           </span>
           <span className="h-px flex-1 bg-[var(--mp-hairline)]" />

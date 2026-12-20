@@ -225,7 +225,7 @@ function CompactMultiCombobox({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <div className="block text-xs font-medium text-[var(--fg-secondary)]">{label}</div>
-        <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+        <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
           {selected.length > 0 ? `已选 ${selected.length}/${options.length}` : `共 ${options.length} ${unit}`}
         </span>
       </div>
@@ -257,15 +257,15 @@ function CompactMultiCombobox({
                       return (
                         <span
                           key={val}
-                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
+                          className="inline-flex items-center gap-1 h-[22px] px-2 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] max-w-full"
                         >
-                          {ordered && <span className="text-[11px] tabular-nums opacity-80">{idx + 1}.</span>}
+                          {ordered && <span className="mp-text-ui tabular-nums opacity-80">{idx + 1}.</span>}
                           <span className="truncate">{text}</span>
                         </span>
                       )
                     })}
                     {overflowCount > 0 && (
-                      <span className="inline-flex items-center h-[22px] px-1.5 rounded-md text-[11px] tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+                      <span className="inline-flex items-center h-[22px] px-1.5 rounded-md mp-text-ui tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
                         +{overflowCount}
                       </span>
                     )}
@@ -288,7 +288,7 @@ function CompactMultiCombobox({
               title={`清空${label}`}
               aria-label={`清空${label}`}
               onClick={() => onChange([])}
-              className="h-6 w-6 rounded hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              className="h-6 w-6 rounded-md hover:bg-[var(--tile-hover-bg)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
             >
               <X className="h-3 w-3" />
             </button>
@@ -317,7 +317,7 @@ function CompactMultiCombobox({
               <button
                 type="button"
                 onClick={() => onChange(options.map(o => o.value))}
-                className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                className="px-2 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
               >
                 全选
               </button>
@@ -326,7 +326,7 @@ function CompactMultiCombobox({
                   key={preset.label}
                   type="button"
                   onClick={() => onChange(preset.values)}
-                  className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                  className="px-2 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
                 >
                   {preset.label}
                 </button>
@@ -335,7 +335,7 @@ function CompactMultiCombobox({
                 <button
                   type="button"
                   onClick={() => onChange([])}
-                  className="ml-auto px-1.5 py-0.5 rounded-md text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                  className="ml-auto px-1.5 py-0.5 rounded-md mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
                 >
                   清空
                 </button>
@@ -351,7 +351,7 @@ function CompactMultiCombobox({
               groupedOptions.map(group => (
                 <div key={group.name || '__default__'} className="space-y-0.5">
                   {group.name && (
-                    <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[var(--fg-muted)] flex items-center justify-between">
+                    <div className="px-2 pt-1.5 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)] flex items-center justify-between">
                       <span>{group.name}</span>
                       <span className="tabular-nums">{group.items.length}</span>
                     </div>
@@ -386,19 +386,19 @@ function CompactMultiCombobox({
                           {opt.status && <StatusDot status={opt.status} />}
                           <span className="truncate">{opt.label}</span>
                           {opt.badge && (
-                            <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--tile-bg)] text-[var(--fg-muted)] shrink-0">
+                            <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--tile-bg)] text-[var(--fg-muted)] shrink-0">
                               {opt.badge}
                             </span>
                           )}
                         </span>
                         <span className="inline-flex items-center gap-1.5 shrink-0">
                           {opt.meta && (
-                            <span className="text-[11px] text-[var(--fg-muted)] max-w-[110px] truncate mp-privacy">
+                            <span className="mp-text-ui text-[var(--fg-muted)] max-w-[110px] truncate mp-privacy">
                               {opt.meta}
                             </span>
                           )}
                           {ordered && active && (
-                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums">
+                            <span className="mp-text-ui px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold tabular-nums">
                               #{orderIdx + 1}
                             </span>
                           )}
@@ -411,7 +411,7 @@ function CompactMultiCombobox({
             )}
           </div>
 
-          <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--fg-muted)]">
+          <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between mp-text-ui text-[var(--fg-muted)]">
             <span>{selected.length > 0 ? `已选 ${selected.length} ${unit}` : placeholder}</span>
             <button
               type="button"
@@ -460,7 +460,7 @@ function SwitchRow({
         <label htmlFor={switchId} className="block text-xs font-medium text-[var(--fg-primary)] cursor-pointer select-none">
           {label}
         </label>
-        {hint && <div className="mt-0.5 text-[11px] text-[var(--fg-muted)] leading-4">{hint}</div>}
+        {hint && <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-4">{hint}</div>}
       </div>
       <Switch id={switchId} aria-label={label} checked={checked} onCheckedChange={onChange} className="shrink-0" />
     </div>
@@ -752,7 +752,7 @@ export function WorkflowActionForm({
                 className="font-mono text-xs mp-privacy"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label htmlFor={`${idPrefix}-rss-timeout`}>请求超时（秒）</Label>
                 <NumberInput
@@ -946,7 +946,7 @@ export function WorkflowActionForm({
               unit="组"
               ordered
             />
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label htmlFor={`${idPrefix}-filter-quality`}>质量正则（可选）</Label>
                 <Input
@@ -998,7 +998,7 @@ export function WorkflowActionForm({
                 className="font-mono text-xs"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label htmlFor={`${idPrefix}-filter-size`}>体积区间 (MB)</Label>
                 <Input
@@ -1048,7 +1048,7 @@ export function WorkflowActionForm({
                 className="font-mono text-xs mp-privacy"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label htmlFor={`${idPrefix}-dl-labels`}>种子标签（逗号分隔）</Label>
                 <Input
@@ -1163,7 +1163,7 @@ export function WorkflowActionForm({
                 ]}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label htmlFor={`${idPrefix}-filter-media-vote`}>最低评分（0-10）</Label>
                 <NumberInput
@@ -1448,7 +1448,7 @@ export function WorkflowActionForm({
             <Code2 className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
             <span>高级参数 JSON</span>
             {advancedJsonError && (
-              <span className="px-1.5 py-[1px] rounded text-[11px] font-medium bg-[var(--status-err-soft)] text-[var(--status-err)]">
+              <span className="px-1.5 py-[1px] rounded-md mp-text-ui font-medium bg-[var(--status-err-soft)] text-[var(--status-err)]">
                 语法有误
               </span>
             )}
@@ -1464,7 +1464,7 @@ export function WorkflowActionForm({
         {advancedOpen && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor={`${idPrefix}-advanced-json`} className="mb-0 text-[11px] text-[var(--fg-muted)]">
+              <Label htmlFor={`${idPrefix}-advanced-json`} className="mb-0 mp-text-ui text-[var(--fg-muted)]">
                 原始节点参数对象（自动双向同步）
               </Label>
               <button
@@ -1476,7 +1476,7 @@ export function WorkflowActionForm({
                     setAdvancedJsonDraft(stringifyJsonObject(res.parsed))
                   }
                 }}
-                className="text-[11px] text-[var(--accent-text)] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                className="mp-text-ui text-[var(--accent-text)] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
               >
                 格式化
               </button>

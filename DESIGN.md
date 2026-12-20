@@ -25,6 +25,12 @@ colors:
   status-err-solid: "#DC2626"
   cinema-stage: "#10121A"
 typography:
+  display-hero:
+    fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
+    fontSize: "24px"
+    fontWeight: 700
+    lineHeight: 1.33
+    letterSpacing: "-0.02em"
   headline:
     fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
     fontSize: "20px"
@@ -39,9 +45,9 @@ typography:
     letterSpacing: "-0.01em"
   section-title:
     fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
-    fontSize: "13.5px"
+    fontSize: "14px"
     fontWeight: 600
-    lineHeight: 1.48
+    lineHeight: 1.43
     letterSpacing: "-0.01em"
   body:
     fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
@@ -53,7 +59,13 @@ typography:
     fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
     fontSize: "12px"
     fontWeight: 500
-    lineHeight: 1.35
+    lineHeight: 1.5
+    letterSpacing: "0em"
+  micro-ui:
+    fontFamily: "\"Inter\", \"Noto Sans SC\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
+    fontSize: "11px"
+    fontWeight: 500
+    lineHeight: 1.45
     letterSpacing: "0em"
   mono:
     fontFamily: "\"SF Mono\", \"Cascadia Mono\", \"Cascadia Code\", Menlo, Consolas, \"Liberation Mono\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", ui-monospace, monospace"
@@ -196,11 +208,13 @@ MoviePilot Neo 的界面是为长时间高密度 NAS 影音运维打造的哑光
 **Character:** 高可读、零装饰性的现代无衬线技术字阶；中文排布紧致平稳，数字与路径日志具备精准对齐感。
 
 ### Hierarchy
-- **Headline (`headline`)**：半粗 `600`、`20px`、行高 `28px (1.4)`、字距 `-0.02em` —— 用于 `PageHeader` 与可见 `PageTitle` 的主页面 `<h1>`。
+- **Display Hero (`display-hero` / `.mp-type-hero`)**：粗体 `700`、`24px`、行高 `32px`、字距 `-0.02em` —— 仅用于影视详情、人物详情等 Hero 主标题。
+- **Headline (`headline`)**：半粗 `600`、`20px`、行高 `28px (1.4)`、字距 `-0.02em` —— 用于 `PageHeader` 与可见 `PageTitle` 的主页面 `<h1>` 及 KPI 大数。
 - **Title (`title`)**：半粗 `600`、`16px`、行高 `24px (1.5)`、字距 `-0.01em` —— 用于 `DialogTitle` 与 `Drawer` 标题。
-- **Section Title (`section-title`)**：半粗 `600`、`13.5px`、行高 `20px (1.48)`、字距 `-0.01em` —— 用于卡片与配置块内部的 `SectionHeader` `<h2>`。
-- **Body (`body`)**：常规 `400`（按钮/导航激活态 `500`–`600`）、`13px`、行高 `20px (1.54)` —— 全站主力正文、表单输入值、下拉项与表格单元格；正文下限锁定 `12px`（`--text-body-min: 0.75rem` / `.mp-text-body`）。
-- **Label (`label`)**：中等 `500`、`11px–12px`、行高 `1.35` —— 用于表单 `Label`（`12px`）、`DataTable` 表头、`Badge` 胶囊与辅助说明；功能文字下限锁定 `11px`（`--text-ui-min: 0.6875rem` / `.mp-text-ui`）。
+- **Section Title (`section-title`)**：半粗 `600`、`14px`、行高 `20px (1.43)`、字距 `-0.01em` —— 用于卡片与配置块内部的 `SectionHeader` `<h2>` 与卡片标题。
+- **Body (`body` / `.mp-text-body`)**：常规 `400`（按钮/导航激活态 `500`–`600`）、`13px`、行高 `20px (1.54)` —— 全站主力正文、表单输入值、下拉项与表格单元格。
+- **Caption / Label (`label` / `text-xs`)**：`12px`、行高 `18px (1.5)`（`Label` 中等 `500`，说明与副标题常规 `400`）—— 用于表单标签、副标题、辅助说明与错误提示；正文与说明文案下限锁定 `12px`。
+- **Micro UI (`micro-ui` / `.mp-text-ui`)**：中等 `500`、`11px`、行高 `16px` —— 仅用于 `Badge` 胶囊、`DataTable` 表头、角标、时间戳与紧凑元信息；功能文字下限锁定 `11px`（`--text-ui-min: 0.6875rem`）。
 - **Mono (`mono`)**：常规 `400`、`12px`、行高 `20px (1.65)` —— 用于 `CodeBlock`、文件路径、日志流、快捷键 `<kbd>` 与正则/规则表达式；占位提示（`::placeholder`）强制回退无衬线栈，避免中英文割裂。
 
 ### Named Rules
@@ -275,7 +289,7 @@ MoviePilot Neo 的界面是为长时间高密度 NAS 影音运维打造的哑光
 - **Background:** `Surface` 使用 `matte-surface`（L2）；内部嵌套分区使用 `recessed-well`（凹陷）或 `tile-neutral`（可交互瓦片）。
 - **Shadow Strategy:** 遵循 Elevation 的 Flat-At-Rest 规则，静态暗色无阴影；开启 `interactive` 时悬停加重边框至 `--border-strong` 并触发 `--card-hover-shadow`（媒体海报卡片配合 `.mp-hover-lift` 上浮 `3px`）。
 - **Border:** `Surface` 为 `1px` 发丝边（`--border-hairline`）；`Well` 默认透明边框，选中态（`.is-selected`）呈现强调色柔和底与 42% 强调色描边。
-- **Internal Padding:** `Surface` 提供 `none / sm (14px) / md (16px–20px) / lg (20px–24px)`；`Well` 提供 `none / xs (10px) / sm (12px) / md (16px) / lg (20px)`。
+- **Internal Padding:** `Surface` 提供 `none / sm (16px) / md (16px–20px) / lg (20px–24px)`；`Well` 提供 `none / xs (8px) / sm (12px) / md (16px) / lg (20px)`。
 
 ### Inputs / Fields
 凹陷安静的表单字段家族，包含 `Input`、`SearchInput`、`Textarea`、`Select`、`NumberInput`、`Slider`、`Switch` 与 `Checkbox`。
@@ -285,7 +299,7 @@ MoviePilot Neo 的界面是为长时间高密度 NAS 影音运维打造的哑光
 
 ### Navigation
 三态桌面导航 + 顶部吸顶双行栏 + 凹槽分段滑块。
-- **AppShell Sidebar & Topbar:** 侧栏项高 `33px`、`8px` 圆角、`13.5px` 字号、`17px` 图标，分组标题 `11.5px` 半粗弱色；顶栏高 `56px` 集成全局搜索框（`34px` 高 + `<kbd>` 提示）、快捷工具、通知中心与外观抽屉入口；水平模式在顶栏下方挂载 `48px` 横向导航条。
+- **AppShell Sidebar & Topbar:** 侧栏项高 `33px`、`8px` 圆角、`14px` 字号、`17px` 图标，分组标题 `11px`（`.mp-text-ui`）半粗弱色；顶栏高 `56px` 集成全局搜索框（`34px` 高 + `<kbd>` 提示）、快捷工具、通知中心与外观抽屉入口；水平模式在顶栏下方挂载 `48px` 横向导航条。
 - **HeaderTab & SegmentedControl:** 采用 `.mp-tab-groove` 凹槽底座（`9px` 圆角、`3px` 内边距）配合 `ResizeObserver` 真实测距的平滑滑动激活块（`6px` 圆角、`200ms` 位移），支持鼠标滚轮横滚、渐隐遮罩与键盘方向键 / `Home` / `End` 切换。
 
 ### Signature Components

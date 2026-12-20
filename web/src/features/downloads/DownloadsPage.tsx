@@ -295,7 +295,7 @@ function DownloadingCard({
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-1.5 flex-wrap">
                   <h3
-                    className="text-[15px] font-semibold text-[var(--fg-primary)] leading-snug line-clamp-1"
+                    className="text-sm font-semibold text-[var(--fg-primary)] leading-snug line-clamp-1"
                     title={displayTitle}
                   >
                     {displayTitle}
@@ -311,7 +311,7 @@ function DownloadingCard({
 
             <span
               className={cn(
-                'rounded-full px-2 py-[3px] text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 leading-none',
+                'rounded-full px-2 py-[3px] mp-text-ui font-medium inline-flex items-center gap-1.5 shrink-0 leading-none',
                 paused
                   ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
                   : pct >= 100
@@ -345,7 +345,7 @@ function DownloadingCard({
 
           {/* 语义芯片：媒体类型 / 体积(Database) / 站点(Globe) / 下载器(HardDrive) */}
           <div className="flex items-center flex-wrap gap-[5px]">
-            <span className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+            <span className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
               {isTv ? (
                 <Tv className="h-3 w-3 shrink-0 text-[var(--fg-muted)]" aria-hidden="true" />
               ) : (
@@ -353,13 +353,13 @@ function DownloadingCard({
               )}
               {mediaTypeLabel}
             </span>
-            <span className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+            <span className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium tabular-nums bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
               <Database className="h-3 w-3 shrink-0 text-[var(--fg-muted)]" aria-hidden="true" />
               {formatBytes(task.size)}
             </span>
             {sourceSite && (
               <span
-                className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)] max-w-[160px]"
+                className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)] max-w-[160px]"
                 title={safeTitle(sourceSite)}
               >
                 <Globe className="h-3 w-3 shrink-0 text-[var(--fg-muted)]" aria-hidden="true" />
@@ -368,7 +368,7 @@ function DownloadingCard({
             )}
             {task.downloader && (
               <span
-                className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 text-[11px] font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)] max-w-[140px]"
+                className="h-[21px] px-1.5 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium bg-[var(--tile-bg)] text-[var(--fg-secondary)] max-w-[140px]"
                 title={safeTitle(task.downloader)}
               >
                 <HardDrive className="h-3 w-3 shrink-0 text-[var(--fg-muted)]" aria-hidden="true" />
@@ -430,7 +430,7 @@ function DownloadingCard({
         >
           <div
             className={cn(
-              'h-full rounded-full transition-all duration-200',
+              'h-full rounded-full transition-[width] duration-200',
               paused ? 'bg-[var(--status-warn)]' : 'bg-[var(--status-ok)]',
             )}
             style={{ width: `${pct}%` }}
@@ -444,12 +444,12 @@ function DownloadingCard({
           <span className="inline-flex items-center gap-0.5 text-[var(--status-info)]">
             <ArrowDown className="h-[14px] w-[14px] shrink-0" aria-hidden="true" />
             <span className="sr-only">下载速率 </span>
-            <span className="mp-privacy">{formatTaskSpeed(task.dlspeed)}</span>
+            <span className="mp-privacy tabular-nums">{formatTaskSpeed(task.dlspeed)}</span>
           </span>
           <span className="inline-flex items-center gap-0.5 text-[var(--status-ok)]">
             <ArrowUp className="h-[14px] w-[14px] shrink-0" aria-hidden="true" />
             <span className="sr-only">上传速率 </span>
-            <span className="mp-privacy">{formatTaskSpeed(task.upspeed)}</span>
+            <span className="mp-privacy tabular-nums">{formatTaskSpeed(task.upspeed)}</span>
           </span>
         </div>
 
@@ -1005,7 +1005,11 @@ export default function DownloadsPage() {
               >
                 <RefreshCw className={cn('h-3.5 w-3.5', tasksQ.isFetching && 'animate-spin')} />
               </Button>
-              <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
+              <Button
+                size="sm"
+                variant={!tasksQ.isLoading && !tasksQ.isError && rawTasks.length === 0 ? 'secondary' : 'primary'}
+                onClick={() => setAddOpen(true)}
+              >
                 <Plus className="h-3.5 w-3.5" />
                 添加种子
               </Button>
@@ -1070,18 +1074,18 @@ export default function DownloadsPage() {
       {rawTasks.length > 0 && (
         <div
           data-testid="downloads-summary-bar"
-          className="mp-well px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          className="mp-well px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
         >
           <div className="flex items-center gap-4 tabular-nums flex-wrap">
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-info)]">
               <ArrowDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="sr-only">总下载速率 </span>
-              <span className="mp-privacy">{formatSpeed(counts.totalDlSpeed)}</span>
+              <span className="mp-privacy tabular-nums">{formatSpeed(counts.totalDlSpeed)}</span>
             </span>
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--status-ok)]">
               <ArrowUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="sr-only">总上传速率 </span>
-              <span className="mp-privacy">{formatSpeed(counts.totalUlSpeed)}</span>
+              <span className="mp-privacy tabular-nums">{formatSpeed(counts.totalUlSpeed)}</span>
             </span>
             <span className="text-[var(--fg-muted)]">
               共 <strong className="font-semibold text-[var(--fg-secondary)]">{rawTasks.length}</strong> 项活跃任务
@@ -1206,7 +1210,7 @@ export default function DownloadsPage() {
             }
             description={
               rawTasks.length === 0
-                ? '可点击右上角「添加种子」提交磁力链接或种子文件'
+                ? '暂无进行中的下载任务'
                 : '可切换上方状态页签或清空关键词查看其余任务'
             }
             action={
@@ -1221,11 +1225,19 @@ export default function DownloadsPage() {
                 >
                   清除筛选
                 </Button>
-              ) : activeClient ? (
-                <Button size="sm" variant="secondary" onClick={() => setActiveClient('')}>
-                  查看全部下载器
-                </Button>
-              ) : undefined
+              ) : (
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
+                    <Plus className="h-3.5 w-3.5" />
+                    添加种子
+                  </Button>
+                  {activeClient && (
+                    <Button size="sm" variant="secondary" onClick={() => setActiveClient('')}>
+                      查看全部下载器
+                    </Button>
+                  )}
+                </div>
+              )
             }
           />
         </div>
@@ -1403,7 +1415,7 @@ export default function DownloadsPage() {
                 {deleteTarget.save_path && (
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-[var(--fg-muted)] shrink-0">保存路径</span>
-                    <span className="font-mono text-[11px] text-[var(--fg-secondary)] text-right break-all mp-privacy">
+                    <span className="font-mono mp-text-ui text-[var(--fg-secondary)] text-right break-all mp-privacy">
                       {deleteTarget.save_path}
                     </span>
                   </div>
@@ -1411,7 +1423,7 @@ export default function DownloadsPage() {
               </div>
             )}
 
-            <label className="mp-well px-3 py-2.5 flex items-center gap-2.5 text-xs text-[var(--fg-primary)] cursor-pointer">
+            <label className="mp-well px-3 py-2.5 flex items-center gap-2 text-xs text-[var(--fg-primary)] cursor-pointer">
               <Checkbox
                 checked={deleteFiles}
                 disabled={deletePending}
@@ -1490,7 +1502,7 @@ export default function DownloadsPage() {
           </DialogHeader>
           <DialogBody className="p-0">
             {historyLoading && historyItems.length === 0 ? (
-              <div className="p-4 space-y-2.5">
+              <div className="p-4 space-y-3">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <Skeleton key={i} className="h-24 w-full rounded-lg" />
                 ))}
@@ -1521,7 +1533,7 @@ export default function DownloadsPage() {
                     return (
                       <div
                         key={item.id}
-                        className="px-5 py-3 flex items-start gap-3.5 hover:bg-[var(--tile-bg)] transition-colors"
+                        className="px-5 py-3 flex items-start gap-3 hover:bg-[var(--tile-bg)] transition-colors"
                       >
                         {/* 64×96 (2:3) 海报缩略图 */}
                         <div className="w-[64px] h-[96px] rounded-md overflow-hidden shrink-0 border border-[var(--mp-hairline)] bg-[var(--surface-recessed)] flex items-center justify-center">
@@ -1567,7 +1579,7 @@ export default function DownloadsPage() {
                                 </Badge>
                               )}
                               {item.downloader && (
-                                <Badge tone="neutral" className="text-[11px] mp-privacy">
+                                <Badge tone="neutral" className="mp-text-ui mp-privacy">
                                   <HardDrive className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                   {item.downloader}
                                 </Badge>
@@ -1586,7 +1598,7 @@ export default function DownloadsPage() {
 
                           {item.path && (
                             <div
-                              className="text-[11px] font-mono text-[var(--fg-muted)] truncate mp-privacy"
+                              className="mp-text-ui font-mono text-[var(--fg-muted)] truncate mp-privacy"
                               title={safeTitle(item.path)}
                             >
                               {item.path}
@@ -1594,7 +1606,7 @@ export default function DownloadsPage() {
                           )}
 
                           {(item.date_ts || item.date) && (
-                            <div className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                            <div className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                               {formatRelativeTime(item.date_ts, item.date)}
                             </div>
                           )}

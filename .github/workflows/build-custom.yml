@@ -124,3 +124,34 @@ jobs:
           cache-from: type=gha,scope=moviepilot-neo-go-docker
           cache-to: type=gha,scope=moviepilot-neo-go-docker,mode=max
 
+      - name: Verify Multi-Arch Manifest & ARM64 Runtime
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ steps.identity.outputs.image }}
+        run: |
+          set -euo pipefail
+          image_ref="${TAGS%%$'\n'*}"
+          if [[ "${image_ref}" != "${IMAGE}:"* ]]; then
+            echo '::error::镜像标签未指向当前仓库的 GHCR 镜像。'
+            exit 1
+          fi
+          echo "Verifying multi-arch image index: ${image_ref}"
+          inspect_out="$(docker buildx imagetools inspect "${image_ref}")"
+          printf '%s\n' "${inspect_out}"
+          printf '%s\n' "${inspect_out}" | grep -Fq 'linux/amd64'
+          printf '%s\n' "${inspect_out}" | grep -Fq 'linux/arm64'
+
+          # 校验 linux/amd64 与 QEMU linux/arm64 真实可执行（杜绝 su-exec Exec format error 回归）
+          docker run --rm --platform linux/amd64 --entrypoint /app/mp-neo "${image_ref}" -version
+          docker run --rm --platform linux/arm64 --entrypoint sh "${image_ref}" -c '
+            set -eu
+            BIN_MAGIC="$(dd if=/app/mp-neo bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d " \t\r\n")"
+            BIN_MACH="$(dd if=/app/mp-neo bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d " \t\r\n")"
+            SYS_MACH="$(dd if=/sbin/su-exec bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d " \t\r\n")"
+            echo "arm64 runtime check: uname=$(uname -m) magic=${BIN_MAGIC} mp_neo_mach=${BIN_MACH} su_exec_mach=${SYS_MACH}"
+            test "${BIN_MAGIC}" = "7f454c46"
+            test "${BIN_MACH}" = "b700"
+            test "${BIN_MACH}" = "${SYS_MACH}"
+            /app/mp-neo -version
+            su-exec 0:0 /app/mp-neo -version
+          '

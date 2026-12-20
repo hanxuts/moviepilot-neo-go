@@ -347,7 +347,7 @@ export function PluginRegistryDrawer({
                 ))}
 
               {catalogQ.isLoading ? (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   <Skeleton className="h-24 w-full rounded-xl" />
                   <Skeleton className="h-24 w-full rounded-xl" />
                   <Skeleton className="h-24 w-full rounded-xl" />
@@ -386,23 +386,23 @@ export function PluginRegistryDrawer({
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)] truncate">
+                              <span className="text-sm font-semibold text-[var(--fg-primary)] truncate">
                                 {entry.name}
                               </span>
                               {entry.version && (
-                                <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">
+                                <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                                   v{entry.version}
                                 </span>
                               )}
                               <PluginTrustBadge level={entry.trust_level} author={entry.publisher || entry.author} />
                               {entry.versionRelation === 'same' && (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--status-ok)]">
+                                <span className="inline-flex items-center gap-1 mp-text-ui text-[var(--status-ok)]">
                                   <CheckCircle2 className="h-3 w-3" />
                                   已安装
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-[var(--fg-muted)]">
+                            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-xs text-[var(--fg-muted)]">
                               {entry.author && <span>{entry.author}</span>}
                               {registries.length > 1 && entry.registry_name && (
                                 <>
@@ -487,7 +487,7 @@ export function PluginRegistryDrawer({
                         )}
 
                         {!entry.compatible && entry.compat_reason && (
-                          <p className="text-[11px] text-[var(--status-err)]">{entry.compat_reason}</p>
+                          <p className="text-xs text-[var(--status-err)]">{entry.compat_reason}</p>
                         )}
                       </div>
                     )
@@ -501,15 +501,21 @@ export function PluginRegistryDrawer({
           {activeTab === 'sources' && (
             <div className="space-y-4">
               {/* GitHub 加速前缀配置 */}
-              <Well padding="sm" className="space-y-2.5">
+              <Well padding="sm" className="space-y-3">
                 <div>
-                  <Label htmlFor="plugin-download-proxy">GitHub 加速前缀（仅用于下载安装包）</Label>
+                  <Label htmlFor="plugin-download-proxy">GitHub 加速前缀（可选覆盖）</Label>
                   <div className="flex items-center gap-2">
                     <Input
                       id="plugin-download-proxy"
                       value={proxyPrefix}
                       onChange={e => setProxyPrefix(e.target.value)}
-                      placeholder="例如 https://gh-proxy.com/"
+                      placeholder={
+                        !proxyPrefix &&
+                        registriesQ.data?.download_proxy_source === 'github_proxy' &&
+                        registriesQ.data?.effective_download_proxy
+                          ? `留空沿用系统 GITHUB_PROXY（${registriesQ.data.effective_download_proxy}）`
+                          : '例如 https://gh-proxy.com/（留空自动沿用系统 GITHUB_PROXY）'
+                      }
                       className="font-mono text-xs mp-privacy"
                     />
                     <Button
@@ -522,13 +528,13 @@ export function PluginRegistryDrawer({
                     </Button>
                   </div>
                 </div>
-                <p className="text-[11px] text-[var(--fg-muted)] leading-relaxed">
-                  安全策略：<code className="font-mono">registry.json</code> 索引默认直连拉取，直连失败才会回退走代理并标注警告；安装包会按索引内 SHA-256 严格验签校验。
+                <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                  留空时自动沿用系统设置中的 GitHub 加速前缀（<code className="font-mono">GITHUB_PROXY</code>）；所有请求自动遵循全局网络代理（<code className="font-mono">PROXY_HOST</code>）。<code className="font-mono">registry.json</code> 索引默认直连拉取，直连失败才会回退走加速前缀并标注警告；安装包会按索引内 SHA-256 严格验签校验。
                 </p>
               </Well>
 
               {/* 添加自定义源 */}
-              <Well padding="sm" className="space-y-2.5">
+              <Well padding="sm" className="space-y-3">
                 <p className="text-xs font-semibold text-[var(--fg-primary)]">添加自定义 GitHub 插件源</p>
                 <div className="space-y-2">
                   <div>
@@ -577,7 +583,7 @@ export function PluginRegistryDrawer({
                     {registries.map(source => {
                       const isBuiltin = Boolean(source.builtin || source.trust_level === 'official')
                       return (
-                        <Well key={source.id || source.url} padding="sm" className="flex items-start justify-between gap-2.5">
+                        <Well key={source.id || source.url} padding="sm" className="flex items-start justify-between gap-2">
                           <div className="min-w-0 space-y-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-[13px] font-medium text-[var(--fg-primary)] truncate">
@@ -586,9 +592,9 @@ export function PluginRegistryDrawer({
                               {source.trust_level && <PluginTrustBadge level={source.trust_level} />}
                               {isBuiltin && <Badge tone="neutral">内置</Badge>}
                             </div>
-                            <p className="text-[11px] font-mono text-[var(--fg-muted)] break-all mp-privacy">{source.url}</p>
+                            <p className="text-xs font-mono text-[var(--fg-muted)] break-all mp-privacy">{source.url}</p>
                             {source.last_error && (
-                              <p className="text-[11px] text-[var(--status-err)] mp-privacy">最近拉取异常：{source.last_error}</p>
+                              <p className="text-xs text-[var(--status-err)] mp-privacy">最近拉取异常：{source.last_error}</p>
                             )}
                           </div>
                           {!isBuiltin && (
@@ -615,7 +621,7 @@ export function PluginRegistryDrawer({
 
           {/* Tab 3: 本地归档上传导入 */}
           {activeTab === 'upload' && (
-            <div className="space-y-3.5">
+            <div className="space-y-4">
               <InlineNote tone="warn" icon={<ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />}>
                 本地导入的 <code className="font-mono">.tar.gz</code> / <code className="font-mono">.zip</code> 插件包信任等级固定为{' '}
                 <strong>「社区来源」（未经过官方签名认证）</strong>。上传后先做清单与二进制架构安全预检，确认权限审批后才会安装，前端将在无同源沙箱 iframe 中隔离运行。

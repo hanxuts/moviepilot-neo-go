@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { toast } from '@/design-system'
@@ -448,8 +448,9 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
     fireEvent.click(screen.getByText('葬送的芙莉莲'))
     expect(await screen.findByText('编辑订阅')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消订阅' }))
-    expect(await screen.findByRole('heading', { name: '确认取消订阅' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '确认取消订阅' }))
+    const confirmDialog = await screen.findByRole('alertdialog')
+    expect(within(confirmDialog).getByRole('heading', { name: '确认取消订阅' })).toBeInTheDocument()
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '取消订阅' }))
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith('subscribe/301')
     })
@@ -1167,7 +1168,7 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
     const mobileBestBadge = screen.getByTitle('整季洗版已开启')
     expect(mobileBestBadge).toHaveTextContent('整季洗版')
     expect(mobileBestBadge.className).toContain('pointer-events-auto')
-    expect(mobileBestBadge.className).toContain('text-[11px]')
+    expect(mobileBestBadge.className).toContain('mp-text-ui')
     const mobileCountdownEl = screen.getByText('今日播出')
     expect(mobileCountdownEl.className).toContain('truncate')
     expect(mobileCountdownEl.closest('[title]')?.className).toContain('pointer-events-auto')
@@ -1306,5 +1307,47 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
     expect(strip.textContent).toContain('匹配异常')
     expect(strip.textContent).toContain('站点搜种')
     expect(strip.textContent).toContain('订阅日志')
+  })
+
+  it('Batch UI 3：纯字页头去紫底方块、洗版待机带 tooltip、搜索框右置 <kbd>/</kbd> 且未认证单屏唯一主按钮', async () => {
+    const { useAuthStore } = await import('@/stores/authStore')
+    useAuthStore.getState().setSession(
+      'tok-admin',
+      { id: 1, name: 'admin', is_active: true, is_superuser: true },
+      false,
+    )
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'system/global/user') {
+        return { data: { site_authenticated: false, site_auth_managed: true, site_auth_level: 1 } }
+      }
+      if (path === 'subscribe/') return []
+      if (path === 'subscribe/calendar') return []
+      return []
+    })
+
+    const { container } = renderWithProviders(<SubscribePage />)
+    const heading = await screen.findByRole('heading', { level: 1 })
+    // 页头标题左侧不再包裹紫底图标方块
+    expect(heading.previousElementSibling).toBeNull()
+
+    // 状态分段改为「洗版待机」并附带解释 tooltip
+    const holdTab = screen.getByRole('radio', { name: '洗版待机' })
+    expect(holdTab).toHaveAttribute('title', '已完结，持续监控更优画质')
+
+    // 桌面搜索框移除 (按 / 聚焦) 后缀并展示右置 <kbd>/</kbd>
+    const searchInput = screen.getByRole('textbox', { name: '搜索订阅片名、备注或规则组' })
+    expect(searchInput.getAttribute('placeholder')).toBe('搜索片名、备注或规则组')
+    expect(searchInput.parentElement?.querySelector('kbd')?.textContent).toBe('/')
+    fireEvent.change(searchInput, { target: { value: '沙丘' } })
+    expect(searchInput.parentElement?.querySelector('kbd')).toBeNull()
+
+    // 未认证时同一视口实底 primary 按钮严格 <= 1
+    await waitFor(() => {
+      const primaryBtns = Array.from(container.querySelectorAll('button')).filter(btn =>
+        btn.className.split(/\s+/).includes('bg-[var(--accent-primary)]'),
+      )
+      expect(primaryBtns).toHaveLength(1)
+      expect(primaryBtns[0]).toHaveTextContent('前往站点认证')
+    })
   })
 })

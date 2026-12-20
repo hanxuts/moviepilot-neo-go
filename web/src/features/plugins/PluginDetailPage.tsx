@@ -150,7 +150,7 @@ export default function PluginDetailPage() {
     <div className="space-y-4">
       {/* 极简轻盈单行页头 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <Button
             size="icon"
             variant="secondary"
@@ -173,7 +173,7 @@ export default function PluginDetailPage() {
                         : 'idle'
                 }
               />
-              <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] truncate">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] truncate">
                 {title}
               </h1>
               {plugin?.version && (
@@ -274,7 +274,7 @@ export default function PluginDetailPage() {
                     : '插件当前处于降级状态，部分功能可能受限'}
                 </span>
                 {typeof plugin.consecutive_crashes === 'number' && plugin.consecutive_crashes > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--tile-bg)] font-mono text-[11px] tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-md bg-[var(--tile-bg)] font-mono mp-text-ui tabular-nums">
                     连续崩溃 {plugin.consecutive_crashes} 次
                   </span>
                 )}

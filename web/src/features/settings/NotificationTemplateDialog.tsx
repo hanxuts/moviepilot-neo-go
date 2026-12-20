@@ -1360,7 +1360,7 @@ export function NotificationTemplateDialog({
                         onSelect={() => handleInsertVariable(item.snippet)}
                       >
                         <span className="text-[13px] text-[var(--fg-primary)]">{item.label}</span>
-                        <code className="rounded bg-[var(--tile-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg-secondary)]">
+                        <code className="rounded-md bg-[var(--tile-bg)] px-1.5 py-0.5 font-mono mp-text-ui text-[var(--fg-secondary)]">
                           {item.snippet}
                         </code>
                       </DropdownMenuItem>

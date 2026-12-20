@@ -227,7 +227,7 @@ export default function PluginsPage() {
     onSuccess: (_, plugin) => {
       const wasRunning = plugin.running
       if (!wasRunning && !plugin.enabled) {
-        toast.success(`已启动 ${plugin.name || plugin.id} 进程，请进入配置开启启用开关`)
+        toast.success(`已启动 ${plugin.name || plugin.id}，请进入配置启用`)
       } else {
         toast.success(wasRunning ? `已停用 ${plugin.name || plugin.id}` : `已启动 ${plugin.name || plugin.id}`)
       }
@@ -350,7 +350,7 @@ export default function PluginsPage() {
 
             <Button
               size="sm"
-              variant="primary"
+              variant={!listQ.isLoading && !listQ.isError && plugins.length === 0 ? 'secondary' : 'primary'}
               onClick={() => setRegistryDrawerOpen(true)}
             >
               <PackagePlus className="h-3.5 w-3.5" />
@@ -372,7 +372,7 @@ export default function PluginsPage() {
 
       {/* 插件网格（统一 1/2/3 列齐整网格 + 等高三段式卡片，消除高矮错落与色块噪音） */}
       {listQ.isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-[148px] w-full rounded-xl" />
           ))}
@@ -391,13 +391,25 @@ export default function PluginsPage() {
             title={plugins.length === 0 ? '暂无已安装插件' : '没有匹配的插件'}
             description={
               plugins.length === 0
-                ? '可点击右上角「插件源与安装」从官方源、认证源、GitHub 源或本地归档安装插件'
+                ? '从官方源、GitHub 或本地归档安装扩展'
                 : '可尝试清空关键词或切换筛选状态'
+            }
+            action={
+              plugins.length === 0 ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => setRegistryDrawerOpen(true)}
+                >
+                  <PackagePlus className="h-3.5 w-3.5" />
+                  安装插件
+                </Button>
+              ) : undefined
             }
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredPlugins.map(plugin => {
             const health = getPluginHealthMeta(plugin)
             const detailPath = `/plugins/${encodeURIComponent(plugin.id)}`
@@ -409,17 +421,17 @@ export default function PluginsPage() {
             const hasIssue = pendingGrant || hasMissingBins || isBusinessDisabled
 
             return (
-              <div
-                key={plugin.id}
-                className={cn(
-                  'group relative mp-card mp-hover-lift p-4 flex flex-col justify-between gap-3 transition-all focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/40',
-                  !isActive && !pendingGrant && !hasMissingBins && 'opacity-75 hover:opacity-100',
-                )}
-              >
+              <div key={plugin.id} className="mp-hover-area h-full">
+                <div
+                  className={cn(
+                    'group relative h-full mp-card mp-hover-lift p-4 flex flex-col justify-between gap-3 transition-[border-color,box-shadow,transform] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/40',
+                    !isActive && !pendingGrant && !hasMissingBins && 'opacity-75 hover:opacity-100',
+                  )}
+                >
                 {/* 上段：图标 + 单行名称/版本 + 启停开关与更多 */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <PluginIcon
                         id={plugin.id}
                         name={displayName}
@@ -441,13 +453,13 @@ export default function PluginsPage() {
                             </Link>
                           </h2>
                           {plugin.version && (
-                            <span className="text-[11px] tabular-nums text-[var(--fg-muted)] shrink-0">
+                            <span className="mp-text-ui tabular-nums text-[var(--fg-muted)] shrink-0">
                               v{plugin.version}
                             </span>
                           )}
                         </div>
                         {plugin.author && (
-                          <div className="text-[11px] text-[var(--fg-muted)] truncate mt-0.5">{plugin.author}</div>
+                          <div className="text-xs text-[var(--fg-muted)] truncate mt-0.5">{plugin.author}</div>
                         )}
                       </div>
                     </div>
@@ -521,7 +533,7 @@ export default function PluginsPage() {
                   </p>
 
                   {hasIssue && (
-                    <div className="relative z-10 space-y-1 text-[11px]">
+                    <div className="relative z-10 space-y-1 mp-text-ui">
                       {hasMissingBins && (
                         <div className="flex items-center gap-1.5 text-[var(--status-err)]">
                           <Terminal className="h-3.5 w-3.5 shrink-0" />
@@ -542,7 +554,7 @@ export default function PluginsPage() {
                             size="xs"
                             variant="tonal"
                             onClick={() => setGrantTarget(plugin)}
-                            className="shrink-0 h-5.5 px-2 text-[11px]"
+                            className="shrink-0 h-5.5 px-2 mp-text-ui"
                           >
                             去授权
                           </Button>
@@ -559,7 +571,7 @@ export default function PluginsPage() {
                 </div>
 
                 {/* 底段：发丝分隔统一状态栏，保证所有卡片底线齐平 */}
-                <div className="pt-2.5 border-t border-[var(--mp-hairline)] flex items-center justify-between gap-2 text-[11px]">
+                <div className="pt-2.5 border-t border-[var(--mp-hairline)] flex items-center justify-between gap-2 mp-text-ui">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                       <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', health.dotClass)} />
@@ -568,9 +580,10 @@ export default function PluginsPage() {
                     <PluginTrustBadge level={plugin.trust_level} author={plugin.publisher || plugin.author} />
                   </div>
                   <ArrowRight
-                    className="h-3.5 w-3.5 text-[var(--fg-muted)] opacity-45 group-hover:opacity-100 group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all shrink-0"
+                    className="h-3.5 w-3.5 text-[var(--fg-muted)] opacity-45 group-hover:opacity-100 group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-[transform,opacity,color] shrink-0"
                     aria-hidden="true"
                   />
+                </div>
                 </div>
               </div>
             )

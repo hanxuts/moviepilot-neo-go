@@ -76,7 +76,7 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
   })
 
   return (
-    <div className="space-y-3.5 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
+    <div className="space-y-4 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Swords className="h-3.5 w-3.5 text-[var(--accent-text)]" />
@@ -89,7 +89,7 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="sm:col-span-2">
-          <Label htmlFor="filter-pk-rule-group" className="text-[11px]">规则组</Label>
+          <Label htmlFor="filter-pk-rule-group" className="mp-text-ui">规则组</Label>
           <Input id="filter-pk-rule-group" value={ruleGroup} onChange={e => setRuleGroup(e.target.value)} className="h-8 text-xs" />
           {ruleGroups && ruleGroups.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1">
@@ -98,7 +98,7 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
                   key={name}
                   type="button"
                   onClick={() => setRuleGroup(name)}
-                  className="px-2 py-0.5 rounded text-[11px] bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
+                  className="px-2 py-0.5 rounded-md mp-text-ui bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
                   {name}
                 </button>
@@ -107,26 +107,26 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
           )}
         </div>
         <div>
-          <Label htmlFor="filter-pk-min-delta" className="text-[11px]">最小洗版分差</Label>
+          <Label htmlFor="filter-pk-min-delta" className="mp-text-ui">最小洗版分差</Label>
           <NumberInput id="filter-pk-min-delta" aria-label="最小洗版分差" size="sm" min={1} value={minDelta} onValueChange={setMinDelta} />
         </div>
         <div className="sm:col-span-3">
-          <Label htmlFor="filter-pk-cand-a" className="text-[11px]">候选 A</Label>
+          <Label htmlFor="filter-pk-cand-a" className="mp-text-ui">候选 A</Label>
           <Input id="filter-pk-cand-a" value={candA} onChange={e => setCandA(e.target.value)} className="h-8 text-xs font-mono" />
         </div>
         <div className="sm:col-span-3">
-          <Label htmlFor="filter-pk-cand-b" className="text-[11px]">候选 B</Label>
+          <Label htmlFor="filter-pk-cand-b" className="mp-text-ui">候选 B</Label>
           <Input id="filter-pk-cand-b" value={candB} onChange={e => setCandB(e.target.value)} className="h-8 text-xs font-mono" />
         </div>
       </div>
 
       {pkResult && (
-        <div className="space-y-2.5 pt-3 border-t border-[var(--border-hairline)]">
+        <div className="space-y-3 pt-3 border-t border-[var(--border-hairline)]">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--fg-primary)]">
             <StatusDot status="accent" />
             <span>{pkResult.winner}</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {[
               { tag: '候选 A', item: pkResult.a },
               { tag: '候选 B', item: pkResult.b },
@@ -139,7 +139,7 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
                     <Badge tone="neutral">{item.score >= 0 ? `+${item.score}` : item.score} 分</Badge>
                   </div>
                 </div>
-                <div className="text-[11px] text-[var(--fg-secondary)] leading-relaxed">{item.reasons.join(' · ') || '—'}</div>
+                <div className="text-xs text-[var(--fg-secondary)] leading-relaxed">{item.reasons.join(' · ') || '—'}</div>
               </div>
             ))}
           </div>

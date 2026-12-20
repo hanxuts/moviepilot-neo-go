@@ -529,9 +529,9 @@ export function SyncDeleteTab({
             return (
               <div
                 key={item.id}
-                className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--tile-bg)]/35 transition-colors"
+                className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--tile-bg)]/35 transition-colors"
               >
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   {isPending && (
                     <div className="pt-0.5 shrink-0">
                       <Checkbox
@@ -552,10 +552,10 @@ export function SyncDeleteTab({
                       <span className="text-xs font-medium text-[var(--fg-primary)] truncate mp-privacy">
                         {item.item_name}
                       </span>
-                      {item.server_name && <span className="text-[11px] text-[var(--fg-muted)]">{item.server_name}</span>}
+                      {item.server_name && <span className="mp-text-ui text-[var(--fg-muted)]">{item.server_name}</span>}
                     </div>
                     <div
-                      className="font-mono text-[11px] text-[var(--fg-muted)] truncate mp-privacy"
+                      className="font-mono mp-text-ui text-[var(--fg-muted)] truncate mp-privacy"
                       title={privacyMode ? undefined : item.strm_path || item.item_path}
                     >
                       {item.strm_path || item.item_path}
@@ -601,7 +601,7 @@ export function SyncDeleteTab({
                     </Button>
                   </div>
                 ) : (
-                  <span className="text-[11px] text-[var(--fg-muted)] tabular-nums shrink-0">
+                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
                     {formatRelativeTime(item.created_at)}
                   </span>
                 )}
@@ -664,7 +664,7 @@ export function SyncDeleteTab({
             </div>
 
             {scripterXQ.isLoading ? (
-              <div className="space-y-2.5" aria-label="正在检测 Emby Scripter-X 状态">
+              <div className="space-y-3" aria-label="正在检测 Emby Scripter-X 状态">
                 {[0, 1].map(idx => (
                   <div key={idx} className="flex items-center justify-between gap-3 py-1">
                     <div className="flex-1 space-y-1.5">
@@ -715,13 +715,13 @@ export function SyncDeleteTab({
                           <Badge tone="err">连接失败</Badge>
                         )}
                         {srv.plugin_version && (
-                          <span className="tabular-nums text-[11px] text-[var(--fg-muted)]">v{srv.plugin_version}</span>
+                          <span className="tabular-nums mp-text-ui text-[var(--fg-muted)]">v{srv.plugin_version}</span>
                         )}
                         {srv.other_action_count > 0 && (
-                          <span className="text-[11px] text-[var(--fg-muted)]">+{srv.other_action_count} 其他脚本</span>
+                          <span className="mp-text-ui text-[var(--fg-muted)]">+{srv.other_action_count} 其他脚本</span>
                         )}
                       </div>
-                      <div className="font-mono text-[11px] text-[var(--fg-muted)] truncate mp-privacy">
+                      <div className="font-mono mp-text-ui text-[var(--fg-muted)] truncate mp-privacy">
                         {srv.error
                           ? srv.error
                           : srv.configured && srv.callback_base_url
@@ -766,9 +766,9 @@ export function SyncDeleteTab({
                 ].map(row => (
                   <div key={row.label} className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11px] text-[var(--fg-muted)]">{row.label}</div>
+                      <div className="mp-text-ui text-[var(--fg-muted)]">{row.label}</div>
                       <div
-                        className="font-mono text-[11px] text-[var(--fg-secondary)] truncate mp-privacy"
+                        className="font-mono mp-text-ui text-[var(--fg-secondary)] truncate mp-privacy"
                         title={privacyMode ? undefined : row.url}
                       >
                         {row.url}
@@ -793,7 +793,7 @@ export function SyncDeleteTab({
         {/* 右卡：同步删除策略（紧凑分段单选条替代三张重卡片） */}
         <div className="mp-card overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-[var(--mp-hairline)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 text-[var(--fg-secondary)] shrink-0" />
               <h2 className="text-sm font-semibold text-[var(--fg-primary)]">同步删除策略</h2>
               <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="启用同步删除" />
@@ -815,7 +815,7 @@ export function SyncDeleteTab({
           {cfgQ.isLoading && !hydrated ? (
             <div className="p-4 space-y-3 flex-1" aria-label="正在加载同步删除策略">
               <Skeleton className="h-9 w-full" />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Skeleton className="h-9 w-full" />
                 <Skeleton className="h-9 w-full" />
               </div>
@@ -870,7 +870,7 @@ export function SyncDeleteTab({
                 </div>
                 <p
                   className={cn(
-                    'text-[11px] leading-4',
+                    'mp-text-ui leading-4',
                     activeModeOpt.danger ? 'text-[var(--status-err)]' : 'text-[var(--fg-muted)]',
                   )}
                 >
@@ -878,8 +878,8 @@ export function SyncDeleteTab({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="mp-switch-card h-[34px] px-3 flex items-center justify-between gap-2.5 cursor-pointer select-none">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="mp-switch-card h-[34px] px-3 flex items-center justify-between gap-2 cursor-pointer select-none">
                   <span className="text-xs font-medium text-[var(--fg-primary)] truncate">发送 Telegram 通知</span>
                   <Switch
                     checked={notifyTG}
@@ -888,7 +888,7 @@ export function SyncDeleteTab({
                     onCheckedChange={setNotifyTG}
                   />
                 </label>
-                <label className="mp-switch-card h-[34px] px-3 flex items-center justify-between gap-2.5 cursor-pointer select-none">
+                <label className="mp-switch-card h-[34px] px-3 flex items-center justify-between gap-2 cursor-pointer select-none">
                   <span className="text-xs font-medium text-[var(--fg-primary)] truncate">忽略 Emby 虚拟条目</span>
                   <Switch
                     checked={skipVirtual}
@@ -1000,7 +1000,7 @@ export function SyncDeleteTab({
             ? `确定从 Emby「${removeTargetServer}」的 Scripter-X 移除本系统写入的删片回调？不会影响其他插件或 Muvyo 脚本。`
             : undefined
         }
-        confirmText="确认移除"
+        confirmText="移除回调"
         tone="danger"
         loading={removeScripterXMut.isPending}
         onConfirm={() => {

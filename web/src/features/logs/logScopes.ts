@@ -1,7 +1,7 @@
 import type { NeoLogScopeInfo } from '@/lib/api/types'
 
 export const STANDARD_LOG_SCOPES: NeoLogScopeInfo[] = [
-  { id: 'all', name: '全局摘要', description: '聚合全部业务、302 播放与插件日志（仅过滤高频元数据常规日志与 DEBUG）', category: 'overview', file_size: 0, latest_seq: 0, error_count_1h: 0, warn_count_1h: 0 },
+  { id: 'all', name: '全局摘要', description: '已过滤高频常规日志与 DEBUG', category: 'overview', file_size: 0, latest_seq: 0, error_count_1h: 0, warn_count_1h: 0 },
   { id: 'subscribe', name: '订阅追更', description: 'RSS 匹配、定时补搜与洗版决策', category: 'business', file_size: 0, latest_seq: 0, error_count_1h: 0, warn_count_1h: 0 },
   { id: 'search', name: '资源聚搜', description: '多站并发搜索与分级过滤（L1-L3）', category: 'business', file_size: 0, latest_seq: 0, error_count_1h: 0, warn_count_1h: 0 },
   { id: 'download', name: '下载器', description: 'qB / TR / rTorrent 推送与状态同步', category: 'business', file_size: 0, latest_seq: 0, error_count_1h: 0, warn_count_1h: 0 },

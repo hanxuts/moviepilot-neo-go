@@ -46,22 +46,23 @@ const (
 
 // defaultRuntimeEnv 定义核心业务运行期默认值（兼容旧前端与 /api/v1/system/env 契约）。
 var defaultRuntimeEnv = map[string]any{
-	"TMDB_IMAGE_DOMAIN":   "image.tmdb.org",
-	"TMDB_API_DOMAIN":     "api.themoviedb.org",
-	"GLOBAL_IMAGE_CACHE":  false,
-	"ADVANCED_MODE":       false,
-	"RECOGNIZE_SOURCE":    "themoviedb",
-	"SEARCH_SOURCE":       "themoviedb",
-	"MOVIE_RENAME_FORMAT": "{{title}}{% if year %} ({{year}}){% endif %}/{{title}}{% if year %} ({{year}}){% endif %}{% if part %}-{{part}}{% endif %}{% if videoFormat %} - {{videoFormat}}{% endif %}{{fileExt}}",
-	"TV_RENAME_FORMAT":    "{{title}}{% if year %} ({{year}}){% endif %}/Season {{(season|string).zfill(2)}}/{{title}} - {{season_episode}}{% if variant %} [{{variant}}]{% endif %}{% if part %}-{{part}}{% endif %}{% if episode %} - 第 {{episode}} 集{% endif %}{{fileExt}}",
-	"OCR_HOST":                 "https://movie-pilot.org",
-	"COOKIECLOUD_HOST":         "https://movie-pilot.org/cookiecloud",
-	"COOKIECLOUD_INTERVAL":     1440,
-	"COOKIECLOUD_ENABLE_LOCAL": false,
+	"TMDB_IMAGE_DOMAIN":         "image.tmdb.org",
+	"TMDB_API_DOMAIN":           "api.themoviedb.org",
+	"GLOBAL_IMAGE_CACHE":        false,
+	"ADVANCED_MODE":             false,
+	"RECOGNIZE_SOURCE":          "themoviedb",
+	"SEARCH_SOURCE":             "themoviedb",
+	"MOVIE_RENAME_FORMAT":       "{{title}}{% if year %} ({{year}}){% endif %}/{{title}}{% if year %} ({{year}}){% endif %}{% if part %}-{{part}}{% endif %}{% if videoFormat %} - {{videoFormat}}{% endif %}{{fileExt}}",
+	"TV_RENAME_FORMAT":          "{{title}}{% if year %} ({{year}}){% endif %}/Season {{(season|string).zfill(2)}}/{{title}} - {{season_episode}}{% if variant %} [{{variant}}]{% endif %}{% if part %}-{{part}}{% endif %}{% if episode %} - 第 {{episode}} 集{% endif %}{{fileExt}}",
+	"OCR_HOST":                  "https://movie-pilot.org",
+	"COOKIECLOUD_HOST":          "https://movie-pilot.org/cookiecloud",
+	"COOKIECLOUD_INTERVAL":      1440,
+	"COOKIECLOUD_ENABLE_LOCAL":  false,
 	"LOG_LEVEL":                 "INFO",
 	"LOG_MAX_FILE_SIZE":         10,
 	"TRANSFER_THREADS":          2,
 	"PROXY_HOST":                "",
+	"GITHUB_PROXY":              "",
 	"SUBSCRIBE_MODE":            "rss",
 	"SUBSCRIBE_SEARCH_INTERVAL": 24,
 }
@@ -192,6 +193,11 @@ func (m *Manager) GetRuntimeEnv(ctx context.Context, key string) (any, bool) {
 	}
 	if upper == "CORS_ALLOW_ORIGINS" {
 		if envVal := strings.TrimSpace(os.Getenv("CORS_ALLOW_ORIGINS")); envVal != "" {
+			return envVal, true
+		}
+	}
+	if upper == "GITHUB_PROXY" {
+		if envVal := strings.TrimSpace(os.Getenv("GITHUB_PROXY")); envVal != "" {
 			return envVal, true
 		}
 	}
@@ -441,6 +447,18 @@ func (m *Manager) EnvProjection(ctx context.Context, maskSecrets bool) (map[stri
 				out["CORS_ALLOW_ORIGINS"] = envVal
 			}
 		}
+	}
+	if m.Store != nil {
+		_, hasEnvGH, _ := m.Store.GetConfig(ctx, EnvConfigKeyPrefix+"GITHUB_PROXY")
+		if !hasEnvGH {
+			if raw, ok, err := m.Store.GetConfig(ctx, "GITHUB_PROXY"); err == nil && ok {
+				out["GITHUB_PROXY"] = raw
+			} else if envVal := strings.TrimSpace(os.Getenv("GITHUB_PROXY")); envVal != "" {
+				out["GITHUB_PROXY"] = envVal
+			}
+		}
+	} else if envVal := strings.TrimSpace(os.Getenv("GITHUB_PROXY")); envVal != "" {
+		out["GITHUB_PROXY"] = envVal
 	}
 
 	out["VERSION"] = AppVersion
@@ -871,7 +889,7 @@ func SettingsDomainsMeta() []SettingDomainMeta {
 				{ID: "storage_115", Title: "115 与存储实例", Description: "115 PKCE + 多端 Cookie 双通道、QoS 限流与 CloudGuard 护盾、本地/WebDAV 存储", ConfigKeys: []string{"Storages", "Cloud115Config"}},
 				{ID: "downloaders", Title: "下载器与路径映射", Description: "qBittorrent / Transmission / rTorrent 实例管理、容器路径映射与排除标签", ConfigKeys: []string{"Downloaders", "TransferExcludeTags"}},
 				{ID: "mediaservers", Title: "媒体服务器", Description: "Emby / Jellyfin / Plex / 绿联影视多实例、防抖局部刷新策略与 Emby 删片二次确认总开关", ConfigKeys: []string{"MediaServers", "EmbyDeleteConfirmEnabled"}},
-				{ID: "sites_network", Title: "站点认证、同步与网络代理", Description: "站点认证状态卡、CookieCloud、全局代理、DoH 与 SiteHealthSentinel 熔断阈值", ConfigKeys: []string{"UserSiteAuthParams", "COOKIECLOUD_HOST", "COOKIECLOUD_KEY", "PROXY_HOST"}},
+				{ID: "sites_network", Title: "站点认证、同步与网络代理", Description: "站点认证状态卡、CookieCloud、全局代理、GitHub 加速前缀与 SiteHealthSentinel 熔断阈值", ConfigKeys: []string{"UserSiteAuthParams", "COOKIECLOUD_HOST", "COOKIECLOUD_KEY", "PROXY_HOST", "GITHUB_PROXY"}},
 			},
 		},
 		{

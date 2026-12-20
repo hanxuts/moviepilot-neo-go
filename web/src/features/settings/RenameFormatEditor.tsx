@@ -528,7 +528,7 @@ export function RenameFormatEditor({
                       <span className="font-medium text-[var(--fg-primary)]">{preset.title}</span>
                       {active && <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" />}
                     </div>
-                    <span className="text-[11px] text-[var(--fg-muted)]">{preset.desc}</span>
+                    <span className="text-xs text-[var(--fg-muted)]">{preset.desc}</span>
                   </DropdownMenuItem>
                 )
               })}
@@ -565,8 +565,8 @@ export function RenameFormatEditor({
       {/* 一体化凹槽编辑工作台：实时预览 + 轨道/源码 + 插入栏 */}
       <div className="mp-well overflow-hidden divide-y divide-[var(--mp-hairline)]">
         {/* 实时路径面包屑预览 */}
-        <div className="px-3.5 py-2.5 flex items-center gap-2.5 text-xs overflow-x-auto mp-no-scrollbar">
-          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--fg-muted)] shrink-0">
+        <div className="px-3.5 py-2.5 flex items-center gap-2 text-xs overflow-x-auto mp-no-scrollbar">
+          <span className="inline-flex items-center gap-1 mp-text-ui text-[var(--fg-muted)] shrink-0">
             <Eye className="h-3.5 w-3.5" />
             预览
           </span>
@@ -605,7 +605,7 @@ export function RenameFormatEditor({
 
         {/* 主编辑区 */}
         {mode === 'simple' ? (
-          <div className="p-3.5 space-y-2.5">
+          <div className="p-4 space-y-3">
             {tokens.length === 0 ? (
               <div className="py-5 text-center text-xs text-[var(--fg-muted)]">点击下方「插入字段」构建模板</div>
             ) : (
@@ -614,7 +614,7 @@ export function RenameFormatEditor({
                   key={lIdx}
                   className="flex flex-col sm:flex-row sm:items-start gap-2 rounded-lg bg-[var(--bg-surface)]/55 px-3 py-2"
                 >
-                  <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--fg-muted)] w-16 shrink-0 pt-1">
+                  <div className="inline-flex items-center gap-1.5 mp-text-ui font-medium text-[var(--fg-muted)] w-16 shrink-0 pt-1">
                     {level.kind === 'file' ? (
                       <Film className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                     ) : (
@@ -634,7 +634,7 @@ export function RenameFormatEditor({
                         )}
                       >
                         {grp.cond && (
-                          <span className="text-[11px] text-[var(--fg-muted)] px-1 select-none">
+                          <span className="mp-text-ui text-[var(--fg-muted)] px-1 select-none">
                             {condDisplayLabel(grp.cond)}
                           </span>
                         )}
@@ -671,7 +671,7 @@ export function RenameFormatEditor({
                                 }}
                                 onDragEnd={() => setDraggingIdx(null)}
                                 className={cn(
-                                  'group inline-flex items-center gap-1 h-6.5 px-2 rounded-md text-[11px] cursor-grab active:cursor-grabbing select-none border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45',
+                                  'group inline-flex items-center gap-1 h-6.5 px-2 rounded-md mp-text-ui cursor-grab active:cursor-grabbing select-none border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/45',
                                   token.type === 'field'
                                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-primary)]/25 font-medium'
                                     : token.type === 'raw'
@@ -688,7 +688,7 @@ export function RenameFormatEditor({
                                     e.stopPropagation()
                                     removeToken(index)
                                   }}
-                                  className="mp-touch-target opacity-55 hover:opacity-100 rounded hover:bg-black/10 p-0.5 cursor-pointer"
+                                  className="mp-touch-target opacity-55 hover:opacity-100 rounded-md hover:bg-black/10 p-0.5 cursor-pointer"
                                 >
                                   <X className="h-2.5 w-2.5" />
                                 </button>
@@ -762,7 +762,7 @@ export function RenameFormatEditor({
                               )}
                               {/* 触控/键盘顺序微调兜底（无需 HTML5 拖拽也可排序） */}
                               <div className="pt-2 border-t border-[var(--mp-hairline)] flex items-center justify-between gap-2">
-                                <span className="text-[11px] text-[var(--fg-muted)]">调整位置</span>
+                                <span className="mp-text-ui text-[var(--fg-muted)]">调整位置</span>
                                 <div className="flex items-center gap-1">
                                   <Button
                                     size="xs"
@@ -799,7 +799,7 @@ export function RenameFormatEditor({
                     ))}
 
                     {level.separator && (
-                      <span className="inline-flex items-center gap-0.5 h-6.5 px-1.5 rounded-md bg-[var(--tile-bg)] text-[var(--fg-muted)] font-mono text-[11px]">
+                      <span className="inline-flex items-center gap-0.5 h-6.5 px-1.5 rounded-md bg-[var(--tile-bg)] text-[var(--fg-muted)] font-mono mp-text-ui">
                         /
                         <button
                           type="button"
@@ -817,7 +817,7 @@ export function RenameFormatEditor({
             )}
           </div>
         ) : (
-          <div className="p-3.5">
+          <div className="p-4">
             <Textarea
               ref={textareaRef}
               rows={8}
@@ -850,7 +850,7 @@ export function RenameFormatEditor({
                 {fieldGroups.map((group, gi) => (
                   <React.Fragment key={group.name}>
                     {gi > 0 && <DropdownMenuSeparator />}
-                    <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--fg-muted)]">
+                    <div className="px-2.5 py-1 mp-text-ui font-semibold text-[var(--fg-muted)]">
                       {group.name}
                     </div>
                     {group.fields.map(fk => (
@@ -860,7 +860,7 @@ export function RenameFormatEditor({
                         className="justify-between"
                       >
                         <span>{FIELD_LABELS[fk] || fk}</span>
-                        <span className="font-mono text-[11px] text-[var(--fg-muted)]">{fk}</span>
+                        <span className="font-mono mp-text-ui text-[var(--fg-muted)]">{fk}</span>
                       </DropdownMenuItem>
                     ))}
                   </React.Fragment>
@@ -875,7 +875,7 @@ export function RenameFormatEditor({
                 key={sym.label}
                 type="button"
                 onClick={() => insertSymbol(sym.value)}
-                className="h-7 px-2 rounded-md bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[11px] font-mono text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                className="h-7 px-2 rounded-md bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] mp-text-ui font-mono text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
               >
                 {sym.label}
               </button>

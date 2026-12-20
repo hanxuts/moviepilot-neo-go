@@ -17,8 +17,10 @@ RUN pnpm build \
 
 # ==================== Stage 2: 纯 Go 无 CGO 单静态二进制构建 ====================
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# BuildKit 自动注入目标平台预定义变量：严禁赋予 = 默认值，否则会遮蔽多架构注入导致 arm64 误编为 amd64
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY pkg/pluginsdk/go.mod pkg/pluginsdk/go.sum ./pkg/pluginsdk/
@@ -29,9 +31,34 @@ COPY --from=web-builder /src/web/dist ./web/dist
 ARG VERSION=v2.0.0-go
 ARG BUILD_SHA=docker
 ARG BUILD_TIME=unknown
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags="-s -w -X 'github.com/4Nest/moviepilot-neo-go/internal/config.AppVersion=${VERSION}' -X 'github.com/4Nest/moviepilot-neo-go/internal/config.BuildSHA=${BUILD_SHA}' -X 'github.com/4Nest/moviepilot-neo-go/internal/config.BuildTime=${BUILD_TIME}'" \
-    -o /out/mp-neo ./cmd/mp-neo
+RUN set -eu; \
+    GO_OS="${TARGETOS:-linux}"; \
+    GO_ARCH="${TARGETARCH:-amd64}"; \
+    GO_ARM=""; \
+    if [ "${GO_ARCH}" = "arm" ]; then \
+        GO_ARM="${TARGETVARIANT:-}"; \
+        GO_ARM="${GO_ARM#v}"; \
+    fi; \
+    CGO_ENABLED=0 GOOS="${GO_OS}" GOARCH="${GO_ARCH}" GOARM="${GO_ARM}" go build -trimpath \
+        -ldflags="-s -w -X 'github.com/4Nest/moviepilot-neo-go/internal/config.AppVersion=${VERSION}' -X 'github.com/4Nest/moviepilot-neo-go/internal/config.BuildSHA=${BUILD_SHA}' -X 'github.com/4Nest/moviepilot-neo-go/internal/config.BuildTime=${BUILD_TIME}'" \
+        -o /out/mp-neo ./cmd/mp-neo; \
+    if [ "${GO_OS}" != "linux" ]; then \
+        echo "unsupported TARGETOS for alpine runtime: ${GO_OS}" >&2; \
+        exit 1; \
+    fi; \
+    # 构建期 ELF 架构硬断言（纯 POSIX dd + BusyBox od，零额外依赖）
+    ELF_MAGIC="$(dd if=/out/mp-neo bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n')"; \
+    ELF_MACH="$(dd if=/out/mp-neo bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n')"; \
+    case "${GO_ARCH}" in \
+        amd64) WANT_MACH="3e00" ;; \
+        arm64) WANT_MACH="b700" ;; \
+        arm)   WANT_MACH="2800" ;; \
+        *)     echo "unsupported linux TARGETARCH=${GO_ARCH}" >&2; exit 1 ;; \
+    esac; \
+    if [ "${ELF_MAGIC}" != "7f454c46" ] || [ "${ELF_MACH}" != "${WANT_MACH}" ]; then \
+        echo "ELF arch mismatch for /out/mp-neo: target=${GO_OS}/${GO_ARCH} magic=${ELF_MAGIC} e_machine=${ELF_MACH} want=${WANT_MACH}" >&2; \
+        exit 1; \
+    fi
 
 # ==================== Stage 3: 精简运行镜像 ====================
 FROM alpine:3.21
@@ -57,6 +84,16 @@ ENV TZ=Asia/Shanghai \
 
 WORKDIR /app
 COPY --from=go-builder /out/mp-neo /app/mp-neo
+
+# 最终镜像层跨层架构一致断言：确保 /app/mp-neo 与运行层原生 /sbin/su-exec 的 ELF e_machine 100% 一致
+RUN set -eu; \
+    BIN_MAGIC="$(dd if=/app/mp-neo bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n')"; \
+    BIN_MACH="$(dd if=/app/mp-neo bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n')"; \
+    SYS_MACH="$(dd if=/sbin/su-exec bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n')"; \
+    if [ "${BIN_MAGIC}" != "7f454c46" ] || [ -z "${BIN_MACH}" ] || [ "${BIN_MACH}" != "${SYS_MACH}" ]; then \
+        echo "runtime arch mismatch: /app/mp-neo magic=${BIN_MAGIC} e_machine=${BIN_MACH}, /sbin/su-exec e_machine=${SYS_MACH}" >&2; \
+        exit 1; \
+    fi
 
 # 容器入口脚本：
 # 1. 自动清理旧模板残留的无效 LD_PRELOAD（如 libjemalloc.so）；

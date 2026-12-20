@@ -172,4 +172,11 @@ describe('BroadcastCalendarPage', () => {
       expect(document.querySelector('img.mp-privacy-media')).toBeNull()
     })
   })
+
+  it('Batch UI 3：页头对齐纯字 PageHeader 风格（去除标题左侧紫底图标方块）', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    renderCalendar()
+    const heading = await screen.findByRole('heading', { level: 1, name: '播出日历' })
+    expect(heading.previousElementSibling).toBeNull()
+  })
 })

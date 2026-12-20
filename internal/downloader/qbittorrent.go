@@ -364,6 +364,8 @@ func (q *QBittorrentClient) Ping(ctx context.Context) (string, error) {
 
 type qbRawTorrent struct {
 	Hash          string  `json:"hash"`
+	InfohashV1    string  `json:"infohash_v1"`
+	InfohashV2    string  `json:"infohash_v2"`
 	Name          string  `json:"name"`
 	Size          int64   `json:"size"`
 	TotalSize     int64   `json:"total_size"`
@@ -458,6 +460,8 @@ func (q *QBittorrentClient) rawToItem(r qbRawTorrent) TorrentItem {
 	return TorrentItem{
 		Downloader:    q.cfg.Name,
 		Hash:          NormalizeHash(r.Hash),
+		InfoHashV1:    NormalizeHash(r.InfohashV1),
+		InfoHashV2:    NormalizeHash(r.InfohashV2),
 		Name:          r.Name,
 		Size:          size,
 		Completed:     r.Completed,
@@ -618,10 +622,8 @@ func (q *QBittorrentClient) ListTorrents(ctx context.Context, filter ListFilter)
 	out := make([]TorrentItem, 0, len(rows))
 	for _, r := range rows {
 		item := q.rawToItem(r)
-		if len(hashSet) > 0 {
-			if _, ok := hashSet[item.Hash]; !ok {
-				continue
-			}
+		if len(hashSet) > 0 && !qbRawMatchesHashSet(r, item.Hash, hashSet) {
+			continue
 		}
 		if len(reqTags) > 0 && !containsAllTags(item.Tags, reqTags) {
 			continue
@@ -658,7 +660,8 @@ func (q *QBittorrentClient) AddTorrent(ctx context.Context, opts AddOptions) (*A
 	var bodyBuf bytes.Buffer
 	mw := multipart.NewWriter(&bodyBuf)
 
-	expectedHash, _ := ExtractInfoHash(opts.TorrentBytes, firstNonEmpty(opts.Magnet, opts.URL))
+	expectedHashes, _ := ExtractInfoHashes(opts.TorrentBytes, firstNonEmpty(opts.Magnet, opts.URL))
+	expectedHash := expectedHashes.Primary()
 	isRemoteURLOnly := len(opts.TorrentBytes) == 0 && strings.TrimSpace(opts.Magnet) == "" && strings.TrimSpace(opts.URL) != ""
 	var (
 		beforeHashes map[string]struct{}
@@ -755,30 +758,39 @@ func (q *QBittorrentClient) AddTorrent(ctx context.Context, opts AddOptions) (*A
 	if err != nil {
 		// qBittorrent 5.x 对已存在于队列中的种子可能直接返回 HTTP 409 Conflict
 		var dErr *DriverError
-		if errors.As(err, &dErr) && dErr.StatusCode == http.StatusConflict && expectedHash != "" && q.torrentExistsUnlocked(ctx, expectedHash) {
-			return &AddResult{
-				Hash:          NormalizeHash(expectedHash),
-				AlreadyExists: true,
-			}, nil
+		if errors.As(err, &dErr) && dErr.StatusCode == http.StatusConflict && !expectedHashes.IsEmpty() {
+			if matchedHash, ok := q.findExistingTorrentHashUnlocked(ctx, expectedHashes); ok {
+				return &AddResult{
+					Hash:          matchedHash,
+					AlreadyExists: true,
+				}, nil
+			}
 		}
 		return nil, err
 	}
 
-	addedHash, accepted := isQBAddAccepted(resp, expectedHash)
+	addedHash, matchedExplicitly, accepted := isQBAddAccepted(resp, expectedHashes)
 	alreadyExists := false
 	mismatchedIDs := false
-	if !accepted && expectedHash != "" {
+	if accepted && !matchedExplicitly && len(expectedHashes.Candidates()) > 1 {
+		// BEP-52 Hybrid / v2 种子遇到纯文本 "Ok." 或无 added_torrent_ids 受理时，
+		// 尽力回查一次队列以拿到 qB 实际索引的 hash（通常为 v2 truncated），查不到则回退首选 hash。
+		if actualHash, ok := q.findExistingTorrentHashUnlocked(ctx, expectedHashes); ok {
+			addedHash = actualHash
+		}
+	}
+	if !accepted && !expectedHashes.IsEmpty() {
 		switch {
 		case isQBTorrentAlreadyPresentText(resp.text()) || isQBAddJSONFailed(resp.body):
-			if q.torrentExistsUnlocked(ctx, expectedHash) {
-				addedHash = expectedHash
+			if matchedHash, ok := q.findExistingTorrentHashUnlocked(ctx, expectedHashes); ok {
+				addedHash = matchedHash
 				accepted = true
 				alreadyExists = true
 			}
-		case isQBAddJSONMismatched(resp.body, expectedHash):
+		case isQBAddJSONMismatched(resp.body, expectedHashes):
 			mismatchedIDs = true
-			if q.torrentExistsUnlocked(ctx, expectedHash) {
-				addedHash = expectedHash
+			if matchedHash, ok := q.findExistingTorrentHashUnlocked(ctx, expectedHashes); ok {
+				addedHash = matchedHash
 				accepted = true
 			}
 		}
@@ -794,7 +806,7 @@ func (q *QBittorrentClient) AddTorrent(ctx context.Context, opts AddOptions) (*A
 		}
 		msg := "qBittorrent 拒绝添加种子: " + detail
 		if mismatchedIDs {
-			msg = fmt.Sprintf("qBittorrent 添加响应返回的 hash 与预期(%s)不匹配且队列中未确认: %s", NormalizeHash(expectedHash), detail)
+			msg = fmt.Sprintf("qBittorrent 添加响应返回的 hash 与预期(%s)不匹配且队列中未确认: %s", strings.Join(expectedHashes.Candidates(), "|"), detail)
 		}
 		return nil, &DriverError{
 			Driver:     TypeQBittorrent,
@@ -942,9 +954,8 @@ func isQBAddJSONFailed(body []byte) bool {
 	return json.Unmarshal(body, &payload) == nil && payload.FailureCount > 0 && len(payload.AddedTorrentIDs) == 0
 }
 
-func isQBAddJSONMismatched(body []byte, expectedHash string) bool {
-	normExpected := NormalizeHash(expectedHash)
-	if normExpected == "" {
+func isQBAddJSONMismatched(body []byte, expected TorrentInfoHashes) bool {
+	if expected.IsEmpty() {
 		return false
 	}
 	var payload qbAddJSONResponse
@@ -952,57 +963,99 @@ func isQBAddJSONMismatched(body []byte, expectedHash string) bool {
 		return false
 	}
 	for _, id := range payload.AddedTorrentIDs {
-		if NormalizeHash(id) == normExpected {
+		if expected.Matches(id) {
 			return false
 		}
 	}
 	return true
 }
 
-func isQBAddAccepted(resp qbResponse, expectedHash string) (string, bool) {
+func isQBAddAccepted(resp qbResponse, expected TorrentInfoHashes) (hash string, matchedExplicitly bool, accepted bool) {
 	text := strings.ToLower(resp.text())
 	if resp.statusCode == http.StatusNoContent || text == "" || text == "ok" || text == "ok." {
-		return expectedHash, true
+		return NormalizeHash(expected.Primary()), false, true
 	}
 	var payload qbAddJSONResponse
 	if json.Unmarshal(resp.body, &payload) == nil && payload.FailureCount == 0 {
 		if len(payload.AddedTorrentIDs) > 0 {
-			normExpected := NormalizeHash(expectedHash)
-			if normExpected == "" {
-				return NormalizeHash(payload.AddedTorrentIDs[0]), true
+			if expected.IsEmpty() {
+				return NormalizeHash(payload.AddedTorrentIDs[0]), true, true
 			}
 			for _, id := range payload.AddedTorrentIDs {
-				if NormalizeHash(id) == normExpected {
-					return normExpected, true
+				if expected.Matches(id) {
+					// 优先返回 qB 实际索引使用的 hash（如 BEP-52 Hybrid/v2 的 40-hex v2 truncated hash）
+					return NormalizeHash(id), true, true
 				}
 			}
-			// BUG-237：响应中的 added_torrent_ids 未包含 expectedHash，严禁静默取首项冒充本次请求
-			return "", false
+			// BUG-237：响应中的 added_torrent_ids 未命中任一合法预期 hash，严禁静默取首项冒充本次请求
+			return "", false, false
 		}
 		// qBittorrent 5.2+ 对远程 URL/磁力等异步受理返回 HTTP 202 + {"added_torrent_ids":[],"failure_count":0,"pending_count":1,"success_count":0}
 		// （或无 ID 列表但 success_count > 0）；此时并非拒绝，远程 URL 将交由后续 confirmURLAddedTorrentUnlocked 轮询确认。
 		if payload.PendingCount > 0 || payload.SuccessCount > 0 {
-			return NormalizeHash(expectedHash), true
+			return NormalizeHash(expected.Primary()), false, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
-func (q *QBittorrentClient) torrentExistsUnlocked(ctx context.Context, hash string) bool {
-	resp, err := q.requestUnlocked(ctx, http.MethodGet, "/api/v2/torrents/info", url.Values{"hashes": {hash}}, "", nil)
-	if err != nil {
-		return false
+func qbRawMatchesHashSet(r qbRawTorrent, itemHash string, hashSet map[string]struct{}) bool {
+	if _, ok := hashSet[itemHash]; ok {
+		return true
 	}
-	var rows []qbRawTorrent
-	if json.Unmarshal(resp.body, &rows) != nil {
-		return false
-	}
-	for _, r := range rows {
-		if strings.EqualFold(strings.TrimSpace(r.Hash), hash) {
+	if v1 := NormalizeHash(r.InfohashV1); v1 != "" {
+		if _, ok := hashSet[v1]; ok {
 			return true
 		}
 	}
+	if v2 := NormalizeHash(r.InfohashV2); v2 != "" {
+		if _, ok := hashSet[v2]; ok {
+			return true
+		}
+		if len(v2) == 64 {
+			if _, ok := hashSet[v2[:40]]; ok {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+func (q *QBittorrentClient) findExistingTorrentHashUnlocked(ctx context.Context, expected TorrentInfoHashes) (string, bool) {
+	cands := expected.Candidates()
+	if len(cands) == 0 {
+		return "", false
+	}
+	resp, err := q.requestUnlocked(ctx, http.MethodGet, "/api/v2/torrents/info", url.Values{"hashes": {strings.Join(cands, "|")}}, "", nil)
+	if err != nil {
+		return "", false
+	}
+	var rows []qbRawTorrent
+	if json.Unmarshal(resp.body, &rows) != nil {
+		return "", false
+	}
+	for _, r := range rows {
+		rh := NormalizeHash(r.Hash)
+		v1 := NormalizeHash(r.InfohashV1)
+		v2 := NormalizeHash(r.InfohashV2)
+		v2Trunc := ""
+		if len(v2) == 64 {
+			v2Trunc = v2[:40]
+		}
+		if expected.Matches(rh) || expected.Matches(v1) || expected.Matches(v2) || (v2Trunc != "" && expected.Matches(v2Trunc)) {
+			if rh != "" {
+				return rh, true
+			}
+			if v2Trunc != "" && expected.Matches(v2Trunc) {
+				return v2Trunc, true
+			}
+			if v1 != "" && expected.Matches(v1) {
+				return v1, true
+			}
+			return NormalizeHash(expected.Primary()), true
+		}
+	}
+	return "", false
 }
 
 // StartTorrents 启动/恢复种子（自动在 qB 5.x /start <-> qB 4.x /resume <-> 旧版 /command/resume 三级回退并缓存已探测风格）。

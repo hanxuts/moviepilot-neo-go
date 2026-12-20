@@ -523,4 +523,56 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
 
     getSpy.mockRestore()
   })
+
+  it('Batch UI 3：搜索框右置 <kbd>/</kbd> 且输入非空隐去，路径与时间戳列具备 tabular-nums', async () => {
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === 'history/transfer') {
+        return {
+          data: {
+            list: [
+              {
+                id: 960,
+                src: '/downloads/Show.S02E08.mkv',
+                src_storage: 'local',
+                dest: '/media/TV/Show/S02/Show S02E08.mkv',
+                dest_storage: 'local',
+                mode: 'link',
+                type: '电视剧',
+                title: '示例剧集',
+                seasons: 'S02',
+                episodes: 'E08',
+                status: true,
+                date: '2026-12-18 12:34:56',
+              },
+            ],
+            total: 1,
+          },
+        }
+      }
+      return []
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await screen.findAllByText('示例剧集')
+    const searchInput = screen.getByRole('combobox', { name: '搜索 (支持 * ? 通配符)' })
+    expect(searchInput.getAttribute('placeholder')).toBe('搜索片名或路径（支持 * ?）')
+    expect(searchInput.parentElement?.querySelector('kbd')?.textContent).toBe('/')
+    fireEvent.change(searchInput, { target: { value: 'S02E08' } })
+    expect(searchInput.parentElement?.querySelector('kbd')).toBeNull()
+
+    const epBadge = screen.getAllByText('S02E08')[0]
+    expect(epBadge.className).toContain('tabular-nums')
+    const timeCell = screen.getByTitle('2026-12-18 12:34:56')
+    expect(timeCell.className).toContain('tabular-nums')
+
+    getSpy.mockRestore()
+  })
 })

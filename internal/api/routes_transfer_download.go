@@ -2159,21 +2159,12 @@ func (s *Server) controlDownload(w http.ResponseWriter, r *http.Request, action 
 			continue
 		}
 		availableDrivers++
-		torrents, lerr := drv.ListTorrents(r.Context(), downloader.ListFilter{Hashes: []string{hash}})
+		matchedItem, targetHash, found, lerr := findTorrentInDriver(r.Context(), drv, hash)
 		if lerr != nil {
 			lastOpErr = lerr
 			continue
 		}
-		matchedInDrv := false
-		targetHash := hash
-		for _, t := range torrents {
-			if strings.EqualFold(strings.TrimSpace(t.Hash), hash) {
-				matchedInDrv = true
-				targetHash = strings.TrimSpace(t.Hash)
-				break
-			}
-		}
-		if !matchedInDrv {
+		if !found {
 			continue
 		}
 		foundHash = true
@@ -2184,8 +2175,8 @@ func (s *Server) controlDownload(w http.ResponseWriter, r *http.Request, action 
 			err = drv.StopTorrents(r.Context(), []string{targetHash})
 		case "delete":
 			_, err = drv.RemoveTorrents(r.Context(), []string{targetHash}, deleteFiles)
-			if err == nil && s.deps.SubscribeChain != nil && targetHash != "" {
-				s.deps.SubscribeChain.ReleaseLeasesByHash(targetHash)
+			if err == nil {
+				releaseSubscribeLeasesForTorrent(s.deps.SubscribeChain, hash, targetHash, matchedItem)
 			}
 		}
 		if err == nil {
@@ -4429,65 +4420,233 @@ func sanitizeMediaServerLinkForUser(cli mediaserver.ServerClient, rawLink string
 	return stripServerIDFromURL(link)
 }
 
+func (s *Server) listConfiguredTransferRoots() ([]string, map[string][]string) {
+	byKey := make(map[string][]string)
+	if s.deps.DB == nil {
+		return nil, byKey
+	}
+	raw, ok, _ := s.deps.DB.GetConfig(context.Background(), "Directories")
+	if !ok {
+		return nil, byKey
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil, byKey
+	}
+	var allRoots []string
+	seenAll := make(map[string]struct{})
+	for _, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, k := range []string{"library_path", "download_path", "path"} {
+			p := strings.TrimSpace(fmt.Sprint(m[k]))
+			if p == "" || p == "<nil>" {
+				continue
+			}
+			cleanP := filepath.Clean(p)
+			if !filepath.IsAbs(cleanP) || cleanP == "/" || cleanP == "." {
+				continue
+			}
+			byKey[k] = append(byKey[k], cleanP)
+			if _, dup := seenAll[cleanP]; !dup {
+				seenAll[cleanP] = struct{}{}
+				allRoots = append(allRoots, cleanP)
+			}
+		}
+	}
+	return allRoots, byKey
+}
+
+func pathMatchesAnyConfiguredRoot(candidate string, roots []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	candVariants := domain.NormalizePathVariants(candidate)
+	if len(candVariants) == 0 {
+		return false
+	}
+	for _, root := range roots {
+		for _, rv := range domain.NormalizePathVariants(root) {
+			rNorm := strings.ToLower(filepath.ToSlash(filepath.Clean(rv)))
+			for _, cv := range candVariants {
+				if strings.ToLower(filepath.ToSlash(filepath.Clean(cv))) == rNorm {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func pathStrictlyUnderRoot(candidate, root string) bool {
+	candVariants := domain.NormalizePathVariants(candidate)
+	rootVariants := domain.NormalizePathVariants(root)
+	if len(candVariants) == 0 || len(rootVariants) == 0 {
+		return false
+	}
+	under := false
+	for _, cv := range candVariants {
+		cNorm := strings.ToLower(filepath.ToSlash(filepath.Clean(cv)))
+		for _, rv := range rootVariants {
+			rNorm := strings.ToLower(filepath.ToSlash(filepath.Clean(rv)))
+			if cNorm == rNorm {
+				return false
+			}
+			if domain.PathSameOrUnder(cNorm, rNorm) {
+				under = true
+			}
+		}
+	}
+	return under
+}
+
 func (s *Server) safeDeleteLocalTransferPath(rawPath string) (deleted bool, warn string) {
+	deleted, _, warn = s.safeDeleteLocalTransferPathWithMeta(rawPath)
+	return deleted, warn
+}
+
+func (s *Server) safeDeleteLocalTransferPathWithMeta(rawPath string) (deleted bool, wasDir bool, warn string) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
-		return false, ""
+		return false, false, ""
 	}
 	if hasDotDotSegment(trimmed) {
-		return false, "拒绝删除含路径穿越的路径: " + trimmed
+		return false, false, "拒绝删除含路径穿越的路径: " + trimmed
 	}
 	clean := filepath.Clean(trimmed)
 	if !filepath.IsAbs(clean) || clean == "/" || clean == "." {
-		return false, "拒绝删除非法或根目录路径: " + trimmed
+		return false, false, "拒绝删除非法或根目录路径: " + trimmed
 	}
 	if s.isBlockedSensitivePath(clean) {
-		return false, "拒绝删除系统敏感路径: " + clean
+		return false, false, "拒绝删除系统敏感路径: " + clean
 	}
 	// 防止误删一级顶层目录（例如 /tmp, /Users, /media, /downloads）
 	slashParts := strings.Split(strings.Trim(filepath.ToSlash(clean), "/"), "/")
 	if len(slashParts) < 2 {
-		return false, "拒绝删除顶层目录: " + clean
+		return false, false, "拒绝删除顶层目录: " + clean
 	}
 	// 防止误删已配置的下载/媒体库根目录本身（只允许删除根目录下的子文件或子原盘目录）
-	if s.deps.DB != nil {
-		if raw, ok, _ := s.deps.DB.GetConfig(context.Background(), "Directories"); ok {
-			if arr, ok := raw.([]any); ok {
-				for _, item := range arr {
-					m, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					for _, k := range []string{"library_path", "download_path", "path"} {
-						p := strings.TrimSpace(fmt.Sprint(m[k]))
-						if p == "" || p == "<nil>" {
-							continue
-						}
-						if filepath.Clean(p) == clean {
-							return false, "拒绝删除已配置的存储根目录: " + clean
-						}
-					}
-				}
-			}
+	allRoots, _ := s.listConfiguredTransferRoots()
+	if pathMatchesAnyConfiguredRoot(clean, allRoots) {
+		return false, false, "拒绝删除已配置的存储根目录: " + clean
+	}
+	// 防父目录符号链接逃逸到敏感路径或受保护存储根目录
+	if resolvedParent, perr := filepath.EvalSymlinks(filepath.Dir(clean)); perr == nil {
+		resolvedClean := filepath.Join(resolvedParent, filepath.Base(clean))
+		if s.isBlockedSensitivePath(resolvedClean) {
+			return false, false, "拒绝删除系统敏感路径: " + clean
+		}
+		if pathMatchesAnyConfiguredRoot(resolvedClean, allRoots) {
+			return false, false, "拒绝删除已配置的存储根目录: " + clean
 		}
 	}
 	info, err := os.Lstat(clean)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, ""
+			return false, false, ""
 		}
-		return false, "检查路径失败: " + err.Error()
+		return false, false, "检查路径失败: " + err.Error()
 	}
 	if info.IsDir() {
-		if err := os.RemoveAll(clean); err != nil {
-			return false, "删除目录失败: " + err.Error()
+		if s.isProtectedOrAncestorPath(clean) {
+			return false, true, "拒绝删除受保护目录或其父目录: " + clean
 		}
-		return true, ""
+		if err := os.RemoveAll(clean); err != nil {
+			return false, true, "删除目录失败: " + err.Error()
+		}
+		return true, true, ""
 	}
 	if err := os.Remove(clean); err != nil {
-		return false, "删除文件失败: " + err.Error()
+		return false, false, "删除文件失败: " + err.Error()
 	}
-	return true, ""
+	return true, false, ""
+}
+
+// cleanupLocalSiblingCompanions 在单个本地视频文件被安全删除后，同步清理同目录严格同 stem 的伴生字幕/外挂音轨文件。
+func (s *Server) cleanupLocalSiblingCompanions(videoPath string) (int, []string) {
+	companions := chain.FindSiblingLocalCompanions(videoPath)
+	if len(companions) == 0 {
+		return 0, nil
+	}
+	removed := 0
+	var warns []string
+	for _, compPath := range companions {
+		ok, warn := s.safeDeleteLocalTransferPath(compPath)
+		if ok {
+			removed++
+		} else if warn != "" {
+			warns = append(warns, warn)
+		}
+	}
+	return removed, warns
+}
+
+// cleanupEmptyLocalTransferParents 在本地视频及其伴生文件删净后，向上安全回收已变空的受控子目录。
+// 仅当目录严格位于已配置 Directories 根目录之下且完全为空时执行，绝不触碰存储根目录、符号链接逃逸路径或敏感路径。
+func (s *Server) cleanupEmptyLocalTransferParents(dir string, rootKeys []string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || hasDotDotSegment(trimmed) {
+		return
+	}
+	cur := filepath.Clean(trimmed)
+	if !filepath.IsAbs(cur) || cur == "/" || cur == "." {
+		return
+	}
+	allRoots, byKey := s.listConfiguredTransferRoots()
+	if len(allRoots) == 0 {
+		return
+	}
+	stopRoot := ""
+	for _, k := range rootKeys {
+		for _, root := range byKey[k] {
+			if pathStrictlyUnderRoot(cur, root) {
+				if len(filepath.ToSlash(root)) > len(filepath.ToSlash(stopRoot)) {
+					stopRoot = root
+				}
+			}
+		}
+	}
+	if stopRoot == "" {
+		return
+	}
+	for depth := 0; depth < 6; depth++ {
+		if cur == "" || cur == "/" || cur == "." {
+			return
+		}
+		if s.isBlockedSensitivePath(cur) {
+			return
+		}
+		slashParts := strings.Split(strings.Trim(filepath.ToSlash(cur), "/"), "/")
+		if len(slashParts) < 2 {
+			return
+		}
+		if !pathStrictlyUnderRoot(cur, stopRoot) || pathMatchesAnyConfiguredRoot(cur, allRoots) {
+			return
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil || !fi.IsDir() {
+			return
+		}
+		if realCur, rerr := filepath.EvalSymlinks(cur); rerr == nil {
+			if s.isBlockedSensitivePath(realCur) || !pathStrictlyUnderRoot(realCur, stopRoot) || pathMatchesAnyConfiguredRoot(realCur, allRoots) {
+				return
+			}
+		}
+		entries, rerr := os.ReadDir(cur)
+		if rerr != nil || len(entries) > 0 {
+			return
+		}
+		if err := os.Remove(cur); err != nil {
+			return
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return
+		}
+		cur = parent
+	}
 }
 
 // deleteLinkedDownloaderTorrentsForSrc 在「删除整理记录 + 同时删除源文件」时联动清理下载器中已无残余文件的对应种子（支持主种与同路径辅种），
@@ -4954,11 +5113,25 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 						recordFileWarn("115 客户端未初始化，未删除云端源文件", "transfer_id", id, "storage", "u115")
 					}
 				} else {
-					ok, warn := s.safeDeleteLocalTransferPath(src)
+					ok, wasDir, warn := s.safeDeleteLocalTransferPathWithMeta(src)
 					srcDeleted = ok
+					srcCompanionsRemoved := 0
 					if ok {
+						if !wasDir {
+							removedComps, compWarns := s.cleanupLocalSiblingCompanions(src)
+							srcCompanionsRemoved = removedComps
+							for _, cw := range compWarns {
+								if strings.TrimSpace(cw) != "" {
+									warnings = append(warnings, cw)
+									if transferLog != nil {
+										transferLog.WarnContext(ctx, cw, "transfer_id", id, "storage", "local", "target", "src_companion", "file", filepath.Base(src))
+									}
+								}
+							}
+						}
 						if transferLog != nil {
-							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地源文件：%s", filepath.Base(src)), "transfer_id", id, "storage", "local")
+							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地源文件：%s", filepath.Base(src)),
+								"transfer_id", id, "storage", "local", "removed_companions", srcCompanionsRemoved)
 						}
 					} else if warn != "" {
 						recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "src", "file", filepath.Base(src))
@@ -4976,6 +5149,9 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 									transferLog.WarnContext(ctx, dw, "transfer_id", id, "file", filepath.Base(src))
 								}
 							}
+						}
+						if ok && !wasDir {
+							s.cleanupEmptyLocalTransferParents(filepath.Dir(filepath.Clean(strings.TrimSpace(src))), []string{"download_path", "path"})
 						}
 					}
 				}
@@ -5056,11 +5232,26 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 						}
 					}
 				} else if strings.TrimSpace(dest) != "" {
-					ok, warn := s.safeDeleteLocalTransferPath(dest)
+					ok, wasDir, warn := s.safeDeleteLocalTransferPathWithMeta(dest)
 					destDeleted = ok
 					if ok {
+						destCompanionsRemoved := 0
+						if !wasDir {
+							removedComps, compWarns := s.cleanupLocalSiblingCompanions(dest)
+							destCompanionsRemoved = removedComps
+							for _, cw := range compWarns {
+								if strings.TrimSpace(cw) != "" {
+									warnings = append(warnings, cw)
+									if transferLog != nil {
+										transferLog.WarnContext(ctx, cw, "transfer_id", id, "storage", "local", "target", "dest_companion", "file", filepath.Base(dest))
+									}
+								}
+							}
+							s.cleanupEmptyLocalTransferParents(filepath.Dir(filepath.Clean(strings.TrimSpace(dest))), []string{"library_path", "path"})
+						}
 						if transferLog != nil {
-							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地媒体库文件：%s", filepath.Base(dest)), "transfer_id", id, "storage", "local")
+							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地媒体库文件：%s", filepath.Base(dest)),
+								"transfer_id", id, "storage", "local", "removed_companions", destCompanionsRemoved)
 						}
 						if s.deps.MediaServer != nil {
 							_ = s.deps.MediaServer.ScheduleDeleteRefresh(ctx, "", dest, domain.MediaTypeUnknown)
@@ -6827,9 +7018,9 @@ func (s *Server) handleMediaServerLibrary(w http.ResponseWriter, r *http.Request
 }
 
 // resolveMediaServerImageClient 按严格白名单解析图片代理目标客户端：
-// - serverName 为空时回退首个已配置媒体服务器（兼容历史未传 server 参数的调用）；
-// - serverName 非空时仅允许精确匹配已配置实例名或已配置实例的类型名（emby/jellyfin/plex/ugreen），
-//   未命中一律返回 nil，严禁回退至无关实例或接受任意 URL。
+//   - serverName 为空时回退首个已配置媒体服务器（兼容历史未传 server 参数的调用）；
+//   - serverName 非空时仅允许精确匹配已配置实例名或已配置实例的类型名（emby/jellyfin/plex/ugreen），
+//     未命中一律返回 nil，严禁回退至无关实例或接受任意 URL。
 func (s *Server) resolveMediaServerImageClient(serverName string) mediaserver.ServerClient {
 	if s == nil || s.deps.MediaServer == nil {
 		return nil
@@ -7290,30 +7481,41 @@ func normalizeManualStorageSlug(raw string) string {
 }
 
 // loadTransferHistoryDestSnapshot 联合 transferhistory、strm_record 与 cloud_file_cache 查出旧记录的完整目标快照。
+// 严格通过路径/文件一致性校验关联 strm_record，防止历史 ID 复用导致删除/重新整理误触其他作品的云端或 STRM 文件。
 func (s *Server) loadTransferHistoryDestSnapshot(ctx context.Context, logID int64) (*transferHistoryDestSnapshot, error) {
 	if s.deps.DB == nil || logID <= 0 {
 		return nil, sql.ErrNoRows
 	}
 	snap := &transferHistoryDestSnapshot{LogID: logID}
+	var statusBool sql.NullBool
 	// PostgreSQL 中 src_fileitem / dest_fileitem 为 json 类型，必须显式 CAST AS TEXT 后再 COALESCE，避免 SQLSTATE 22P02
 	err := s.deps.DB.QueryRow(ctx, `
 		SELECT COALESCE(t.src,''), COALESCE(t.src_storage,'local'), COALESCE(CAST(t.src_fileitem AS TEXT),''),
 		       COALESCE(t.dest,''), COALESCE(t.dest_storage,'local'), COALESCE(CAST(t.dest_fileitem AS TEXT),''),
-		       COALESCE(t.download_hash,''),
-		       COALESCE(s.remote_file_id,''), COALESCE(s.cloud_path,''), COALESCE(s.strm_path,'')
+		       COALESCE(t.download_hash,''), t.status
 		FROM transferhistory t
-		LEFT JOIN strm_record s ON s.transfer_id = t.id
 		WHERE t.id = ? LIMIT 1`, logID).Scan(
 		&snap.Src, &snap.SrcStorage, &snap.SrcFileItem,
 		&snap.Dest, &snap.DestStorage, &snap.DestFileItem,
-		&snap.DownloadHash,
-		&snap.RemoteFileID, &snap.CloudPath, &snap.StrmPath,
+		&snap.DownloadHash, &statusBool,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if matched, merr := s.deps.DB.GetMatchedStrmForTransferHistory(ctx, db.TransferHistoryStrmKey{
+		ID:           logID,
+		Status:       statusBool.Valid && statusBool.Bool,
+		Dest:         snap.Dest,
+		DestStorage:  snap.DestStorage,
+		DestFileItem: snap.DestFileItem,
+		Src:          snap.Src,
+	}); merr == nil && matched != nil {
+		snap.RemoteFileID = strings.TrimSpace(matched.RemoteFileID)
+		snap.CloudPath = strings.TrimSpace(matched.CloudPath)
+		snap.StrmPath = strings.TrimSpace(matched.StrmPath)
+	}
 	destStor := normalizeManualStorageSlug(snap.DestStorage)
-	if destStor == "u115" || strings.TrimSpace(snap.CloudPath) != "" {
+	if destStor == "u115" || destStor == "u139" || strings.TrimSpace(snap.CloudPath) != "" {
 		targetCloudPath := strings.TrimSpace(snap.CloudPath)
 		if targetCloudPath == "" {
 			targetCloudPath = strings.TrimSpace(snap.Dest)
@@ -7327,7 +7529,7 @@ func (s *Server) loadTransferHistoryDestSnapshot(ctx context.Context, logID int6
 			var fbFID, fbStrm string
 			if fbErr := s.deps.DB.QueryRow(ctx, `
 				SELECT COALESCE(remote_file_id,''), COALESCE(strm_path,'')
-				FROM strm_record WHERE cloud_path = ? LIMIT 1`, targetCloudPath).Scan(&fbFID, &fbStrm); fbErr == nil {
+				FROM strm_record WHERE cloud_path = ? ORDER BY id DESC LIMIT 1`, targetCloudPath).Scan(&fbFID, &fbStrm); fbErr == nil {
 				if fid == "" {
 					fid = strings.TrimSpace(fbFID)
 				}
@@ -7337,7 +7539,11 @@ func (s *Server) loadTransferHistoryDestSnapshot(ctx context.Context, logID int6
 			}
 		}
 		if fid == "" && targetCloudPath != "" {
-			if cached, cerr := s.deps.DB.GetCloudFileCacheByPath(ctx, "u115", targetCloudPath); cerr == nil && cached != nil {
+			cacheSlug := destStor
+			if cacheSlug != "u115" && cacheSlug != "u139" {
+				cacheSlug = "u115"
+			}
+			if cached, cerr := s.deps.DB.GetCloudFileCacheByPath(ctx, cacheSlug, targetCloudPath); cerr == nil && cached != nil {
 				fid = strings.TrimSpace(cached.RemoteFileID)
 			}
 		}

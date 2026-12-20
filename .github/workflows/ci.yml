@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
@@ -47,6 +50,20 @@ jobs:
     runs-on: ubuntu-latest
     name: Go & Corpus Quality Gates
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: mp_ci_test
+          POSTGRES_PASSWORD: mp_ci_test_pass
+          POSTGRES_DB: mp_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U mp_ci_test -d mp_ci_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -82,6 +99,12 @@ jobs:
             (cd pkg/pluginsdk && CGO_ENABLED=1 go test -race -count=1 ./...)
             CGO_ENABLED=1 go test -race -p 4 -timeout 20m -count=1 ./...
           fi
+
+      - name: PostgreSQL 17 Dual-Schema Integration Gate
+        env:
+          MP_TEST_REQUIRE_PG: "1"
+          MP_TEST_PG_DSN: "postgres://mp_ci_test:mp_ci_test_pass@127.0.0.1:5432/mp_ci_test?sslmode=disable"
+        run: CGO_ENABLED=1 go test -race -v -count=1 ./internal/db -run TestPostgres
 
       - name: Run NeoLex Corpus Benchmark Gate
         run: CGO_ENABLED=0 go run ./cmd/mp-corpus bench --fail-on-gate --min-throughput 30000

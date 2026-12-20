@@ -18,10 +18,13 @@ vi.hoisted(() => {
 })
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from '@/lib/api/client'
 import * as sseModule from '@/lib/api/sse'
+import { useUIStore } from '@/stores/uiStore'
 import { LogConsolePanel } from './LogConsolePanel'
+import { LogModal } from './LogModal'
 import { resolveLogTroubleshootingHint } from './logTroubleshooting'
 
 // jsdom 无真实滚动视口高度，mock useVirtualizer 使所有测试行稳定渲染
@@ -795,7 +798,8 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
     })
     expect(queryCalls[0]).toEqual({ scope: 'all', limit: 300 })
     expect(screen.getByTestId('log-loaded-count').textContent).toContain('已加载 2 条')
-    expect(screen.getByText(/聚合全部业务、302 播放与插件日志/)).toBeTruthy()
+    expect(screen.getByText(/已过滤高频常规日志与 DEBUG/)).toBeTruthy()
+    expect(screen.queryByText(/当前板块：/)).toBeNull()
 
     // 倒序模式下（默认最新在前），loadOlderBar 位于滚动视口末尾（虚拟列表之后）
     const viewport = screen.getByTestId('log-stream-viewport')
@@ -885,5 +889,63 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('未选中日志级别按钮移除 opacity-75，采用不透明高对比前景色与语义色点', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <LogConsolePanel initialScope="all" />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('多站聚合搜索完成：保留 12 条')).toBeTruthy()
+    })
+
+    const debugBtn = screen.getByRole('button', { name: 'DEBUG' })
+    const errorBtn = screen.getByRole('button', { name: 'ERROR' })
+    expect(debugBtn.className).not.toContain('opacity-75')
+    expect(errorBtn.className).not.toContain('opacity-75')
+    expect(debugBtn.className).toContain('text-[var(--fg-secondary)]')
+    expect(errorBtn.className).toContain('text-[var(--fg-secondary)]')
+
+    // 点击激活 ERROR 后切换为高对比语义色
+    fireEvent.click(errorBtn)
+    expect(errorBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(errorBtn.className).toContain('text-[var(--status-err)]')
+  })
+
+  it('Batch UI 2: 未读提示条文案精简并升 12px，LogModal 标题对齐 16px (text-base)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <LogConsolePanel initialScope="all" />
+      </QueryClientProvider>,
+    )
+
+    const banner = await screen.findByTestId('log-alert-banner')
+    const hint = within(banner).getByText('点击条目定位排查，或右侧标为已读')
+    expect(hint.className).toContain('text-xs')
+    expect(hint.className).not.toContain('text-[11px]')
+
+    // 渲染 LogModal 断言标题对齐全站 16px (text-base)
+    act(() => {
+      useUIStore.getState().openLogModal({ scope: 'all' })
+    })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <LogModal />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const modalTitle = await screen.findByText('实时日志')
+    expect(modalTitle.className).toContain('text-base')
+    expect(modalTitle.className).not.toContain('text-[15px]')
+
+    act(() => {
+      useUIStore.getState().closeLogModal()
+    })
   })
 })

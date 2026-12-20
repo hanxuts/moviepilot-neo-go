@@ -28,7 +28,7 @@ export function NeoLexSandbox() {
   })
 
   return (
-    <div className="space-y-3.5 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
+    <div className="space-y-4 rounded-[10px] bg-[var(--surface-recessed,color-mix(in_srgb,var(--fg-primary)_3.5%,transparent))] p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles className="h-3.5 w-3.5 text-[var(--accent-text)]" />
@@ -41,17 +41,17 @@ export function NeoLexSandbox() {
 
       <div className="grid grid-cols-1 gap-3">
         <div>
-          <Label htmlFor="neolex-sandbox-title" className="text-[11px]">主标题</Label>
+          <Label htmlFor="neolex-sandbox-title" className="mp-text-ui">主标题</Label>
           <Input id="neolex-sandbox-title" value={title} onChange={e => setTitle(e.target.value)} className="h-8 text-xs font-mono" />
         </div>
         <div>
-          <Label htmlFor="neolex-sandbox-subtitle" className="text-[11px]">副标题</Label>
+          <Label htmlFor="neolex-sandbox-subtitle" className="mp-text-ui">副标题</Label>
           <Input id="neolex-sandbox-subtitle" value={subtitle} onChange={e => setSubtitle(e.target.value)} placeholder="可选" className="h-8 text-xs" />
         </div>
       </div>
 
       {result?.meta && (
-        <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5 text-xs">
+        <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="accent">{result.meta.type || '未知'}</Badge>
             {result.meta.dialect && <Badge tone="neutral">{result.meta.dialect}</Badge>}
@@ -64,12 +64,12 @@ export function NeoLexSandbox() {
             {result.meta.resource_team && <Badge tone="neutral">{result.meta.resource_team}</Badge>}
             {result.meta.content_variant && <Badge tone="warn">{result.meta.content_variant}</Badge>}
             {typeof result.elapsed_ms === 'number' && Number.isFinite(result.elapsed_ms) && (
-              <span className="text-[11px] text-[var(--fg-muted)] tabular-nums ml-auto">
+              <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums ml-auto">
                 {result.elapsed_ms.toFixed(0)}ms
               </span>
             )}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px] tabular-nums bg-[var(--bg-surface)]/80 rounded-lg p-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mp-text-ui tabular-nums bg-[var(--bg-surface)]/80 rounded-lg p-3">
             <div>
               <span className="text-[var(--fg-muted)]">片名：</span>
               <span className="text-[var(--fg-primary)]">{result.meta.cn_name || result.meta.en_name || result.meta.title || '—'}</span>

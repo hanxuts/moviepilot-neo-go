@@ -211,6 +211,7 @@ func (s *Server) registerAllTools() {
 					"downloader":            map[string]any{"type": "string", "description": "指定下载器名称"},
 					"custom_words":          map[string]any{"type": "string", "description": "订阅专属自定义识别词"},
 					"keyword":               map[string]any{"type": "string", "description": "自定义搜索关键词"},
+					"skip_notify":           map[string]any{"type": "boolean", "description": "是否跳过核心新增订阅通知（默认 false）"},
 				},
 				"required": []string{"title"},
 			},
@@ -414,10 +415,10 @@ func (s *Server) registerAllTools() {
 		},
 		// 16. transfer_queue
 		{
-			name:        "transfer_queue",
-			aliases:     []string{"transfer.queue"},
-			description: "查询当前正在等待或执行中的文件整理队列",
-			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			name:          "transfer_queue",
+			aliases:       []string{"transfer.queue"},
+			description:   "查询当前正在等待或执行中的文件整理队列",
+			inputSchema:   map[string]any{"type": "object", "properties": map[string]any{}},
 			annotations:   ToolAnnotations{Title: "查询整理队列", ReadOnlyHint: true, IdempotentHint: true},
 			adminOnly:     true,
 			requiredScope: ScopeRead,
@@ -425,10 +426,10 @@ func (s *Server) registerAllTools() {
 		},
 		// 17. transfer_run
 		{
-			name:        "transfer_run",
-			aliases:     []string{"transfer.run"},
-			description: "立即在后台触发一次下载器已完成任务的扫描与整理",
-			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			name:          "transfer_run",
+			aliases:       []string{"transfer.run"},
+			description:   "立即在后台触发一次下载器已完成任务的扫描与整理",
+			inputSchema:   map[string]any{"type": "object", "properties": map[string]any{}},
 			annotations:   ToolAnnotations{Title: "触发立即整理", ReadOnlyHint: false, DestructiveHint: false},
 			adminOnly:     true,
 			requiredScope: ScopeAdmin,
@@ -452,10 +453,10 @@ func (s *Server) registerAllTools() {
 		},
 		// 19. workflow_list
 		{
-			name:        "workflow_list",
-			aliases:     []string{"workflow.list"},
-			description: "查询全部工作流及其触发器、状态与最近执行结果",
-			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			name:          "workflow_list",
+			aliases:       []string{"workflow.list"},
+			description:   "查询全部工作流及其触发器、状态与最近执行结果",
+			inputSchema:   map[string]any{"type": "object", "properties": map[string]any{}},
 			annotations:   ToolAnnotations{Title: "查询工作流列表", ReadOnlyHint: true, IdempotentHint: true},
 			adminOnly:     true,
 			requiredScope: ScopeRead,
@@ -481,10 +482,10 @@ func (s *Server) registerAllTools() {
 		},
 		// 21. system_status
 		{
-			name:        "system_status",
-			aliases:     []string{"system.status"},
-			description: "查询系统运行状态摘要：版本、订阅数、下载中任务数、启用站点数、整理队列与重命名变体状态",
-			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			name:          "system_status",
+			aliases:       []string{"system.status"},
+			description:   "查询系统运行状态摘要：版本、订阅数、下载中任务数、启用站点数、整理队列与重命名变体状态",
+			inputSchema:   map[string]any{"type": "object", "properties": map[string]any{}},
 			annotations:   ToolAnnotations{Title: "查询系统状态", ReadOnlyHint: true, IdempotentHint: true},
 			adminOnly:     true,
 			requiredScope: ScopeRead,

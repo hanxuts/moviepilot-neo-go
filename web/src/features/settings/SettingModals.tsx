@@ -159,10 +159,9 @@ export function DownloaderModal({
       <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{isNew ? '添加下载器' : `编辑下载器 · ${initial?.name}`}</DialogTitle>
-          <DialogDescription>配置下载器连接地址、认证凭据、容器路径映射与默认策略。</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Label htmlFor={`${idPrefix}-type`}>下载器类型</Label>
               <Select
@@ -242,7 +241,7 @@ export function DownloaderModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <SettingSwitchTile
               label="启用下载器"
               checked={draft.enabled !== false}
@@ -495,7 +494,7 @@ export function MediaServerModal({
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Label htmlFor={`${idPrefix}-type`}>服务器类型</Label>
               <Select
@@ -608,7 +607,7 @@ export function MediaServerModal({
                 placeholder={'/video/media:/media\n/video_4/media:/media_4'}
                 className="font-mono text-xs mp-privacy"
               />
-              <p id={`${idPrefix}-mapping-help`} className="mt-1 text-[11px] text-[var(--fg-muted)] leading-4">
+              <p id={`${idPrefix}-mapping-help`} className="mt-1 text-xs text-[var(--fg-muted)] leading-4">
                 当 MoviePilot 与媒体服务器容器挂载路径不一致时填写，用于入库后的精准局部刷新。
               </p>
             </div>
@@ -621,20 +620,20 @@ export function MediaServerModal({
           />
 
           {typeKey === 'emby' && (
-            <div className="mp-well p-3.5 space-y-3">
+            <div className="mp-well p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[13px] font-semibold text-[var(--fg-primary)]">Emby 同步删除联动</span>
                 {onNavigateSyncDelete ? (
                   <button
                     type="button"
                     onClick={onNavigateSyncDelete}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 mp-text-ui font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     <span>前往 STRM → 同步删除</span>
                     <ArrowRight className="h-3 w-3" />
                   </button>
                 ) : (
-                  <span className="text-[11px] text-[var(--fg-muted)]">与「STRM → 同步删除」共用配置</span>
+                  <span className="mp-text-ui text-[var(--fg-muted)]">与「STRM → 同步删除」共用配置</span>
                 )}
               </div>
 
@@ -687,7 +686,7 @@ export function MediaServerModal({
                           </span>
                           {opt.danger && <Badge tone={active ? 'err' : 'neutral'}>高危</Badge>}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-[var(--fg-muted)]">{opt.desc}</div>
+                        <div className="mt-0.5 text-xs text-[var(--fg-muted)]">{opt.desc}</div>
                       </button>
                     )
                   })}
@@ -718,7 +717,7 @@ export function MediaServerModal({
                 </InlineNote>
               )}
 
-              <p className="text-[11px] text-[var(--fg-muted)] leading-4">
+              <p className="text-xs text-[var(--fg-muted)] leading-4">
                 与「STRM → 同步删除」共用同一份配置；Scripter-X 安装与待确认列表请前往该页面管理。
               </p>
             </div>
@@ -740,7 +739,7 @@ export function MediaServerModal({
           )}
 
           {typeKey === 'ugreen' && (
-            <div className="mp-well p-3.5 space-y-3">
+            <div className="mp-well p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <Label htmlFor={`${idPrefix}-ugreen-mode`}>连接协议模式</Label>
@@ -939,10 +938,9 @@ export function StorageModal({
       <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{isNew ? '添加存储实例' : `编辑存储 · ${initial?.name}`}</DialogTitle>
-          <DialogDescription>配置本地目录或云盘存储实例的连接凭据、授权状态与根路径。</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Label htmlFor={`${idPrefix}-type`}>存储类型</Label>
               <Select
@@ -998,7 +996,7 @@ export function StorageModal({
                 {u115Info?.configured && (
                   <div className="mp-well p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         {u115Info.avatar ? (
                           <img
                             src={resolveCloud115AvatarUrl(u115Info.avatar) || u115Info.avatar}
@@ -1027,14 +1025,14 @@ export function StorageModal({
                                   : 'Cookie 已连接'}
                             </Badge>
                           </div>
-                          <div className="text-[11px] text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
+                          <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
                             {u115Info.user_id && <span className="mp-privacy">UID: {u115Info.user_id}</span>}
                             {u115ExpireDate && <span>VIP 到期：{u115ExpireDate}</span>}
                           </div>
                         </div>
                       </div>
                       {u115Total > 0 && (
-                        <div className="text-right text-[11px] tabular-nums text-[var(--fg-secondary)]">
+                        <div className="text-right mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                           <div>
                             已用 {u115Info.used_format || formatBytes(u115Used)} /{' '}
                             {u115Info.total_format || formatBytes(u115Total)}
@@ -1048,7 +1046,7 @@ export function StorageModal({
                     {u115Total > 0 && (
                       <div className="h-1.5 rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
                         <div
-                          className="h-full bg-[var(--accent-primary)] rounded-full transition-all duration-300"
+                          className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300"
                           style={{ width: `${u115Pct}%` }}
                         />
                       </div>
@@ -1148,7 +1146,7 @@ export function StorageModal({
                 {u139Info?.configured && (
                   <div className="mp-well p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <div className="h-9 w-9 rounded-full bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)] flex items-center justify-center shrink-0">
                           <Cloud className="h-4 w-4" />
                         </div>
@@ -1162,7 +1160,7 @@ export function StorageModal({
                             </Badge>
                             <Badge tone="ok">已连接</Badge>
                           </div>
-                          <div className="text-[11px] text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
+                          <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
                             {u139ExpireDate && (
                               <span>
                                 令牌到期：{u139ExpireDate}
@@ -1175,7 +1173,7 @@ export function StorageModal({
                         </div>
                       </div>
                       {u139Total > 0 && (
-                        <div className="text-right text-[11px] tabular-nums text-[var(--fg-secondary)]">
+                        <div className="text-right mp-text-ui tabular-nums text-[var(--fg-secondary)]">
                           <div>
                             已用 {u139Info.used_format || formatBytes(u139Used)} /{' '}
                             {u139Info.total_format || formatBytes(u139Total)}
@@ -1189,7 +1187,7 @@ export function StorageModal({
                     {u139Total > 0 && (
                       <div className="h-1.5 rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
                         <div
-                          className="h-full bg-[var(--accent-primary)] rounded-full transition-all duration-300"
+                          className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300"
                           style={{ width: `${u139Pct}%` }}
                         />
                       </div>
@@ -1243,7 +1241,7 @@ export function StorageModal({
                     onChange={v => updateCfg('authorization', v)}
                     placeholder="Basic ... 或直接粘贴 Basic 后的完整 Base64 字符串"
                   />
-                  <p className="mt-1 text-[11px] text-[var(--fg-muted)]">
+                  <p className="mt-1 text-xs text-[var(--fg-muted)]">
                     打开 yun.139.com 登录后，在浏览器 F12 → 网络中复制任意接口请求头中的 Authorization 值；剩余不足 15 天时将自动续期并落库。
                   </p>
                 </div>
@@ -1401,7 +1399,7 @@ export function NotificationChannelModal({
           <DialogTitle>{isNew ? '添加通知渠道' : `编辑通知渠道 · ${initial?.name}`}</DialogTitle>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Label htmlFor={`${idPrefix}-type`}>渠道类型</Label>
               <Select
@@ -1746,7 +1744,7 @@ export function AdvancedSettingsModal({
           <aside className="md:w-[176px] shrink-0 bg-[var(--surface-recessed)] border-b md:border-b-0 md:border-r border-[var(--mp-hairline)] flex flex-col">
             <div className="px-4 py-3.5 border-b border-[var(--mp-hairline)] hidden md:flex items-center gap-2">
               <Cpu className="h-4 w-4 text-[var(--accent-text)]" />
-              <span className="text-[13.5px] font-semibold text-[var(--fg-primary)]">高级设置</span>
+              <span className="text-sm font-semibold text-[var(--fg-primary)]">高级设置</span>
             </div>
             <nav className="p-2 max-md:pr-12 flex md:flex-col gap-1 overflow-x-auto mp-no-scrollbar">
               {ADVANCED_NAV_ITEMS.map(item => {
@@ -1774,14 +1772,14 @@ export function AdvancedSettingsModal({
           {/* 右侧固定头 + 滚动表单 + 固定底栏 */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0">
             <div className="px-5 py-3.5 pr-12 border-b border-[var(--mp-hairline)] shrink-0">
-              <DialogTitle className="text-[15px]">{activeMeta.label}参数</DialogTitle>
+              <DialogTitle>{activeMeta.label}参数</DialogTitle>
               <DialogDescription>{activeMeta.desc}</DialogDescription>
             </div>
 
             <div key={`adv-setting-tab-${tab}`} className="flex-1 overflow-y-auto px-5 py-4 space-y-4 mp-anim-tab-in">
               {tab === 'system' && (
                 <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <SettingSwitchTile
                       label="全局图片本地缓存"
                       checked={Boolean(form.GLOBAL_IMAGE_CACHE)}
@@ -1798,7 +1796,7 @@ export function AdvancedSettingsModal({
 
               {tab === 'media' && (
                 <>
-                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <Label htmlFor={`${idPrefix}-recognize-source`}>主识别数据源</Label>
                       <Select
@@ -1865,7 +1863,7 @@ export function AdvancedSettingsModal({
                   {/* 刮削三态策略（跳过 / 仅缺失 / 覆盖） */}
                   <div className="space-y-3">
                     {SCRAPING_SECTIONS.map(sec => (
-                      <div key={sec.section} className="mp-well p-3.5 space-y-2.5">
+                      <div key={sec.section} className="mp-well p-4 space-y-3">
                         <div className="text-xs font-semibold text-[var(--fg-primary)]">{sec.label}策略</div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {sec.items.map(it => (
@@ -1892,8 +1890,8 @@ export function AdvancedSettingsModal({
               )}
 
               {tab === 'network' && (
-                <div className="space-y-3.5">
-                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-4">
+                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="sm:col-span-2">
                       <Label htmlFor={`${idPrefix}-proxy-host`}>全局网络代理</Label>
                       <Input
@@ -1905,7 +1903,7 @@ export function AdvancedSettingsModal({
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <Label htmlFor={`${idPrefix}-github-proxy`}>GitHub 加速前缀</Label>
+                      <Label htmlFor={`${idPrefix}-github-proxy`}>GitHub 加速前缀（留空不启用；插件页未单独配置时自动沿用）</Label>
                       <Input
                         id={`${idPrefix}-github-proxy`}
                         value={form.GITHUB_PROXY || ''}
@@ -1929,13 +1927,13 @@ export function AdvancedSettingsModal({
               )}
 
               {tab === 'data' && (
-                <div className="space-y-3.5">
+                <div className="space-y-4">
                   <SettingSwitchTile
                     label="启用定时数据自动清理"
                     checked={Boolean(form.DATA_CLEANUP_ENABLE)}
                     onCheckedChange={v => setField('DATA_CLEANUP_ENABLE', v)}
                   />
-                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <Label htmlFor={`${idPrefix}-cleanup-msg-days`}>消息记录保留</Label>
                       <NumberInput
@@ -1971,8 +1969,8 @@ export function AdvancedSettingsModal({
               )}
 
               {tab === 'log' && (
-                <div className="space-y-3.5">
-                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-4">
+                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <Label htmlFor={`${idPrefix}-log-level`}>全局日志级别</Label>
                       <Select
@@ -2003,7 +2001,7 @@ export function AdvancedSettingsModal({
               )}
 
               {tab === 'lab' && (
-                <div className="space-y-3.5">
+                <div className="space-y-4">
                   <div className="mp-switch-card flex items-center justify-between gap-3 px-3.5 py-2.5">
                     <span className="text-[13px] font-medium text-[var(--fg-primary)]">信息密度</span>
                     <SegmentedControl
@@ -2018,7 +2016,7 @@ export function AdvancedSettingsModal({
                     />
                   </div>
 
-                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+                  <div className="mp-well p-4 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                     <div>
                       <Label htmlFor={`${idPrefix}-transfer-threads`}>并发整理协程数</Label>
                       <NumberInput
@@ -2290,12 +2288,10 @@ export function RuleShareModal({
             <Share2 className="h-4 w-4 text-[var(--accent-text)]" />
             过滤规则分享码（导入 / 导出）
           </DialogTitle>
-          <DialogDescription>
-            支持 Base64 分享码与 JSON 双向导入导出，便于备份或跨实例复用过滤规则组。
-          </DialogDescription>
+          <DialogDescription>支持 Base64 分享码与 JSON 导入导出</DialogDescription>
         </DialogHeader>
 
-        <DialogBody className="space-y-3.5">
+        <DialogBody className="space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <SegmentedControl
               size="sm"
@@ -2332,7 +2328,7 @@ export function RuleShareModal({
           </div>
 
           {activeMode === 'export' ? (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="text-xs text-[var(--fg-muted)]">
                 将导出 <span className="font-semibold text-[var(--fg-primary)]">{profiles.length}</span> 个三层过滤规则组（L1-L3）
                 {includeCustomRules && customRules.length > 0 ? ` 与 ${customRules.length} 条自定义规则` : ''}。
@@ -2346,7 +2342,7 @@ export function RuleShareModal({
               />
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <Label htmlFor="rule-share-import-text">粘贴 Base64 分享码（支持 MP-RULE:... 前缀）或原始 JSON</Label>
               <Textarea
                 id="rule-share-import-text"
@@ -2367,7 +2363,7 @@ export function RuleShareModal({
                   {parsedImport.customRules.length > 0 && (
                     <Badge tone="ok">{parsedImport.customRules.length} 条自定义规则</Badge>
                   )}
-                  <span className="text-[11px] text-[var(--fg-muted)]">（同名规则组/同 ID 规则将覆盖更新，其余追加）</span>
+                  <span className="mp-text-ui text-[var(--fg-muted)]">（同名规则组/同 ID 规则将覆盖更新，其余追加）</span>
                 </div>
               ) : null}
             </div>

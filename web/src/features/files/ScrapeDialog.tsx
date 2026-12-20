@@ -311,7 +311,7 @@ export function ScrapeDialog({
     <Dialog open={open} onOpenChange={next => (!isRunning ? onOpenChange(next) : undefined)}>
       <DialogContent size="md" hideClose={isRunning}>
         <DialogHeader>
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
               <Sparkles className="h-4 w-4" />
             </span>
@@ -329,12 +329,12 @@ export function ScrapeDialog({
 
         <DialogBody className="space-y-4">
           {isRunning && progress ? (
-            <div className="mp-well p-3.5 space-y-2.5" role="status" aria-live="polite">
+            <div className="mp-well p-4 space-y-3" role="status" aria-live="polite">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-[var(--fg-primary)] tabular-nums">
                   {progress.stopping ? '正在停止剩余任务…' : `已完成 ${progress.done} / ${progress.total}`}
                 </span>
-                <span className="text-[11px] tabular-nums text-[var(--fg-muted)]">{progressPercent}%</span>
+                <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">{progressPercent}%</span>
               </div>
               <ProgressBar value={progressPercent} tone={progress.stopping ? 'warn' : 'accent'} />
               <div className="flex items-center gap-1.5 text-xs text-[var(--fg-secondary)] min-w-0">
@@ -385,7 +385,7 @@ export function ScrapeDialog({
                         {entry.item.name || entry.item.path}
                       </div>
                       {entry.status === 'ok' ? (
-                        <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                        <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                           {entry.nfoCount && entry.nfoCount > 0
                             ? `成功（写入 ${entry.nfoCount} 份 NFO）`
                             : '成功（源文件未移动）'}
@@ -393,7 +393,7 @@ export function ScrapeDialog({
                       ) : (
                         <div
                           className={cn(
-                            'text-[11px] break-words',
+                            'mp-text-ui break-words',
                             entry.status === 'fail' ? 'text-[var(--status-err)]' : 'text-[var(--status-warn)]',
                           )}
                         >
@@ -462,7 +462,7 @@ export function ScrapeDialog({
               </div>
 
               {/* 可选元数据微调 */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="col-span-2">
                   <Label htmlFor={`${idPrefix}-title`}>片名（可选覆盖）</Label>
                   <Input

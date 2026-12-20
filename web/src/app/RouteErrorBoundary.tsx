@@ -102,7 +102,7 @@ function ErrorFallbackCard({
       }
     >
       <div className="w-full max-w-[560px] mp-card p-6 space-y-4">
-        <div className="flex items-start gap-3.5">
+        <div className="flex items-start gap-3">
           <span className="h-10 w-10 rounded-[10px] bg-[var(--status-err-soft)] text-[var(--status-err)] inline-flex items-center justify-center shrink-0">
             <AlertTriangle className="h-5 w-5" />
           </span>
@@ -138,7 +138,7 @@ function ErrorFallbackCard({
               <span>{showDetail ? '收起技术详情' : '查看技术详情'}</span>
             </button>
             {showDetail && (
-              <pre className="mt-2 p-3 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--fg-secondary)] overflow-x-auto max-h-[220px] whitespace-pre-wrap break-all">
+              <pre className="mt-2 p-3 rounded-[8px] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] mp-text-ui font-mono text-[var(--fg-secondary)] overflow-x-auto max-h-[220px] whitespace-pre-wrap break-all">
                 {info.detail}
               </pre>
             )}

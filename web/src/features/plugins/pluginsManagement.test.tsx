@@ -1301,5 +1301,19 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       expect(screen.queryByText('已运行 · 未启用')).toBeNull()
       expect(detailFetchCount).toBe(2)
     })
+
+    it('Batch UI 3：PluginsPage 空态文案精简并直接内联「安装插件」主按钮且单屏唯一 primary', async () => {
+      vi.spyOn(api, 'get').mockResolvedValueOnce([])
+
+      const { container } = renderWithProviders(<PluginsPage />)
+      expect(await screen.findByText('从官方源、GitHub 或本地归档安装扩展')).toBeInTheDocument()
+      expect(screen.queryByText(/点击右上角/)).toBeNull()
+
+      const primaryBtns = Array.from(container.querySelectorAll('button')).filter(btn =>
+        btn.className.split(/\s+/).includes('bg-[var(--accent-primary)]'),
+      )
+      expect(primaryBtns).toHaveLength(1)
+      expect(primaryBtns[0]).toHaveTextContent('安装插件')
+    })
   })
 })

@@ -127,29 +127,17 @@ func (d *DB) GetConfigRaw(ctx context.Context, key string) (string, bool, error)
 	return raw.String, true, nil
 }
 
-// SetConfig 写入或更新 systemconfig 中指定键（按 key 原子 upsert，兼容无 UNIQUE 约束的存量表）。
+// SetConfig 写入或更新 systemconfig 中指定键（按 key 原子 ON CONFLICT DO UPDATE，兼容 SQLite 3.24+ 与 PostgreSQL 17）。
 func (d *DB) SetConfig(ctx context.Context, key string, value any) error {
 	encoded, err := encodeJSONValue(value)
 	if err != nil {
 		return err
 	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		var existingID int64
-		err := tx.QueryRow(ctx, `SELECT id FROM systemconfig WHERE key = ? ORDER BY id DESC LIMIT 1`, key).Scan(&existingID)
-		if errors.Is(err, sql.ErrNoRows) {
-			_, err = tx.Exec(ctx, `INSERT INTO systemconfig (key, value) VALUES (?, ?)`, key, encoded)
-			return err
-		}
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE systemconfig SET value = ? WHERE id = ?`, encoded, existingID); err != nil {
-			return err
-		}
-		// 清理历史无 UNIQUE 约束产生的同名旧重复行，避免读取分裂
-		_, err = tx.Exec(ctx, `DELETE FROM systemconfig WHERE key = ? AND id != ?`, key, existingID)
-		return err
-	})
+	_, err = d.Exec(ctx,
+		`INSERT INTO systemconfig (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		key, encoded,
+	)
+	return err
 }
 
 // DeleteConfig 删除 systemconfig 中指定键。
@@ -366,25 +354,17 @@ func (d *DB) GetUserConfig(ctx context.Context, username, key string) (any, bool
 	return decodeJSONValue(raw), true, nil
 }
 
-// SetUserConfig 写入或更新 userconfig 中指定用户的配置值。
+// SetUserConfig 写入或更新 userconfig 中指定用户的配置值（原子 ON CONFLICT DO UPDATE，消除 PG17 并发 23505 报错）。
 func (d *DB) SetUserConfig(ctx context.Context, username, key string, value any) error {
 	enc, err := encodeJSONValue(value)
 	if err != nil {
 		return err
 	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		var existingID int64
-		err := tx.QueryRow(ctx, `SELECT id FROM userconfig WHERE username = ? AND key = ? LIMIT 1`, username, key).Scan(&existingID)
-		if errors.Is(err, sql.ErrNoRows) {
-			_, err = tx.Exec(ctx, `INSERT INTO userconfig (username, key, value) VALUES (?, ?, ?)`, username, key, enc)
-			return err
-		}
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE userconfig SET value = ? WHERE id = ?`, enc, existingID)
-		return err
-	})
+	_, err = d.Exec(ctx,
+		`INSERT INTO userconfig (username, key, value) VALUES (?, ?, ?) ON CONFLICT (username, key) DO UPDATE SET value = excluded.value`,
+		username, key, enc,
+	)
+	return err
 }
 
 // ==================== PassKey ====================
@@ -505,25 +485,17 @@ func (d *DB) GetPluginData(ctx context.Context, pluginID, key string) (any, bool
 	return decodeJSONValue(raw), true, nil
 }
 
-// SetPluginData 写入指定插件命名空间下的键值。
+// SetPluginData 写入指定插件命名空间下的键值（原子 ON CONFLICT DO UPDATE，兼容 SQLite 3.24+ 与 PostgreSQL 17）。
 func (d *DB) SetPluginData(ctx context.Context, pluginID, key string, value any) error {
 	enc, err := encodeJSONValue(value)
 	if err != nil {
 		return err
 	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		var existingID int64
-		err := tx.QueryRow(ctx, `SELECT id FROM plugindata WHERE plugin_id = ? AND key = ? ORDER BY id DESC LIMIT 1`, pluginID, key).Scan(&existingID)
-		if errors.Is(err, sql.ErrNoRows) {
-			_, err = tx.Exec(ctx, `INSERT INTO plugindata (plugin_id, key, value) VALUES (?, ?, ?)`, pluginID, key, enc)
-			return err
-		}
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE plugindata SET value = ? WHERE id = ?`, enc, existingID)
-		return err
-	})
+	_, err = d.Exec(ctx,
+		`INSERT INTO plugindata (plugin_id, key, value) VALUES (?, ?, ?) ON CONFLICT (plugin_id, key) DO UPDATE SET value = excluded.value`,
+		pluginID, key, enc,
+	)
+	return err
 }
 
 // DeletePluginData 删除插件某键（key 为空时删除整个插件命名空间）。
@@ -1049,30 +1021,45 @@ func safetyPathKeys(raw string, maxStrip int) []string {
 // 同时兼容 Muvyo 迁移/老版 Python 整理记录（transferhistory.dest_storage='local' 且 strm_record.transfer_id 为空），
 // 仅当 strm_record 中存在 cloud_uploaded=true 且规范相对路径精确一致的记录时才认定已上云。
 func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSafetyItem, error) {
-	// 1. 先轻量加载已实证上云的 strm_record 索引（按 transfer_id 与相对路径后缀精确索引）
-	byTransferID := make(map[int64]safeStrmLink)
+	// 1. 先轻量加载已实证上云的 strm_record 索引（按 transfer_id 保留全部候选防串号覆盖，并建相对路径后缀精确索引）
+	byTransferID := make(map[int64][]*domain.StrmRecord)
 	byRelPath := make(map[string]safeStrmLink)
 
 	const strmQ = `
 		SELECT
+			id,
 			transfer_id,
+			COALESCE(storage_slug, ''),
+			COALESCE(remote_file_id, ''),
 			COALESCE(cloud_path, ''),
 			COALESCE(media_rel_path, ''),
 			COALESCE(strm_path, '')
 		FROM strm_record
 		WHERE cloud_uploaded = ?
+		ORDER BY id DESC
 	`
 	if sRows, sErr := d.Query(ctx, strmQ, true); sErr == nil {
 		for sRows.Next() {
+			var recID int64
 			var tid sql.NullInt64
-			var cloudPath, mediaRelPath, strmPath string
-			if scanErr := sRows.Scan(&tid, &cloudPath, &mediaRelPath, &strmPath); scanErr != nil {
+			var storageSlug, remoteFileID, cloudPath, mediaRelPath, strmPath string
+			if scanErr := sRows.Scan(&recID, &tid, &storageSlug, &remoteFileID, &cloudPath, &mediaRelPath, &strmPath); scanErr != nil {
 				_ = sRows.Close()
 				return nil, fmt.Errorf("扫描已上云 STRM 安全索引失败: %w", scanErr)
 			}
 			link := safeStrmLink{CloudPath: cloudPath, StrmPath: strmPath}
 			if tid.Valid && tid.Int64 > 0 {
-				byTransferID[tid.Int64] = link
+				v := tid.Int64
+				byTransferID[v] = append(byTransferID[v], &domain.StrmRecord{
+					ID:            recID,
+					TransferID:    &v,
+					StorageSlug:   storageSlug,
+					RemoteFileID:  remoteFileID,
+					CloudPath:     cloudPath,
+					MediaRelPath:  mediaRelPath,
+					StrmPath:      strmPath,
+					CloudUploaded: true,
+				})
 			}
 			for _, k := range safetyPathKeys(cloudPath, 2) {
 				if _, exists := byRelPath[k]; !exists {
@@ -1092,7 +1079,7 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 		_ = sRows.Close()
 	}
 
-	// 2. 加载全部成功整理历史并结合已上云索引判定安全状态
+	// 2. 加载全部成功整理历史并结合已上云索引做路径一致性校验后判定安全状态
 	const q = `
 		SELECT
 			t.id,
@@ -1100,6 +1087,7 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 			COALESCE(t.src, ''),
 			COALESCE(t.dest, ''),
 			COALESCE(t.dest_storage, ''),
+			t.dest_fileitem,
 			t.status
 		FROM transferhistory t
 		WHERE t.status = ?
@@ -1113,6 +1101,7 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 	items := make([]domain.TransferSafetyItem, 0)
 	for rows.Next() {
 		var item domain.TransferSafetyItem
+		var destItemRaw sql.NullString
 		var statusBool sql.NullBool
 		if err := rows.Scan(
 			&item.TransferID,
@@ -1120,15 +1109,27 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 			&item.SrcPath,
 			&item.DestPath,
 			&item.DestStorage,
+			&destItemRaw,
 			&statusBool,
 		); err != nil {
 			return nil, err
 		}
 		item.Status = statusBool.Valid && statusBool.Bool
-		if link, ok := byTransferID[item.TransferID]; ok {
+		var matchedByTID *domain.StrmRecord
+		if cands := byTransferID[item.TransferID]; len(cands) > 0 {
+			matchedByTID = PickBestTransferHistoryStrm(TransferHistoryStrmKey{
+				ID:           item.TransferID,
+				Status:       item.Status,
+				Dest:         item.DestPath,
+				DestStorage:  item.DestStorage,
+				DestFileItem: destItemRaw.String,
+				Src:          item.SrcPath,
+			}, cands)
+		}
+		if matchedByTID != nil {
 			item.CloudUploaded = true
-			item.CloudPath = link.CloudPath
-			item.StrmPath = link.StrmPath
+			item.CloudPath = matchedByTID.CloudPath
+			item.StrmPath = matchedByTID.StrmPath
 		} else if ds := strings.ToLower(strings.TrimSpace(item.DestStorage)); ds == "u115" || ds == "u139" {
 			item.CloudUploaded = true
 		} else if len(byRelPath) > 0 && strings.TrimSpace(item.DestPath) != "" {
