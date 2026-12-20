@@ -183,6 +183,10 @@ func TestSiteAuthReverifyFreshShortCircuitAndBootstrapSkip(t *testing.T) {
 
 	// 4. 模拟超出新鲜期重启（+13h > 12h）：Bootstrap 零阻塞解锁宽限态并异步复验 1 次
 	advance(10 * time.Hour)
+	verifyGate := make(chan struct{})
+	var verifyGateOnce sync.Once
+	releaseVerify := func() { verifyGateOnce.Do(func() { close(verifyGate) }) }
+	defer releaseVerify()
 	restartedStale := NewSiteAuthManager(SiteAuthOptions{
 		Registry:  reg,
 		Store:     store,
@@ -191,6 +195,7 @@ func TestSiteAuthReverifyFreshShortCircuitAndBootstrapSkip(t *testing.T) {
 		Logger:    sysLog,
 		Verifier: func(_ context.Context, _ string, _ AuthSiteSpec, _ map[string]string) (AuthDiagCode, string) {
 			verifierCalls.Add(1)
+			<-verifyGate
 			return DiagOK, "verified"
 		},
 	})
@@ -198,6 +203,7 @@ func TestSiteAuthReverifyFreshShortCircuitAndBootstrapSkip(t *testing.T) {
 	if !stStale.Authenticated || stStale.AuthLevel != 2 || !stStale.InGraceMode {
 		t.Fatalf("超出新鲜期重启应先以宽限态零阻塞解锁: %+v", stStale)
 	}
+	releaseVerify()
 	restartedStale.WaitBackground()
 	if verifierCalls.Load() != 2 {
 		t.Fatalf("超出新鲜期重启应异步执行 1 次复验，实际 verifierCalls=%d", verifierCalls.Load())
