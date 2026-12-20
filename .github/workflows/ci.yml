@@ -85,6 +85,3 @@ jobs:
 
       - name: Run NeoLex Corpus Benchmark Gate
         run: CGO_ENABLED=0 go run ./cmd/mp-corpus bench --fail-on-gate --min-throughput 30000
-
-      - name: Run Release Script Tests
-        run: python3 -m unittest scripts/test_telegram_release.py -v

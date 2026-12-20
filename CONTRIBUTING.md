@@ -135,13 +135,13 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 
 ## 7. 发版 5 步闸门与 CI 边界（管理员专属）
 
-- **禁止在业务 PR 中擅自修改版本号、打 `v*` 标签或调整发布流水线**：推送 `v*` Tag 会自动触发双架构 Docker 镜像（Docker Hub + GHCR）推送与 `@MoviePilot_NEO` 频道正式公告。
+- **禁止在业务 PR 中擅自修改版本号、打 `v*` 标签或调整发布流水线**：推送 `v*` Tag 会自动触发当前仓库的 GHCR 双架构镜像推送，不再发送 Telegram 公告。
 - **版本号递增规范**：正式版默认每次仅递增 `0.0.1`（patch 位，如 `v1.0.3` → `v1.0.4`），除非管理员明确要求升级次版本或主版本。
 - **正式发版 5 步标准流程（防漏合 Bot/协作者提交）**：
   1. **确认合并窗口**：核查 `gh pr list --state open`，等在途必要 PR 合完或明确排到下一版，发版窗口内暂停合入新 PR；
   2. **强对齐 `origin/main`**：执行 `git fetch origin --prune && git pull --ff-only origin main`，确保本地 `HEAD == origin/main`；
   3. **官方插件源先行**（仅当 `plugins/` 自上一版本有新增或源码修改时）：递增受影响插件版本 → 运行 `.github/workflows/publish-official-plugins.yml` → 合入签名更新后的 `plugins/registry.json(.sig)` 与内置兜底索引至 `main`；
-  4. **合并态全量体检**：基于最终 `HEAD` 执行第 6 节全套验证（Go/SDK `-race` + NeoLex 语料门禁 + 前端构建与全官方插件 UI 构建 + `scripts/test_telegram_release.py`）；
-  5. **创建 Release 与 Tag**：更新 `Makefile` 默认 `VERSION` 推送 `main` → 创建 `v1.0.x` GitHub Release（同时生成 `v1.0.x` Tag）→ 盯防 `Build moviepilot-neo-go Image` 全绿并核验双源镜像与频道公告。
+  4. **合并态全量体检**：基于最终 `HEAD` 执行第 6 节全套验证（Go/SDK `-race` + NeoLex 语料门禁 + 前端构建与全官方插件 UI 构建）；
+  5. **创建 Release 与 Tag**：更新 `Makefile` 默认 `VERSION` 推送 `main` → 创建 `v1.0.x` GitHub Release（同时生成 `v1.0.x` Tag）→ 盯防 `Build moviepilot-neo-go Image` 全绿并核验 `ghcr.io/<仓库所属账号>/moviepilot-neo-go` 的双架构镜像。
 - `.github/workflows/ci.yml` 故意不开启 `on.push` 以节约编译资源，**不要重新加回 `push: branches: [main]`**。
-- 修改 `Dockerfile`、`.github/workflows/*` 或发版脚本 `scripts/telegram_release.py` 时，须单独说明并由管理员复核。
+- 修改 `Dockerfile` 或 `.github/workflows/*` 时，须单独说明并由管理员复核。

@@ -28,10 +28,10 @@ docker run -d \
   -e PGID=1000 \
   -e SECRET_KEY="replace-with-a-long-random-secret-key" \
   -e API_TOKEN="replace-with-a-random-api-token" \
-  ghcr.io/4nest/moviepilot-neo-go:latest
+  ghcr.io/hanxuts/moviepilot-neo-go:latest
 ```
 
-> 亦可直接替换为 Docker Hub 镜像 `4nest/moviepilot-neo-go:latest`（与 GHCR 同步构建 `linux/amd64` / `linux/arm64` 双架构）。
+> GHCR 镜像支持 `linux/amd64` / `linux/arm64` 双架构，由当前仓库构建工作流发布。
 
 ## 首次登录与初始化
 

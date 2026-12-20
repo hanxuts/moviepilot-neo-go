@@ -19,8 +19,7 @@
 
 ## 仓库与容器镜像
 
-- **开源仓库**：`https://github.com/4Nest/moviepilot-neo-go`
-- **GHCR 镜像**：`ghcr.io/4nest/moviepilot-neo-go:latest`
-- **Docker Hub 镜像**：`4nest/moviepilot-neo-go:latest`
+- **开源仓库**：`https://github.com/hanxuts/moviepilot-neo-go`
+- **GHCR 镜像**：`ghcr.io/hanxuts/moviepilot-neo-go:latest`
 - **架构支持**：`linux/amd64`、`linux/arm64`
-- **发布通知频道**：[`@MoviePilot_NEO`](https://t.me/MoviePilot_NEO)
+- **版本发布记录**：[GitHub Releases](https://github.com/hanxuts/moviepilot-neo-go/releases)

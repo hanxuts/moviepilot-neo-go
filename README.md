@@ -4,10 +4,8 @@
   <h1>MoviePilot-Neo-Go</h1>
   <p>安静、轻量的单静态 Go + React 19 自托管影音自动化与多云 302 工作台</p>
   <p>
-    <a href="https://github.com/4Nest/moviepilot-neo-go/releases"><img src="https://img.shields.io/github/v/release/4Nest/moviepilot-neo-go?style=flat-square&color=6C5AE0" alt="Release" /></a>
-    <a href="https://hub.docker.com/r/4nest/moviepilot-neo-go"><img src="https://img.shields.io/docker/pulls/4nest/moviepilot-neo-go?style=flat-square&color=2B3137&label=Docker%20Hub" alt="Docker Hub" /></a>
-    <a href="https://github.com/4Nest/moviepilot-neo-go/pkgs/container/moviepilot-neo-go"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2B3137?style=flat-square" alt="GHCR" /></a>
-    <a href="https://t.me/MoviePilot_NEO"><img src="https://img.shields.io/badge/Telegram-%40MoviePilot__NEO-2B3137?style=flat-square" alt="Telegram" /></a>
+    <a href="https://github.com/hanxuts/moviepilot-neo-go/releases"><img src="https://img.shields.io/github/v/release/hanxuts/moviepilot-neo-go?style=flat-square&color=6C5AE0" alt="Release" /></a>
+    <a href="https://github.com/hanxuts/moviepilot-neo-go/pkgs/container/moviepilot-neo-go"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2B3137?style=flat-square" alt="GHCR" /></a>
     <img src="https://img.shields.io/badge/License-GPL--3.0-2B3137?style=flat-square" alt="GPL-3.0" />
   </p>
 </div>
@@ -16,7 +14,7 @@
 
 **MoviePilot-Neo-Go** 将自托管影音库的整条链路——**找片发现、7 天播出日历、订阅与洗版、下载整理、多云 STRM 入库、302 直链播放与日志排障**——收口进一个零 Python 依赖的单静态二进制与统一 Web / PWA 工作台中。单容器秒级启动，桌面端高密度运维与手机端随时追更兼得。
 
-版本发布与更新通知：[`@MoviePilot_NEO`](https://t.me/MoviePilot_NEO)
+版本发布与更新记录：[GitHub Releases](https://github.com/hanxuts/moviepilot-neo-go/releases)。
 
 ## 核心能力
 
@@ -28,14 +26,13 @@
 
 ## 快速开始
 
-双源同步镜像（内容完全一致，按网络环境任选）：
+镜像由本仓构建工作流发布到 GitHub Container Registry（GHCR）：
 
-- Docker Hub：`4nest/moviepilot-neo-go:latest`
-- GHCR：`ghcr.io/4nest/moviepilot-neo-go:latest`
+- GHCR：`ghcr.io/hanxuts/moviepilot-neo-go:latest`（`linux/amd64` / `linux/arm64`）
 
 ```bash
 mkdir -p moviepilot-neo-go && cd moviepilot-neo-go
-curl -fsSLO https://raw.githubusercontent.com/4Nest/moviepilot-neo-go/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/hanxuts/moviepilot-neo-go/main/docker-compose.yml
 # 按需修改 docker-compose.yml 中的目录挂载、SECRET_KEY 与 API_TOKEN
 docker compose up -d
 ```
@@ -50,7 +47,7 @@ docker compose up -d
 <summary>展开复制 AI 迁移 Prompt</summary>
 
 ```markdown
-你是一名严谨的自托管运维与容器迁移工程师。请帮我将现有的 MoviePilot（v2 或旧 Python 版）安全、无损迁移到单静态 Go 重写版 **MoviePilot-Neo-Go**（https://github.com/4Nest/moviepilot-neo-go）。
+你是一名严谨的自托管运维与容器迁移工程师。请帮我将现有的 MoviePilot（v2 或旧 Python 版）安全、无损迁移到单静态 Go 重写版 **MoviePilot-Neo-Go**（https://github.com/hanxuts/moviepilot-neo-go）。
 
 ## 一、安全与备份铁律
 1. **先只读盘点，确认后再动手**：先收集现有容器配置（兼容 Docker Compose、Unraid/群晖模板或 `docker run`）、网络模式、挂载路径、数据库类型、环境变量、`/config/app.env` 键清单和端口，输出「迁移方案与字段变更对照表」，待我回复确认后再停止或重建容器。
@@ -62,7 +59,7 @@ docker compose up -d
 4. **保留一键回滚**：旧容器仅 `stop` 并建议重命名为 `-legacy-backup`，不直接删除；同时给出精确回滚命令（停新容器 → 还原备份的 `/config` 或 `pg_restore` → 重启旧容器）。
 
 ## 二、MoviePilot-Neo-Go 字段与兼容性规范
-1. **镜像与网络模式**：切换至 `4nest/moviepilot-neo-go:latest` 或 `ghcr.io/4nest/moviepilot-neo-go:latest`（`amd64`/`arm64`）。单二进制已内嵌前端，不再需要独立前端容器或内部 Nginx。**默认沿用原容器的网络模式与自定义 Docker network**（若旧环境通过 bridge 容器名互访 `postgres`、`qbittorrent`、`emby` 等，切勿擅自改为 `network_mode: host`）。
+1. **镜像与网络模式**：切换至 `ghcr.io/hanxuts/moviepilot-neo-go:latest`（`amd64`/`arm64`）。单二进制已内嵌前端，不再需要独立前端容器或内部 Nginx。**默认沿用原容器的网络模式与自定义 Docker network**（若旧环境通过 bridge 容器名互访 `postgres`、`qbittorrent`、`emby` 等，切勿擅自改为 `network_mode: host`）。
 2. **端口收敛与外部调用排查**：容器入口按环境变量 `MP_NEO_PORT` > `NGINX_PORT` > `PORT`（默认 `3000`）监听，且不会使用 `app.env` 中的 `NGINX_PORT`/`PORT`。请同时核查容器环境变量与 `/config/app.env` 的 `NGINX_PORT`/`PORT`，统一收敛并在容器环境变量显式设置 `PORT=<原对外 Web 端口>`，移除旧 `PORT=3001`/`NGINX_PORT`；启用内置 Neo-Warp 302 时按需放行反代端口（默认 `8097`，若已自定义则按实际配置端口放行）。请同时提醒排查反向代理、Emby/Telegram Webhook、`.strm` `/redirect` 及本地 CookieCloud 客户端是否曾直连旧后端 `:3001`。
 3. **核心引导字段（优先级：容器环境变量 > `/config/app.env` > 默认值）**：
    - `CONFIG_DIR=/config`、`TZ=Asia/Shanghai`、`PUID`、`PGID`、`UMASK`
