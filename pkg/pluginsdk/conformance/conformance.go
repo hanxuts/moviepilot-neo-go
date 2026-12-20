@@ -253,6 +253,7 @@ waitHealth:
 		StorageNamespace: manifest.StorageNamespace,
 		Superuser:        "admin",
 		CoreVersion:      opts.CoreVersion,
+		HostHooks:        pluginsdk.SupportedHooks(),
 		DataDir:          dataDir,
 		TempDir:          tempDir,
 		Config:           map[string]any{},

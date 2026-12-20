@@ -164,6 +164,19 @@ type MetadataGateway interface {
 	GetTMDB(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
 }
 
+// Raw/reference metadata stays credential-free; providers reuse host transports.
+type TMDBRawGateway interface {
+	GetTMDBRaw(context.Context, string, int, int, int) (map[string]any, error)
+}
+
+type TVDBReferenceGateway interface {
+	GetTVDBReference(context.Context, int) (map[string]any, error)
+}
+
+type BangumiReferenceGateway interface {
+	GetBangumiReference(context.Context, string) (map[string]any, error)
+}
+
 // DoubanMetadataGateway 可选元数据扩展接口：复用宿主 DoubanClient 查询豆瓣条目详情与限流状态。
 type DoubanMetadataGateway interface {
 	GetDouban(ctx context.Context, doubanID string, mediaType string) (*pluginsdk.DoubanMetadataResponse, error)

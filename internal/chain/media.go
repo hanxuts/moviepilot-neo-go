@@ -54,6 +54,7 @@ type MediaChain struct {
 	recognizer  domain.MediaRecognizer
 	metadata    MetadataGateway
 	categorizer func(*domain.MediaInfo) string
+	correctionHooks domain.MediaCorrectionHookInvoker
 }
 
 // NewMediaChain 创建 MediaChain 实例。
@@ -80,6 +81,7 @@ func (c *MediaChain) Recognize(ctx context.Context, title, subtitle string, dirC
 	if err != nil {
 		return nil, nil, err
 	}
+	if parsed != nil { cp := *parsed; parsed = &cp; parsed.CorrectionTitle, parsed.CorrectionSubtitle = title, subtitle }
 	if c.metadata == nil {
 		return parsed, nil, nil
 	}
@@ -90,6 +92,7 @@ func (c *MediaChain) Recognize(ctx context.Context, title, subtitle string, dirC
 	if info != nil && info.Category == "" && c.categorizer != nil {
 		info.Category = c.categorizer(info)
 	}
+	if parsed != nil && parsed.OriginalRange == nil { domain.ApplyMediaCorrection(ctx, c.correctionHooks, parsed, info, "recognize", title, subtitle, parsed.CorrectionPublishDate, nil) }
 	return parsed, info, nil
 }
 
@@ -105,6 +108,7 @@ func (c *MediaChain) RecognizeMedia(ctx context.Context, parsed *domain.ParsedMe
 	if info != nil && info.Category == "" && c.categorizer != nil {
 		info.Category = c.categorizer(info)
 	}
+	if parsed.OriginalRange == nil { c.CorrectMedia(ctx, parsed, info, "recognize", parsed.CorrectionTitle, parsed.CorrectionSubtitle, parsed.CorrectionPublishDate, nil) }
 	return info, nil
 }
 

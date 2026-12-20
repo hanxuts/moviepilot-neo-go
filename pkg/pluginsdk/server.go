@@ -46,6 +46,16 @@ type TransferRenamePlugin interface {
 	OnTransferRename(ctx context.Context, req TransferRenameRequest) (TransferRenameResponse, error)
 }
 
+// TMDBMetadataPlugin transforms original TMDB JSON before host normalization.
+type TMDBMetadataPlugin interface {
+	OnTMDBMetadata(context.Context, TMDBMetadataHookRequest) (TMDBMetadataHookResponse, error)
+}
+
+// MediaCorrectionPlugin corrects the parsed resource range, not just its rendered name.
+type MediaCorrectionPlugin interface {
+	OnMediaCorrection(context.Context, MediaCorrectionRequest) (MediaCorrectionResponse, error)
+}
+
 // EventPlugin 可选实现：处理宿主派发的异步事件（如 transfer.complete、message.action）。
 type EventPlugin interface {
 	OnEvent(ctx context.Context, ev PluginEvent) error
@@ -389,6 +399,50 @@ func ServeWithOptions(parentCtx context.Context, opts ServeOptions, p Plugin) er
 			return
 		}
 		writeJSON(w, http.StatusOK, TransferRenameResponse{Updated: false})
+	}))
+
+	mux.HandleFunc("/_internal/hook/tmdb-metadata", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, APIResponse{Message: "method not allowed"})
+			return
+		}
+		var req TMDBMetadataHookRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(TMDBMetadataPlugin); ok {
+			res, err := hp.OnTMDBMetadata(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, APIResponse{Message: err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, TMDBMetadataHookResponse{})
+	}))
+
+	mux.HandleFunc("/_internal/hook/media-correction", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, APIResponse{Message: "method not allowed"})
+			return
+		}
+		var req MediaCorrectionRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(MediaCorrectionPlugin); ok {
+			res, err := hp.OnMediaCorrection(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, APIResponse{Message: err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, MediaCorrectionResponse{})
 	}))
 
 	mux.HandleFunc("/_internal/event", requireToken(func(w http.ResponseWriter, r *http.Request) {

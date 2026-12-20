@@ -79,6 +79,8 @@ const (
 	HookSubscribeIntercept = "subscribe.intercept"
 	HookMessageAction      = "message.action"
 	HookTransferRename     = "transfer.rename"
+	HookTMDBMetadata       = "metadata.tmdb"
+	HookMediaCorrection    = "media.correct"
 )
 
 // 前端渲染模式常量。
@@ -142,6 +144,8 @@ var (
 		HookSubscribeIntercept: {},
 		HookMessageAction:      {},
 		HookTransferRename:     {},
+		HookTMDBMetadata:       {},
+		HookMediaCorrection:    {},
 	}
 )
 
@@ -512,6 +516,9 @@ func (m *Manifest) Validate() error {
 	for _, h := range m.Hooks {
 		if _, ok := knownHooks[h]; !ok {
 			return fmt.Errorf("插件 %s 声明了未知 Hook: %q", m.ID, h)
+		}
+		if (h == HookTMDBMetadata || h == HookMediaCorrection) && !m.HasPermission(PermMetadataRead) {
+			return fmt.Errorf("插件 %s 的 Hook %s 需要声明 %s", m.ID, h, PermMetadataRead)
 		}
 	}
 	for _, ev := range m.Events {

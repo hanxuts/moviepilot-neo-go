@@ -53,6 +53,8 @@ type SeasonAirCalendar struct {
 	PosterPath   string           `json:"poster_path,omitempty"`
 	EpisodeCount int              `json:"episode_count"`
 	Episodes     []EpisodeAirInfo `json:"episodes,omitempty"`
+	originalJSON json.RawMessage
+	originalEpisodes []EpisodeAirInfo
 }
 
 // DiscoverItem 表示多源榜单（/discover 与 /recommend）返回的统一发现条目。
@@ -180,6 +182,7 @@ type ScrapeQuery struct {
 	Language        string           `json:"language,omitempty"`
 	IncludeCalendar bool             `json:"include_calendar,omitempty"`
 	RecognizeMode   bool             `json:"recognize_mode,omitempty"` // 识别模式：优先主源 TMDB 精准消歧并开启缓存，避免盲目三源并发拼盘
+	Parsed *domain.ParsedMedia `json:"-"`
 	Lightweight     bool             `json:"lightweight,omitempty"`    // 轻量模式：剥离演职员/推荐/图集大对象，仅返回核心识别与分类字段
 	ForceRefresh    bool             `json:"force_refresh,omitempty"`  // 强制刷新旁路：跳过本地识别/详情缓存并回写最新结果
 }

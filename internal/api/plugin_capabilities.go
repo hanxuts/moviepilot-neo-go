@@ -58,6 +58,8 @@ type PluginCapabilitiesDeps struct {
 	MediaChain             *chain.MediaChain
 	TMDB                   *metadata.TMDBClient
 	Douban                 *metadata.DoubanClient
+	TVDB                   *metadata.TVDBClient
+	Bangumi                *metadata.BangumiClient
 	DefaultMediaRoot       string
 	DefaultStrmRoot        string
 	DefaultRedirectBaseURL string
@@ -109,6 +111,8 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	caps.Metadata = &pluginMetadataAdapter{
 		tmdb:       deps.TMDB,
 		douban:     deps.Douban,
+		tvdb:       deps.TVDB,
+		bangumi:    deps.Bangumi,
 		db:         deps.DB,
 		httpClient: deps.HTTPClient,
 	}
@@ -968,6 +972,8 @@ func (a *pluginMediaPresenceAdapter) CheckMediaExists(ctx context.Context, req p
 type pluginMetadataAdapter struct {
 	tmdb        *metadata.TMDBClient
 	douban      *metadata.DoubanClient
+	tvdb        *metadata.TVDBClient
+	bangumi     *metadata.BangumiClient
 	db          *db.DB
 	httpClient  *http.Client
 	transportMu sync.Mutex
@@ -1000,6 +1006,21 @@ func buildTMDBMetadataResponse(mtype domain.MediaType, m domain.MediaInfo) *plug
 		NumberOfSeasons: numSeasons,
 		Seasons:         seasons,
 	}
+}
+
+func (a *pluginMetadataAdapter) GetTMDBRaw(ctx context.Context, resource string, id, season, episode int) (map[string]any, error) {
+	if a.tmdb == nil { return nil, fmt.Errorf("TMDB 网关未配置") }
+	return a.tmdb.GetRawMetadata(domain.WithMetadataHookBypass(ctx), resource, id, season, episode)
+}
+
+func (a *pluginMetadataAdapter) GetTVDBReference(ctx context.Context, id int) (map[string]any, error) {
+	if a.tvdb == nil { return nil, fmt.Errorf("TVDB 网关未配置") }
+	return a.tvdb.GetSeriesReference(ctx, id)
+}
+
+func (a *pluginMetadataAdapter) GetBangumiReference(ctx context.Context, title string) (map[string]any, error) {
+	if a.bangumi == nil { return nil, fmt.Errorf("Bangumi 网关未配置") }
+	return a.bangumi.GetSeriesReference(ctx, title)
 }
 
 func (a *pluginMetadataAdapter) GetTMDB(ctx context.Context, mediaType string, tmdbID int, _ string) (*pluginsdk.TMDBMetadataResponse, error) {

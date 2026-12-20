@@ -722,6 +722,59 @@ func (c *HostClient) GetTMDBMetadata(ctx context.Context, mediaType string, tmdb
 	return &out, nil
 }
 
+// TMDBRaw returns original upstream JSON without invoking metadata or correction hooks.
+// Credentials and proxy configuration remain entirely on the host.
+func (c *HostClient) TMDBRaw(ctx context.Context, resource string, tmdbID, season, episode int) (map[string]any, error) {
+	if tmdbID <= 0 || season < 0 || episode < 0 {
+		return nil, fmt.Errorf("invalid TMDB resource coordinates")
+	}
+	path := fmt.Sprintf("/host/v1/metadata/tmdb/tv/%d", tmdbID)
+	switch resource {
+	case "movie":
+		path = fmt.Sprintf("/host/v1/metadata/tmdb/movie/%d", tmdbID)
+	case "tv":
+	case "season":
+		path += fmt.Sprintf("/season/%d", season)
+	case "episode":
+		if episode <= 0 {
+			return nil, fmt.Errorf("episode must be positive")
+		}
+		path += fmt.Sprintf("/season/%d/episode/%d", season, episode)
+	default:
+		return nil, fmt.Errorf("unsupported TMDB resource %q", resource)
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, path+"/raw", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// TVDBReference returns normalized official seasons and episodes, never TVDB credentials.
+func (c *HostClient) TVDBReference(ctx context.Context, tvdbID int) (map[string]any, error) {
+	if tvdbID <= 0 {
+		return nil, fmt.Errorf("TVDB ID must be positive")
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/host/v1/metadata/tvdb/%d/reference", tvdbID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// BangumiReference uses the host-configured Bangumi endpoint and proxy. The host
+// does not proxy arbitrary plugin-configured endpoints through this capability.
+func (c *HostClient) BangumiReference(ctx context.Context, title string) (map[string]any, error) {
+	if strings.TrimSpace(title) == "" {
+		return nil, fmt.Errorf("Bangumi title is required")
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/metadata/bangumi/reference?title="+url.QueryEscape(title), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListSites 获取宿主脱敏站点列表（不含 Cookie、UA、Token、代理凭据）。
 func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 	var out struct {

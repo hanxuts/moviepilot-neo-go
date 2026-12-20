@@ -2687,9 +2687,12 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 		episodes    string
 		posterURL   string
 		backdropURL string
+		parsed      *domain.ParsedMedia
+		resolved    *domain.MediaInfo
 	)
 	if a.deps.Recognizer != nil && mediaTitle != "" {
 		if pm, perr := a.deps.Recognizer.Parse(ctx, mediaTitle, description, nil, false); perr == nil && pm != nil {
+			parsed = pm
 			if pm.Type != "" && pm.Type != domain.MediaTypeUnknown {
 				mediaType = string(pm.Type)
 			}
@@ -2713,6 +2716,7 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 		}
 		cancel()
 		if med != nil {
+			resolved = med
 			if strings.TrimSpace(med.Title) != "" {
 				mediaTitle = strings.TrimSpace(med.Title)
 			}
@@ -2732,6 +2736,22 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 			backdropURL = strings.TrimSpace(med.BackdropPath)
 			if backdropURL == "" {
 				backdropURL = posterURL
+			}
+		}
+	}
+	if parsed != nil {
+		if inv, ok := a.deps.PluginHost.(domain.MediaCorrectionHookInvoker); ok && tmdbID > 0 {
+			if resolved == nil {
+				resolved = &domain.MediaInfo{TMDBID: tmdbID, Type: domain.NormalizeMediaType(mediaType), Title: mediaTitle, Year: mediaYear}
+			} else if resolved.TMDBID <= 0 {
+				cp := *resolved
+				cp.TMDBID, cp.Type, cp.Title, cp.Year = tmdbID, domain.NormalizeMediaType(mediaType), mediaTitle, mediaYear
+				resolved = &cp
+			}
+			cp := *parsed
+			parsed = &cp
+			if domain.ApplyMediaCorrection(ctx, inv, parsed, resolved, "search", strings.TrimSpace(title), strings.TrimSpace(description), "", nil) {
+				seasons, episodes = formatParsedSeasonEpisodes(parsed)
 			}
 		}
 	}

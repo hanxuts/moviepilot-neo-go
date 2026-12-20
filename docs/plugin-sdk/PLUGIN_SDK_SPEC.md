@@ -78,9 +78,9 @@ events:
   - transfer.complete
   - media.scraped
 
-# 同步拦截 Hook（800ms 硬超时熔断，超管无条件豁免）
+# 同步 Hook（身份拦截 800ms；元数据/季集修正 30s；登录超管无条件豁免）
 hooks: []
-  # 可选：auth.intercept | subscribe.intercept | message.action
+  # 可选：auth.intercept | subscribe.intercept | message.action | transfer.rename | metadata.tmdb | media.correct
 
 # 外部二进制依赖探测（先查 <pluginDir>/bin，再查 PATH；结果经 MP_PLUGIN_BIN_<UPPER_NAME> 注入）
 requires:
@@ -234,6 +234,8 @@ ui:
 | `POST /_internal/cron/{job_id}` | 可选。触发声明的 Cron 任务 |
 | `POST /_internal/hook/auth` | 可选。同步登录拦截（800ms 硬超时熔断放行） |
 | `POST /_internal/hook/subscribe` | 可选。同步订阅拦截（800ms 硬超时熔断放行） |
+| `POST /_internal/hook/tmdb-metadata` | 可选。TMDB 原始 JSON 改写，单插件最多 30s，异常保留上游数据 |
+| `POST /_internal/hook/media-correction` | 可选。搜索、订阅与整理资源季集范围修正，单插件最多 30s |
 | `POST /action/workflow/{action_id}` | 声明 `workflow_actions` 时必需（可通过 `workflow_actions[].action` 覆盖路径）。在插件 `HandleAction` 中处理，接收 `{"action_id":"...","params":{...},"context":{...}}`，返回 JSON 对象 |
 | `POST /action/mcp/{tool_name}` | 声明 `mcp_tools` 时必需（可通过 `mcp_tools[].action` 覆盖路径）。在插件 `HandleAction` 中处理，接收 MCP 工具 `arguments` JSON 并透传 `X-MP-Actor`/`X-MP-Role`，返回结构化 JSON 结果 |
 | `POST /action/{export_action}` | 声明 `exports` 时必需。跨插件 RPC 入口（经 `HandleAction` 路由），请求头含 `X-MP-Caller-Plugin` 与 `X-MP-Call-Depth` |
@@ -543,10 +545,31 @@ export interface PluginMountContext {
 - Reusable GitHub Action：仓库 `.github/workflows/plugin-pack.yml` 封装 `mp-neo plugin pack`，第三方仓库可通过 `uses:` 直接构建多架构 Release 与更新 `registry.json`。
 - 第三方 `go test` 集成：在插件测试中引入 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk/conformance` 即可在 CI 自动运行官方一致性测试套件。
 - 独立子模块发布说明：`pkg/pluginsdk` 为独立 Go 子模块（`github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`），对外正式发布时需在公开主仓库打 `pkg/pluginsdk/v1.x.y` 前缀 Tag，第三方插件即可在 `go.mod` 中直接 `require github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v1.x.y`。
+- `plugin pack` 同时保留插件根目录的可选 `LICENSE` / `LICENSE.*`、`COPYING` / `COPYING.*`、`NOTICE` / `NOTICE.*`、`THIRD_PARTY_NOTICES` / `THIRD_PARTY_NOTICES.*` 常规文件；不跟随符号链接。上游许可证及来源声明应放在这些分发资产中。
 
 ---
 
-## 11. 常见错误码与排障速查
+## 11. 元数据与资源季集修正扩展
+
+插件须声明并获授权 `metadata:read`，同时在 `hooks` 中声明 `metadata.tmdb` / `media.correct`。宿主按插件 `order`、ID 稳定串联；未启用或未授权插件不参与。每个插件最多 30s，父请求取消立即生效。异常或非法输出保留当前上游结果并记录警告。
+
+`InitRequest.host_hooks` 广告宿主支持的精确 Hook 名称。依赖这些能力的插件必须检查名称成员关系；旧核心缺少此字段，不应仅凭核心版本号宣称修正已启用。
+
+- `TMDBMetadataPlugin.OnTMDBMetadata` 接收 `TMDBMetadataHookRequest{tmdb_id,resource,season,episode,metadata}`，返回 `{updated,metadata}`。`resource` 为 `tv|season|episode`，`metadata` 为 TMDB API 原始 JSON。不存在的虚拟季/集也会调用 Hook，此时原始数据可为空。`tv.id`、季号、集号必须与请求一致；重复或非法季集号被拒绝。宿主缓存仅保存原始数据，每次返回（含缓存命中）应用 Hook 后再归一化，停用插件不会遗留虚拟季。
+- `MediaCorrectionPlugin.OnMediaCorrection` 接收 `MediaCorrectionRequest`，返回 `{updated,season,season_end,episode,episode_end,reason}`。入参含 `tmdb_id,media_type,title,subtitle,publish_date,stage,season,season_end,episode,episode_end,explicit_season,original_season,original_season_end,original_episode,original_episode_end`；`stage` 为 `recognize|search|subscribe|transfer`。缺失季号默认为 1，不等同于真正特别篇 S00。原始坐标保留跨阶段不变，输出直接用于搜索匹配、订阅覆盖与整理计划。
+- 整理可附带 `download_history`：`original_torrent_range,target_torrent_range,original_file_range`，每个范围为 `{begin:{season,episode},end:{season,episode}}`。宿主只使用原始种子/文件名与持久化下载时目标快照构造，不将自定义识别词、集数偏移或下载日期伪装为原始证据。`publish_date` 保存原种子发布时间；历史记录缺失时为空。
+
+以下 `HostClient` 方法均通过受授权 UDS `metadata:read` 能力调用。宿主凭据、Token、代理地址绝不出宿主：
+
+- `TMDBRaw(ctx,resource,tmdbID,season,episode)` 返回原始 JSON。`resource` 为 `movie|tv|season|episode`；路径分别为 `/host/v1/metadata/tmdb/movie/{id}/raw`、`/host/v1/metadata/tmdb/tv/{id}/raw`、`/host/v1/metadata/tmdb/tv/{id}/season/{season}/raw`、`/host/v1/metadata/tmdb/tv/{id}/season/{season}/episode/{episode}/raw`。原始桥及插件调用识别/元数据桥具有请求级旁路，避免递归；正常宿主请求仍执行 Hook。
+- `TVDBReference(ctx,tvdbID)`：`/host/v1/metadata/tvdb/{id}/reference`，返回 `{source_url,name,seasons:[{season_number,episode_count,name,air_date,episodes:[{episode_number,air_date,name}]}]}`，完整读取官方分页。未配置或不完整的数据是明确错误，不假装空参照成功。
+- `BangumiReference(ctx,title)`：`/host/v1/metadata/bangumi/reference?title=...`，返回同类 `seasons` 及 `subjects`；保留条目的 `id,name,name_cn,date,platform,total_episodes,eps,relations` 和分集原始 `sort,ep`，供连续集号/同编号续篇判定。
+
+`MediaCorrectionRequest` 还提供 `anime` 与 `media_title`：`anime` 仅依据宿主实际 TV 元数据中的动画类型 16 判定（不要求日本来源），不能从资源标题猜测；缺少证据时为 false。分季参照元数据改写仍仅对日本来源动画或 CureTMDb 显式条目生效。`media_title` 是规范作品标题，`title` 仍为原始资源标题。两者可用于记录参照服务故障，不得据此制造成功的季集修正。
+
+`source_url` 是去除 userinfo/query/fragment 的实际宿主端点。TVDB 使用宿主配置端点与凭据；插件自定义端点须与之匹配。Bangumi 桥只使用宿主配置端点和代理，不提供任意 URL 的低权限代理。插件自定义 Bangumi 端点可在明确直连模式访问；代理模式应要求配置匹配的宿主端点并明确报告限制。
+
+## 12. 常见错误码与排障速查
 
 | HTTP 状态码 | 场景 | 排查要点 |
 |---|---|---|

@@ -2051,6 +2051,9 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 				continue
 			}
 
+			cp := *parsed
+			parsed = &cp
+			domain.SnapshotMediaCorrection(parsed)
 			isBlurayDir := chain.IsLocalBlurayDir(vf)
 			isDiscFile := isDiscVideoFilePath(vf)
 			if isDiscFile {
@@ -2069,6 +2072,7 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 				if parsed.BeginSeason == nil || *parsed.BeginSeason == 0 {
 					z := 0
 					parsed.BeginSeason = &z
+					parsed.OriginalExplicitSeason = true
 				}
 			}
 
@@ -2120,6 +2124,16 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 						parsed.TotalEpisode = 1
 					}
 				}
+			}
+
+			if inv, ok := deps.RenameHooks.(domain.MediaCorrectionHookInvoker); ok {
+				var history *domain.CorrectionDownloadHistory
+				publishDate := ""
+				if dlHistRow != nil && media != nil && dlHistRow.TMDBID == media.TMDBID {
+					history = domain.NewCorrectionDownloadHistory(metainfo.ParseTitle(dlHistRow.TorrentName, ""), metainfo.ParseTitle(dlHistRow.Seasons+dlHistRow.Episodes, ""), metainfo.ParseTitle(filepath.Base(vf), ""))
+					publishDate = dlHistRow.TorrentPublishDate
+				}
+				domain.ApplyMediaCorrection(ctx, inv, parsed, media, "transfer", filepath.Base(vf), subHint, publishDate, history)
 			}
 
 			// Step 6: 合并租约或识别结果构造订阅回消上下文
@@ -3658,6 +3672,11 @@ func buildStandardMediaRelPathWithFlags(
 	ext := filepath.Ext(filePath)
 	if ext == "" {
 		ext = ".mkv"
+	}
+	if len(renameHooks) > 0 && parsed != nil && parsed.CorrectionStage != "transfer" {
+		if inv, ok := renameHooks[0].(domain.MediaCorrectionHookInvoker); ok {
+			domain.ApplyMediaCorrection(ctx, inv, parsed, media, "transfer", filepath.Base(filePath), "", "", nil)
+		}
 	}
 	mType := domain.MediaTypeMovie
 	if media != nil && media.Type != "" && media.Type != domain.MediaTypeUnknown {

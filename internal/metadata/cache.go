@@ -388,6 +388,7 @@ func cloneTMDBDetailResult(src *TMDBDetailResult) *TMDBDetailResult {
 	}
 	cp := &TMDBDetailResult{
 		Media:           cloneMediaInfo(src.Media),
+		originalJSON: src.originalJSON,
 		Directors:       append([]string(nil), src.Directors...),
 		DirectorsInfo:   append([]TMDBActor(nil), src.DirectorsInfo...),
 		Writers:         append([]string(nil), src.Writers...),
@@ -424,6 +425,7 @@ func cloneTMDBDetailResultLite(src *TMDBDetailResult) *TMDBDetailResult {
 	cp := &TMDBDetailResult{
 		Media:    media,
 		Calendar: cloneEpisodeAirInfos(src.Calendar),
+		originalJSON: src.originalJSON,
 	}
 	if len(src.PartialErrors) > 0 {
 		cp.PartialErrors = make(map[string]string, len(src.PartialErrors))

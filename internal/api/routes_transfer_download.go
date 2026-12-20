@@ -1804,6 +1804,24 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		publishDate := ""
+		if req.TorrentIn != nil {
+			publishDate = strings.TrimSpace(string(req.TorrentIn.PubDate))
+		}
+		if inv, ok := s.transferRenameHooks().(domain.MediaCorrectionHookInvoker); ok && tmdbID > 0 {
+			original := metainfo.ParseTitle(torrentName, "")
+			pm := metainfo.ParseTitle(seasons+episodes, "")
+			if pm == nil || pm.BeginEpisode == nil {
+				pm = metainfo.ParseTitle(torrentName, torrentDesc)
+			}
+			if original != nil && pm != nil {
+				domain.SnapshotMediaCorrection(original)
+				pm.OriginalRange, pm.OriginalExplicitSeason = original.OriginalRange, original.OriginalExplicitSeason
+				if domain.ApplyMediaCorrection(r.Context(), inv, pm, &domain.MediaInfo{TMDBID: tmdbID, Type: domain.NormalizeMediaType(mediaType)}, "search", torrentName, torrentDesc, publishDate, nil) {
+					seasons, episodes = formatParsedSeasonEpisodes(pm)
+				}
+			}
+		}
 		if posterURL == "" && tmdbID > 0 && s.deps.Metadata != nil {
 			qCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 			if mRes, merr := s.deps.Metadata.Scrape(qCtx, metadata.ScrapeQuery{
@@ -1857,6 +1875,7 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 				DownloadHash:       hash,
 				TorrentName:        torrentName,
 				TorrentDescription: torrentDesc,
+				TorrentPublishDate: publishDate,
 				TorrentSite:        torrentSite,
 				Username:           username,
 				Channel:            "Web",
@@ -2528,6 +2547,14 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		metaErr      error
 	}
 
+	var correctionProvenance *db.DownloadHistoryRow
+	if s.deps.DB != nil && strings.TrimSpace(req.DownloadHash) != "" {
+		if rows, err := s.deps.DB.GetDownloadHistoryByHashes(ctx, []string{req.DownloadHash}); err == nil {
+			if row, ok := rows[strings.ToLower(strings.TrimSpace(req.DownloadHash))]; ok {
+				correctionProvenance = &row
+			}
+		}
+	}
 	resolveRelPath := func(runCtx context.Context, srcPath string, primarySnap *transferHistoryDestSnapshot) manualResolveResult {
 		isBlurayDir := chain.IsLocalBlurayDir(srcPath)
 		dirChain := extractDirChain(srcPath)
@@ -2583,6 +2610,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		recognized := hasValidManualMetadata(media)
 
 		// 强制覆写季号、集数、集数偏移、Part、剧集组并重算 SeasonEpisode，确保预览=实盘=DB
+		domain.SnapshotMediaCorrection(parsed)
 		parsed = applyManualOverridesToParsed(parsed, req.Season, req.Episodes, req.EpisodeOffset, partHintReq, episodeGroup)
 
 		explicitMediaType := domain.NormalizeMediaType(req.MediaType)
@@ -2643,6 +2671,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			sn := *req.Season
 			media.Season = &sn
 		}
+		s.correctTransferMedia(runCtx, parsed, media, baseName, "", correctionProvenance)
 		if media.Category == "" && s.deps.CategoryMatcher != nil {
 			media.Category = strings.TrimSpace(s.deps.CategoryMatcher.MatchMediaInfo(media))
 		}
@@ -3927,6 +3956,7 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 	isBlurayPreview := false
 	blurayRootForPreview := ""
 	parseTarget := filename
+	baseInput := filename
 	if filename != "" {
 		if bdRoot, ok := chain.ResolveBlurayRootDir(filename); ok {
 			isBlurayPreview = true
@@ -3947,7 +3977,7 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 		}
 		isFile := !isDir && !isBlurayPreview && (metainfo.ExtractSafeMediaExt(parseTarget) != "" || strings.Contains(parseTarget, "/"))
 		dirChain := extractDirChain(parseTarget)
-		baseInput := parseTarget
+		baseInput = parseTarget
 		if strings.Contains(parseTarget, "/") {
 			baseInput = filepath.Base(parseTarget)
 		}
@@ -4007,6 +4037,7 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 				reqEpisodes = append(reqEpisodes, ep)
 			}
 		}
+		domain.SnapshotMediaCorrection(parsed)
 		parsed = applyManualOverridesToParsed(parsed, reqSeason, reqEpisodes, episodeOffset, partHint, episodeGroup)
 
 		ext := ""
@@ -4050,6 +4081,15 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 			sn := *reqSeason
 			media.Season = &sn
 		}
+		var correctionHistory *db.DownloadHistoryRow
+		if hash := strings.TrimSpace(r.URL.Query().Get("download_hash")); hash != "" && s.deps.DB != nil {
+			if rows, err := s.deps.DB.GetDownloadHistoryByHashes(ctx, []string{hash}); err == nil {
+				if row, ok := rows[strings.ToLower(hash)]; ok {
+					correctionHistory = &row
+				}
+			}
+		}
+		s.correctTransferMedia(ctx, parsed, media, baseInput, subtitle, correctionHistory)
 		category = strings.TrimSpace(media.Category)
 
 		// BUG-205：预览与 manual 复用同一目标存储与根目录解析，确保显式 target_storage 优先
@@ -5803,8 +5843,8 @@ func (s *Server) RetryTransferHistoryByID(ctx context.Context, historyID int64) 
 		"tmdbid":         rec.TMDBID,
 		"download_hash":  rec.DownloadHash,
 		"logid":          rec.ID,
-		"reorganize":    true,
-		"background":    true,
+		"reorganize":     true,
+		"background":     true,
 	}
 	if sn, ok := parseSingleSeasonNumber(rec.Seasons); ok {
 		payload["season"] = sn
@@ -7092,6 +7132,9 @@ func applyManualOverridesToParsed(parsed *domain.ParsedMedia, reqSeason *int, re
 		p.BeginSeason = &sn
 		p.EndSeason = nil
 		p.TotalSeason = 1
+		if sn == 0 {
+			p.OriginalExplicitSeason = true
+		}
 	}
 	if len(reqEpisodes) > 0 {
 		eps := make([]int, 0, len(reqEpisodes))

@@ -7,8 +7,7 @@ import (
 )
 
 // Migrate 幂等初始化全量 Schema：
-// 1. 存量 21 表仅执行 CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS，
-//    严禁对既有表执行 ALTER TABLE 改写列类型与语义，100% 保障随时无损切回 Python 后端。
+// 1. 保留存量表的列类型、语义与数据，仅增补宿主所需可选状态和原始发布证据列，保障无损切回 Python 后端。
 // 2. 增量创建 5 张新表（strm_record, strm_mediainfo_cache, cloud_file_cache, offline_task_track, emby_delete_confirm）。
 func (d *DB) Migrate(ctx context.Context) error {
 	isPG := d.Dialect == DialectPostgres
@@ -300,6 +299,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 			download_hash VARCHAR,
 			torrent_name VARCHAR,
 			torrent_description VARCHAR,
+			torrent_publish_date VARCHAR,
 			torrent_site VARCHAR,
 			userid VARCHAR,
 			username VARCHAR,
@@ -655,6 +655,14 @@ func (d *DB) Migrate(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// Optional original publication evidence; never derive it from download time.
+	if _, err := d.Exec(ctx, `ALTER TABLE downloadhistory ADD COLUMN torrent_publish_date VARCHAR`); err != nil {
+		msg := strings.ToLower(err.Error())
+		if !strings.Contains(msg, "duplicate column") && !strings.Contains(msg, "already exists") && !strings.Contains(msg, "42701") {
+			return fmt.Errorf("维护 downloadhistory.torrent_publish_date 失败: %w", err)
+		}
 	}
 
 	for _, idxDDL := range legacyIndexDDLs {

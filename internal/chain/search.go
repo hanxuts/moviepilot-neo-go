@@ -37,6 +37,7 @@ type SearchChain struct {
 	recognizer domain.MediaRecognizer
 	filter     domain.TorrentFilter
 	logger     *slog.Logger
+	correctionHooks domain.MediaCorrectionHookInvoker
 }
 
 // SetLogger 注入搜索板块结构化日志记录器。
@@ -128,6 +129,7 @@ func (c *SearchChain) SearchStream(ctx context.Context, params SearchChainParams
 		ExpectedIMDBID:    expectedIMDB,
 		ExpectedMedia:     params.Media,
 		Recognizer:        c.recognizer,
+		MediaCorrectionHooks: c.correctionHooks,
 		Filter:            c.filter,
 	}
 	items := c.engine.Search(ctx, req, emit)

@@ -54,6 +54,8 @@ type Aggregator struct {
 	infoLogMu     sync.Mutex
 	infoLogRecent map[string]time.Time
 	infoLogWindow time.Duration
+	hooksMu sync.RWMutex
+	correctionHooks domain.MediaCorrectionHookInvoker
 }
 
 // NewAggregator 创建元数据多源聚合器。
@@ -96,7 +98,7 @@ func (a *Aggregator) HasTMDB() bool {
 	return a != nil && a.tmdb != nil && a.tmdb.IsConfigured()
 }
 
-func (a *Aggregator) Scrape(ctx context.Context, query ScrapeQuery) (*ScrapeResult, error) {
+func (a *Aggregator) scrapeOriginal(ctx context.Context, query ScrapeQuery) (*ScrapeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -247,13 +249,13 @@ func (a *Aggregator) scrapeUncached(
 		probeWG.Add(2)
 		go func() {
 			defer probeWG.Done()
-			if r, err := a.tmdb.getDetailWithOptions(ctx, domain.MediaTypeMovie, q.TMDBID, 0, "", true, false, q.ForceRefresh); err == nil {
+			if r, err := a.tmdb.getDetailWithOptions(domain.WithMetadataHookBypass(ctx), domain.MediaTypeMovie, q.TMDBID, 0, "", true, false, q.ForceRefresh); err == nil {
 				mvRes = r
 			}
 		}()
 		go func() {
 			defer probeWG.Done()
-			if r, err := a.tmdb.getDetailWithOptions(ctx, domain.MediaTypeTV, q.TMDBID, q.Season, q.EpisodeGroup, true, false, q.ForceRefresh); err == nil {
+			if r, err := a.tmdb.getDetailWithOptions(domain.WithMetadataHookBypass(ctx), domain.MediaTypeTV, q.TMDBID, q.Season, q.EpisodeGroup, true, false, q.ForceRefresh); err == nil {
 				tvRes = r
 			}
 		}()
@@ -351,7 +353,7 @@ func (a *Aggregator) scrapeUncached(
 				season = 1
 			}
 			phase2Force := q.ForceRefresh && (!probedTMDB || !isLite)
-			res, err := a.tmdb.getDetailWithOptions(ctx, q.MediaType, q.TMDBID, season, q.EpisodeGroup, isLite, wantTMDBCalendar, phase2Force)
+			res, err := a.tmdb.getDetailWithOptions(domain.WithMetadataHookBypass(ctx), q.MediaType, q.TMDBID, season, q.EpisodeGroup, isLite, wantTMDBCalendar, phase2Force)
 			if err != nil {
 				recordErr(SourceTMDB, err)
 				return
@@ -520,7 +522,7 @@ func (a *Aggregator) scrapeUncached(
 			if season <= 0 && q.IncludeCalendar && found.Type == domain.MediaTypeTV {
 				season = 1
 			}
-			if res, err := a.tmdb.getDetailWithOptions(ctx, found.Type, found.TMDBID, season, q.EpisodeGroup, isLite, wantTMDBCalendar, q.ForceRefresh); err == nil {
+			if res, err := a.tmdb.getDetailWithOptions(domain.WithMetadataHookBypass(ctx), found.Type, found.TMDBID, season, q.EpisodeGroup, isLite, wantTMDBCalendar, q.ForceRefresh); err == nil {
 				m := res.Media
 				bySource[SourceTMDB] = &m
 				if len(res.Calendar) > 0 {

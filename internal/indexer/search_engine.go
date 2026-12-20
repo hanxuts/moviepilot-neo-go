@@ -83,6 +83,7 @@ type SearchRequest struct {
 	ExpectedIMDBID     string
 	ExpectedMedia      *domain.MediaInfo
 	Recognizer         domain.MediaRecognizer
+	MediaCorrectionHooks domain.MediaCorrectionHookInvoker
 	Filter             domain.TorrentFilter
 }
 
@@ -1105,6 +1106,7 @@ kwLoop:
 				} else {
 					item = e.parseItem(siteCtx, tor, req)
 				}
+				correctSearchItem(siteCtx, &item, req)
 				if req.ExpectedMedia != nil {
 					if !matchesExpectedMediaChecked(item.Torrent, item.Parsed, req.ExpectedMedia, isVideoSearch) {
 						out.mediaFiltered++
@@ -1235,13 +1237,20 @@ func slimSearchMedia(m *domain.MediaInfo) *domain.MediaInfo {
 
 // slimSearchParsed 移除仅供内部词法调试的 Tokens/SpanMaps 大数组（浅拷贝不修改识别器缓存对象）。
 func slimSearchParsed(p *domain.ParsedMedia) *domain.ParsedMedia {
-	if p == nil || (len(p.Tokens) == 0 && len(p.SpanMaps) == 0) {
-		return p
-	}
+	if p == nil { return nil }
 	cp := *p
+	domain.SnapshotMediaCorrection(&cp)
 	cp.Tokens = nil
 	cp.SpanMaps = nil
 	return &cp
+}
+
+func correctSearchItem(ctx context.Context, item *SearchResultItem, req SearchRequest) {
+	media := req.ExpectedMedia
+	if media == nil && req.ExpectedTMDBID > 0 {
+		media = &domain.MediaInfo{TMDBID: req.ExpectedTMDBID, Type: req.MediaType}
+	}
+	domain.ApplyMediaCorrection(ctx, req.MediaCorrectionHooks, item.Parsed, media, "search", item.Torrent.Title, item.Torrent.Description, item.Torrent.PubDate, nil)
 }
 
 func (e *SearchEngine) parseItem(ctx context.Context, tor domain.TorrentInfo, req SearchRequest) SearchResultItem {
@@ -1290,6 +1299,7 @@ func (e *SearchEngine) applyFilterToItem(ctx context.Context, item *SearchResult
 
 func (e *SearchEngine) evaluateItem(ctx context.Context, tor domain.TorrentInfo, req SearchRequest) SearchResultItem {
 	item := e.parseItem(ctx, tor, req)
+	correctSearchItem(ctx, &item, req)
 	e.applyFilterToItem(ctx, &item, req)
 	return item
 }
@@ -1843,13 +1853,21 @@ func isQualifiedHit(item SearchResultItem, req SearchRequest) bool {
 		return false
 	}
 	if item.Parsed != nil {
-		if req.RequireSeason != nil && item.Parsed.BeginSeason != nil && *item.Parsed.BeginSeason != *req.RequireSeason {
-			return false
+		if req.RequireSeason != nil && item.Parsed.BeginSeason != nil {
+			begin, end := *item.Parsed.BeginSeason, *item.Parsed.BeginSeason
+			if item.Parsed.EndSeason != nil { end = *item.Parsed.EndSeason }
+			if *req.RequireSeason < begin || *req.RequireSeason > end { return false }
 		}
 		if req.RequireEpisode != nil {
-			if !parsedContainsEpisode(item.Parsed, *req.RequireEpisode) {
-				return false
-			}
+			if item.Parsed.BeginEpisode != nil && len(item.Parsed.EpisodeList) == 0 {
+				season := 1
+				if item.Parsed.BeginSeason != nil { season = *item.Parsed.BeginSeason }
+				if req.RequireSeason != nil { season = *req.RequireSeason }
+				total := 0
+				if req.ExpectedMedia != nil { total = len(req.ExpectedMedia.Seasons[season]) }
+				begin, end, ok := domain.MediaEpisodeRangeForSeason(item.Parsed, season, total)
+				if !ok || *req.RequireEpisode < begin || *req.RequireEpisode > end { return false }
+			} else if !parsedContainsEpisode(item.Parsed, *req.RequireEpisode) { return false }
 		}
 	}
 	return true

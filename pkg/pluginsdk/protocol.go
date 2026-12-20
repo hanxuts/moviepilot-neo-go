@@ -39,6 +39,7 @@ type InitRequest struct {
 	StorageNamespace string         `json:"storage_namespace"`
 	Superuser        string         `json:"superuser"`
 	CoreVersion      string         `json:"core_version,omitempty"`
+	HostHooks        []string       `json:"host_hooks,omitempty"`
 	DataDir          string         `json:"data_dir,omitempty"`
 	TempDir          string         `json:"temp_dir,omitempty"`
 	Config           map[string]any `json:"config,omitempty"`

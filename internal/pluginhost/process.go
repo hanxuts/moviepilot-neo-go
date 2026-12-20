@@ -360,6 +360,7 @@ func (m *Manager) launchOnce(ctx context.Context, mp *managedPlugin) (chan error
 		StorageNamespace: manifest.StorageNamespace,
 		Superuser:        m.cfg.Superuser,
 		CoreVersion:      m.cfg.CoreVersion,
+		HostHooks:        pluginsdk.SupportedHooks(),
 		DataDir:          dataDir,
 		TempDir:          tempDir,
 		Config:           storedCfg,

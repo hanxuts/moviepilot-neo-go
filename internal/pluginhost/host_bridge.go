@@ -195,6 +195,9 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 					return
 				}
 			}
+			if strings.HasPrefix(r.URL.Path, "/host/v1/metadata/") || r.URL.Path == "/host/v1/media/recognize" || r.URL.Path == "/host/v1/media/search" {
+				r = r.WithContext(domain.WithMetadataHookBypass(r.Context()))
+			}
 			handler(w, r, mp)
 		}
 	}
@@ -1346,6 +1349,9 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 		writeBridgeJSON(w, http.StatusOK, res)
 	}))
 
+	mux.HandleFunc("/host/v1/metadata/tvdb/", withAuth(pluginsdk.PermMetadataRead, m.handleTVDBReference))
+	mux.HandleFunc("/host/v1/metadata/bangumi/reference", withAuth(pluginsdk.PermMetadataRead, m.handleBangumiReference))
+
 	mux.HandleFunc("/host/v1/metadata/tmdb/", withAuth(pluginsdk.PermMetadataRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
 		if m.caps.Metadata == nil {
 			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "元数据网关未配置"})
@@ -1353,6 +1359,10 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 		}
 		rest := strings.TrimPrefix(r.URL.Path, "/host/v1/metadata/tmdb/")
 		parts := strings.Split(strings.Trim(rest, "/"), "/")
+		if len(parts) > 0 && parts[len(parts)-1] == "raw" {
+			m.handleTMDBRaw(w, r, parts)
+			return
+		}
 		if len(parts) != 2 {
 			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "路径格式应为 /host/v1/metadata/tmdb/{movie|tv}/{id}"})
 			return

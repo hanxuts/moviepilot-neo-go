@@ -1798,7 +1798,8 @@ func FormatEpisodeString(pm *domain.ParsedMedia) string {
 		return ""
 	}
 	b := *pm.BeginEpisode
-	if pm.EndEpisode != nil && *pm.EndEpisode > b {
+	crossSeason := pm.BeginSeason != nil && pm.EndSeason != nil && *pm.EndSeason > *pm.BeginSeason
+	if pm.EndEpisode != nil && (*pm.EndEpisode > b || crossSeason) {
 		return formatENum(b) + "-" + formatENum(*pm.EndEpisode)
 	}
 	return formatENum(b)
@@ -1809,22 +1810,38 @@ func FormatSeasonEpisode(pm *domain.ParsedMedia) string {
 	if pm == nil {
 		return ""
 	}
-	if pm.BeginEpisode != nil && pm.EndEpisode == nil && (pm.EndSeason == nil || pm.BeginSeason == nil || *pm.EndSeason <= *pm.BeginSeason) {
-		s := 1
-		if pm.BeginSeason != nil {
-			s = *pm.BeginSeason
+	if pm.BeginEpisode == nil {
+		return FormatSeasonString(pm)
+	}
+	beginSeason := 1
+	if pm.BeginSeason != nil {
+		beginSeason = *pm.BeginSeason
+	}
+	beginEpisode := *pm.BeginEpisode
+	endSeason := beginSeason
+	if pm.EndSeason != nil && *pm.EndSeason > endSeason {
+		endSeason = *pm.EndSeason
+	}
+	beginPoint := formatSeasonEpisodePoint(beginSeason, beginEpisode)
+	if endSeason > beginSeason {
+		if pm.EndEpisode == nil {
+			return beginPoint + "-" + formatSNum(endSeason)
 		}
-		e := *pm.BeginEpisode
-		if s >= 0 && s < len(fmtSETable) && e >= 0 && e < len(fmtSETable[0]) {
-			return fmtSETable[s][e]
+		return beginPoint + "-" + formatSeasonEpisodePoint(endSeason, *pm.EndEpisode)
+	}
+	if pm.EndEpisode == nil || *pm.EndEpisode <= beginEpisode {
+		return beginPoint
+	}
+	return beginPoint + "-" + formatENum(*pm.EndEpisode)
+}
+
+func formatSeasonEpisodePoint(season, episode int) string {
+	if season >= 0 && season < len(fmtSETable) && episode >= 0 && episode < len(fmtSETable[0]) {
+		if value := fmtSETable[season][episode]; value != "" {
+			return value
 		}
 	}
-	s := FormatSeasonString(pm)
-	e := FormatEpisodeString(pm)
-	if s == "" && e != "" {
-		s = "S01"
-	}
-	return s + e
+	return formatSNum(season) + formatENum(episode)
 }
 
 // FormatEditionCombined 返回兼容旧 meta.edition 的片源+特效组合串（如 "BluRay 3D" / "WEB-DL"）。

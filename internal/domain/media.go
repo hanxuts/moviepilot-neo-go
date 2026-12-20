@@ -184,6 +184,12 @@ type ParsedMedia struct {
 	WebSource          string         `json:"web_source,omitempty"`           // NF / AMZN / DSNP / ATVP / Baha 等
 	Edition            string         `json:"edition,omitempty"`              // HYBRID / REPACK / PROPER / DIY / Director's Cut
 	OriginalName       string         `json:"original_name,omitempty"`        // 原始未清洗片名
+	OriginalRange *CorrectionEpisodeRange `json:"original_range,omitempty"`
+	OriginalExplicitSeason bool `json:"original_explicit_season,omitempty"`
+	CorrectionTitle string `json:"correction_title,omitempty"`
+	CorrectionSubtitle string `json:"correction_subtitle,omitempty"`
+	CorrectionPublishDate string `json:"correction_publish_date,omitempty"`
+	CorrectionStage string `json:"correction_stage,omitempty"`
 	Customization      string         `json:"customization,omitempty"`        // 自定义占位符内容
 	EpisodeGroup       string         `json:"episode_group,omitempty"`        // 显式或推导剧集组
 	SubtitleTags       []string       `json:"subtitle_tags,omitempty"`        // 中字 / 特效字幕 / 简繁 等

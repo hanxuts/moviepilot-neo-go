@@ -240,69 +240,69 @@ type SubscribeDecisionHistory struct {
 
 // SubscribeRecord 100% 兼容存量 subscribe 表字段（含多版本/变体/episode_group 三态/decision_summary）。
 type SubscribeRecord struct {
-	ID                  int64                     `json:"id"`
-	Name                string                    `json:"name"`
-	Year                string                    `json:"year,omitempty"`
-	Type                domain.MediaType          `json:"type"` // "电影" | "电视剧"
-	Keyword             string                    `json:"keyword,omitempty"`
-	TMDBID              int                       `json:"tmdbid,omitempty"`
-	IMDBID              string                    `json:"imdbid,omitempty"`
-	DoubanID            string                    `json:"doubanid,omitempty"`
-	BangumiID           int                       `json:"bangumiid,omitempty"`
-	MediaSource         string                    `json:"media_source,omitempty"`
-	MediaID             string                    `json:"media_id,omitempty"`
-	Season              int                       `json:"season,omitempty"`
-	Poster              string                    `json:"poster,omitempty"`
-	Backdrop            string                    `json:"backdrop,omitempty"`
-	Description         string                    `json:"description,omitempty"`
-	Vote                float64                   `json:"vote,omitempty"`
-	CustomWords         string                    `json:"custom_words,omitempty"`
-	TotalEpisode        int                       `json:"total_episode,omitempty"`
-	ManualTotalEpisode  bool                      `json:"manual_total_episode,omitempty"`
-	StartEpisode        int                       `json:"start_episode,omitempty"`
-	LackEpisode         int                       `json:"lack_episode"`
-	State               string                    `json:"state"` // N | R | P | S | H
-	Username            string                    `json:"username,omitempty"`
-	Sites               []int64                   `json:"sites,omitempty"`
-	Downloader          string                    `json:"downloader,omitempty"`
-	SavePath            string                    `json:"save_path,omitempty"`
-	FilterGroups        []string                  `json:"filter_groups,omitempty"`
-	Include             string                    `json:"include,omitempty"`
-	Exclude             string                    `json:"exclude,omitempty"`
-	Quality             string                    `json:"quality,omitempty"`
-	Resolution          string                    `json:"resolution,omitempty"`
-	Effect              string                    `json:"effect,omitempty"`
-	ReleaseGroup        string                    `json:"release_group,omitempty"`
-	EpisodeOffset       string                    `json:"episode_offset,omitempty"`
-	TargetStorage       string                    `json:"target_storage,omitempty"`
-	BestVersion         bool                      `json:"best_version"`
-	BestVersionFull     bool                      `json:"best_version_full"`
-	HoldForBestVersion  bool                      `json:"hold_for_best_version"` // 完结转洗版待机开关（可同步存 note 兼容旧列）
-	ReplaceOldOnUpgrade bool                      `json:"replace_old_on_upgrade"` // 洗版自动替旧开关（同步存 note 兼容旧列）
-	UpgradeMinDelta     int                       `json:"upgrade_min_delta,omitempty"`
-	CurrentPriority     int                       `json:"current_priority,omitempty"`
-	EpisodePriority     map[string]int            `json:"episode_priority,omitempty"`
-	VersionMode         string                    `json:"version_mode,omitempty"` // any | all
-	VersionRules        []VersionRule             `json:"version_rules,omitempty"`
+	ID                  int64                      `json:"id"`
+	Name                string                     `json:"name"`
+	Year                string                     `json:"year,omitempty"`
+	Type                domain.MediaType           `json:"type"` // "电影" | "电视剧"
+	Keyword             string                     `json:"keyword,omitempty"`
+	TMDBID              int                        `json:"tmdbid,omitempty"`
+	IMDBID              string                     `json:"imdbid,omitempty"`
+	DoubanID            string                     `json:"doubanid,omitempty"`
+	BangumiID           int                        `json:"bangumiid,omitempty"`
+	MediaSource         string                     `json:"media_source,omitempty"`
+	MediaID             string                     `json:"media_id,omitempty"`
+	Season              int                        `json:"season,omitempty"`
+	Poster              string                     `json:"poster,omitempty"`
+	Backdrop            string                     `json:"backdrop,omitempty"`
+	Description         string                     `json:"description,omitempty"`
+	Vote                float64                    `json:"vote,omitempty"`
+	CustomWords         string                     `json:"custom_words,omitempty"`
+	TotalEpisode        int                        `json:"total_episode,omitempty"`
+	ManualTotalEpisode  bool                       `json:"manual_total_episode,omitempty"`
+	StartEpisode        int                        `json:"start_episode,omitempty"`
+	LackEpisode         int                        `json:"lack_episode"`
+	State               string                     `json:"state"` // N | R | P | S | H
+	Username            string                     `json:"username,omitempty"`
+	Sites               []int64                    `json:"sites,omitempty"`
+	Downloader          string                     `json:"downloader,omitempty"`
+	SavePath            string                     `json:"save_path,omitempty"`
+	FilterGroups        []string                   `json:"filter_groups,omitempty"`
+	Include             string                     `json:"include,omitempty"`
+	Exclude             string                     `json:"exclude,omitempty"`
+	Quality             string                     `json:"quality,omitempty"`
+	Resolution          string                     `json:"resolution,omitempty"`
+	Effect              string                     `json:"effect,omitempty"`
+	ReleaseGroup        string                     `json:"release_group,omitempty"`
+	EpisodeOffset       string                     `json:"episode_offset,omitempty"`
+	TargetStorage       string                     `json:"target_storage,omitempty"`
+	BestVersion         bool                       `json:"best_version"`
+	BestVersionFull     bool                       `json:"best_version_full"`
+	HoldForBestVersion  bool                       `json:"hold_for_best_version"`  // 完结转洗版待机开关（可同步存 note 兼容旧列）
+	ReplaceOldOnUpgrade bool                       `json:"replace_old_on_upgrade"` // 洗版自动替旧开关（同步存 note 兼容旧列）
+	UpgradeMinDelta     int                        `json:"upgrade_min_delta,omitempty"`
+	CurrentPriority     int                        `json:"current_priority,omitempty"`
+	EpisodePriority     map[string]int             `json:"episode_priority,omitempty"`
+	VersionMode         string                     `json:"version_mode,omitempty"` // any | all
+	VersionRules        []VersionRule              `json:"version_rules,omitempty"`
 	VersionProgress     map[string]VersionProgress `json:"version_progress,omitempty"`
-	IncludeVariants     bool                      `json:"include_variants"`
-	IncludeVariantTypes []string                  `json:"include_variant_types,omitempty"`
-	EpisodeGroup        *string                   `json:"episode_group"` // 可空三态：nil 未设置 / "" 显式清空 / "id" 锁定
-	SkipLibraryCheck    bool                      `json:"skip_library_check"`
-	SearchIMDBID        bool                      `json:"search_imdbid"`
-	MediaCategory       string                    `json:"media_category,omitempty"`
-	BackfillOnFirstDL   bool                      `json:"backfill_on_first_download"`
-	MissingEpisodes     map[string][]int          `json:"missing_episodes,omitempty"` // 季号字符串 -> 缺集列表（写前自动清理空键）
-	CompletedEpisodes   []int                     `json:"completed_episodes,omitempty"`
-	CompletedVariants   map[string][]int          `json:"completed_variants,omitempty"` // 衍生变体名（如 Pure/Plus/Special）-> 已入库集号（零改表落盘 note，不扣正片进度）
-	ExistingRelPaths    map[int]string            `json:"existing_rel_paths,omitempty"` // 集号 -> MediaRelPath（电影用 0）供真实 MediaInfo 洗版
-	DecisionSummary     *SubscribeDecisionHistory `json:"decision_summary,omitempty"`
-	Note                map[string]any            `json:"note,omitempty"`
-	UserNote            string                    `json:"user_note,omitempty"`
-	InFlightEpisodes    []int                     `json:"in_flight_episodes,omitempty"`
-	SearchStatus        string                    `json:"search_status,omitempty"` // "" | "queued" | "running"（运行期内存态，不落库）
-	Date                string                    `json:"date,omitempty"`
-	LastUpdate          string                    `json:"last_update,omitempty"`
+	IncludeVariants     bool                       `json:"include_variants"`
+	IncludeVariantTypes []string                   `json:"include_variant_types,omitempty"`
+	EpisodeGroup        *string                    `json:"episode_group"` // 可空三态：nil 未设置 / "" 显式清空 / "id" 锁定
+	SkipLibraryCheck    bool                       `json:"skip_library_check"`
+	SearchIMDBID        bool                       `json:"search_imdbid"`
+	MediaCategory       string                     `json:"media_category,omitempty"`
+	BackfillOnFirstDL   bool                       `json:"backfill_on_first_download"`
+	MissingEpisodes     map[string][]int           `json:"missing_episodes,omitempty"` // 季号字符串 -> 缺集列表（写前自动清理空键）
+	CompletedEpisodes   []int                      `json:"completed_episodes,omitempty"`
+	CompletedVariants   map[string][]int           `json:"completed_variants,omitempty"` // 衍生变体名（如 Pure/Plus/Special）-> 已入库集号（零改表落盘 note，不扣正片进度）
+	ExistingRelPaths    map[int]string             `json:"existing_rel_paths,omitempty"` // 集号 -> MediaRelPath（电影用 0）供真实 MediaInfo 洗版
+	DecisionSummary     *SubscribeDecisionHistory  `json:"decision_summary,omitempty"`
+	Note                map[string]any             `json:"note,omitempty"`
+	UserNote            string                     `json:"user_note,omitempty"`
+	InFlightEpisodes    []int                      `json:"in_flight_episodes,omitempty"`
+	SearchStatus        string                     `json:"search_status,omitempty"` // "" | "queued" | "running"（运行期内存态，不落库）
+	Date                string                     `json:"date,omitempty"`
+	LastUpdate          string                     `json:"last_update,omitempty"`
 }
 
 // NormalizeSubscribeMediaIdentity 按权威外部标识归一化并回填订阅记录的 MediaSource / MediaID。
@@ -330,7 +330,7 @@ func NormalizeSubscribeMediaIdentity(sub *SubscribeRecord) {
 type EpisodeLeaseKey struct {
 	SubscribeID int64
 	Season      int
-	Episode     int    // 电影为 0
+	Episode     int // 电影为 0
 	VersionID   string
 	Variant     string // "" 表示正片；"Pure"/"Plus"/"Special" 等表示衍生内容
 }
@@ -373,21 +373,21 @@ type DownloadFailureRecord struct {
 // SubscribeCategoryRule 表示二级分类自动填充的订阅默认规则（SubscribeCategoryRules）。
 // 与原版 MoviePilot-Neo schema 100% 对齐，同时向下兼容旧 media_type / category 字段。
 type SubscribeCategoryRule struct {
-	ID           string   `json:"id,omitempty"`
-	Enabled      *bool    `json:"enabled,omitempty"`
-	Type         string   `json:"type,omitempty"`
-	MediaType    string   `json:"media_type,omitempty"`
-	Categories   []string `json:"categories,omitempty"`
-	Category     string   `json:"category,omitempty"`
-	Resolution   string   `json:"resolution,omitempty"`
-	Quality      string   `json:"quality,omitempty"`
-	Effect       string   `json:"effect,omitempty"`
-	Include      string   `json:"include,omitempty"`
-	Exclude      string   `json:"exclude,omitempty"`
-	Sites        []int64  `json:"sites,omitempty"`
-	FilterGroups []string `json:"filter_groups,omitempty"`
-	Downloader   string   `json:"downloader,omitempty"`
-	SavePath     string   `json:"save_path,omitempty"`
+	ID                  string   `json:"id,omitempty"`
+	Enabled             *bool    `json:"enabled,omitempty"`
+	Type                string   `json:"type,omitempty"`
+	MediaType           string   `json:"media_type,omitempty"`
+	Categories          []string `json:"categories,omitempty"`
+	Category            string   `json:"category,omitempty"`
+	Resolution          string   `json:"resolution,omitempty"`
+	Quality             string   `json:"quality,omitempty"`
+	Effect              string   `json:"effect,omitempty"`
+	Include             string   `json:"include,omitempty"`
+	Exclude             string   `json:"exclude,omitempty"`
+	Sites               []int64  `json:"sites,omitempty"`
+	FilterGroups        []string `json:"filter_groups,omitempty"`
+	Downloader          string   `json:"downloader,omitempty"`
+	SavePath            string   `json:"save_path,omitempty"`
 	BestVersion         bool     `json:"best_version,omitempty"`
 	HoldForBest         bool     `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade bool     `json:"replace_old_on_upgrade,omitempty"`
@@ -395,26 +395,26 @@ type SubscribeCategoryRule struct {
 
 // SubscribeFormPreset 为前端「5 项极简首屏表单 + 番剧剧集组智能提示」提供预填数据。
 type SubscribeFormPreset struct {
-	Season             int              `json:"season"`
-	Resolution         string           `json:"resolution,omitempty"`
-	Quality            string           `json:"quality,omitempty"`
-	Effect             string           `json:"effect,omitempty"`
-	Include            string           `json:"include,omitempty"`
-	Exclude            string           `json:"exclude,omitempty"`
-	Sites              []int64          `json:"sites,omitempty"`
-	FilterGroups       []string         `json:"filter_groups"`
+	Season              int              `json:"season"`
+	Resolution          string           `json:"resolution,omitempty"`
+	Quality             string           `json:"quality,omitempty"`
+	Effect              string           `json:"effect,omitempty"`
+	Include             string           `json:"include,omitempty"`
+	Exclude             string           `json:"exclude,omitempty"`
+	Sites               []int64          `json:"sites,omitempty"`
+	FilterGroups        []string         `json:"filter_groups"`
 	BestVersion         bool             `json:"best_version"`
 	HoldForBestVersion  bool             `json:"hold_for_best_version"`
 	ReplaceOldOnUpgrade bool             `json:"replace_old_on_upgrade"`
 	SavePath            string           `json:"save_path"`
-	Downloader         string           `json:"downloader"`
-	Note               string           `json:"note"`
-	EpisodeGroupHint   EpisodeGroupHint `json:"episode_group_hint"`
+	Downloader          string           `json:"downloader"`
+	Note                string           `json:"note"`
+	EpisodeGroupHint    EpisodeGroupHint `json:"episode_group_hint"`
 }
 
 // BroadcastScheduleEpisode 描述订阅剧集在未来播出日历中的单集排期信息。
 type BroadcastScheduleEpisode struct {
-	Date    string `json:"date"`           // YYYY-MM-DD（本地时区）
+	Date    string `json:"date"` // YYYY-MM-DD（本地时区）
 	Season  int    `json:"season"`
 	Episode int    `json:"episode"`
 	Name    string `json:"name,omitempty"` // 单集标题（TMDB/Bangumi）
@@ -457,16 +457,17 @@ type LibraryChecker interface {
 
 // SubscribeChainDeps 汇总订阅闭环全部注入依赖。
 type SubscribeChainDeps struct {
-	Repo                  SubscribeRepository
-	Dispatcher            SubscribeDownloadDispatcher
-	SearchChain           *SearchChain
-	MediaChain            *MediaChain
-	LibraryChecker        LibraryChecker
-	Recognizer            domain.MediaRecognizer
-	Filter                domain.TorrentFilter
-	StrmStore             domain.StrmMetaStore
-	PluginHooks           domain.PluginHookInvoker
-	Events                domain.EventPublisher
+	Repo                   SubscribeRepository
+	Dispatcher             SubscribeDownloadDispatcher
+	SearchChain            *SearchChain
+	MediaChain             *MediaChain
+	LibraryChecker         LibraryChecker
+	Recognizer             domain.MediaRecognizer
+	Filter                 domain.TorrentFilter
+	StrmStore              domain.StrmMetaStore
+	PluginHooks            domain.PluginHookInvoker
+	MediaCorrectionHooks   domain.MediaCorrectionHookInvoker
+	Events                 domain.EventPublisher
 	SubLock                *keylock.SubscribeLock
 	SubChecker             ExternalSubtitleChecker
 	DetailSubtitleFetcher  func(ctx context.Context, tor domain.TorrentInfo) (string, error)
@@ -475,9 +476,9 @@ type SubscribeChainDeps struct {
 	CategoryRulesProvider  func(ctx context.Context) []SubscribeCategoryRule
 	BackfillFieldsProvider func(ctx context.Context) []string
 	StalledThreshold       time.Duration
-	Location         *time.Location // 播出日历所用本地时区（默认 time.Local，消除 UTC 8 小时错位）
-	NowFunc          func() time.Time
-	Logger           *slog.Logger
+	Location               *time.Location // 播出日历所用本地时区（默认 time.Local，消除 UTC 8 小时错位）
+	NowFunc                func() time.Time
+	Logger                 *slog.Logger
 }
 
 type rawCandidateURL struct {
@@ -3102,6 +3103,9 @@ func (c *SubscribeChain) ExecuteSubscribeSearch(
 		if !blacklisted && c.deps.Recognizer != nil && (parsed == nil || hasSubCustomWords) {
 			parsed = c.parseCandidate(ctx, cand.Torrent, sub)
 		}
+		if !blacklisted {
+			parsed = c.correctCandidateParsed(ctx, parsed, cand.Torrent, sub)
+		}
 		preCands[idx] = preEvaluatedCand{
 			idx:         idx,
 			item:        cand,
@@ -5194,6 +5198,7 @@ func (c *SubscribeChain) ProcessRSSBatchWithSubs(ctx context.Context, torrents [
 						candParsed = ent.parsed
 					}
 				}
+				candParsed = c.correctCandidateParsed(ctx, candParsed, ent.torrent, sub)
 				if matched, decided, _ := indexer.MatchTorrentTMDB(ent.torrent, candParsed, sub.TMDBID, sub.Type); decided && !matched {
 					missedIdx = append(missedIdx, i)
 					continue
@@ -5230,6 +5235,7 @@ func (c *SubscribeChain) ProcessRSSBatchWithSubs(ctx context.Context, torrents [
 						candParsed = ent.parsed
 					}
 				}
+				candParsed = c.correctCandidateParsed(ctx, candParsed, ent.torrent, sub)
 				entryMatchedAny[i] = true
 				matching = append(matching, indexer.SearchResultItem{Torrent: ent.torrent, Parsed: candParsed})
 				matchingFPs = append(matchingFPs, ent.fp)
@@ -5252,6 +5258,7 @@ func (c *SubscribeChain) ProcessRSSBatchWithSubs(ctx context.Context, torrents [
 				}
 				candParsed = ent.parsed
 			}
+			candParsed = c.correctCandidateParsed(ctx, candParsed, ent.torrent, sub)
 			candItem := indexer.SearchResultItem{Torrent: ent.torrent, Parsed: candParsed}
 			var parsedNames []string
 			if useCustomParsed {
@@ -5345,8 +5352,8 @@ func (c *SubscribeChain) ProcessRSSBatchWithSubs(ctx context.Context, torrents [
 		}
 		close(jobs)
 		var (
-			wg    sync.WaitGroup
-			dlMu  sync.Mutex
+			wg   sync.WaitGroup
+			dlMu sync.Mutex
 		)
 		for i := 0; i < workers; i++ {
 			wg.Add(1)
@@ -7343,17 +7350,17 @@ func buildEffectiveVersionPlans(sub *SubscribeRecord, targetEpisodes []int) []ef
 		}
 		return []effectiveVersionPlan{
 			{
-				VersionID:       "default",
-				RuleName:        "default",
-				MultiVersion:    false,
-				EffectiveSub:    sub,
-				ProfileName:     profileName,
-				Sites:           sub.Sites,
-				Downloader:      sub.Downloader,
-				SavePath:        sub.SavePath,
-				BestVersion:     sub.BestVersion,
-				BestVersionFull: sub.BestVersionFull,
-				HoldForBest:     sub.HoldForBestVersion,
+				VersionID:         "default",
+				RuleName:          "default",
+				MultiVersion:      false,
+				EffectiveSub:      sub,
+				ProfileName:       profileName,
+				Sites:             sub.Sites,
+				Downloader:        sub.Downloader,
+				SavePath:          sub.SavePath,
+				BestVersion:       sub.BestVersion,
+				BestVersionFull:   sub.BestVersionFull,
+				HoldForBest:       sub.HoldForBestVersion,
 				UpgradeMinDelta:   sub.UpgradeMinDelta,
 				MissingSet:        intSliceToSet(targetEpisodes),
 				CompletedSet:      intSliceToSet(sub.CompletedEpisodes),
@@ -7483,17 +7490,17 @@ func buildEffectiveVersionPlans(sub *SubscribeRecord, targetEpisodes []int) []ef
 		}
 
 		plans = append(plans, effectiveVersionPlan{
-			VersionID:       vid,
-			RuleName:        firstNonEmptyStr(rule.Name, vid),
-			MultiVersion:    true,
-			EffectiveSub:    &eff,
-			ProfileName:     profileName,
-			Sites:           eff.Sites,
-			Downloader:      eff.Downloader,
-			SavePath:        eff.SavePath,
-			BestVersion:     eff.BestVersion,
-			BestVersionFull: eff.BestVersionFull,
-			HoldForBest:     eff.HoldForBestVersion,
+			VersionID:         vid,
+			RuleName:          firstNonEmptyStr(rule.Name, vid),
+			MultiVersion:      true,
+			EffectiveSub:      &eff,
+			ProfileName:       profileName,
+			Sites:             eff.Sites,
+			Downloader:        eff.Downloader,
+			SavePath:          eff.SavePath,
+			BestVersion:       eff.BestVersion,
+			BestVersionFull:   eff.BestVersionFull,
+			HoldForBest:       eff.HoldForBestVersion,
 			UpgradeMinDelta:   eff.UpgradeMinDelta,
 			MissingSet:        vMissingSet,
 			CompletedSet:      vCompletedSet,
@@ -8061,6 +8068,15 @@ func parseSubscribeCustomWords(raw string) []string {
 	return out
 }
 
+func (c *SubscribeChain) correctCandidateParsed(ctx context.Context, pm *domain.ParsedMedia, tor domain.TorrentInfo, sub *SubscribeRecord) *domain.ParsedMedia {
+	if pm == nil || sub == nil {
+		return pm
+	}
+	cp := *pm
+	domain.ApplyMediaCorrection(ctx, c.deps.MediaCorrectionHooks, &cp, &domain.MediaInfo{TMDBID: sub.TMDBID, Type: sub.Type}, "subscribe", tor.Title, tor.Description, tor.PubDate, nil)
+	return &cp
+}
+
 func (c *SubscribeChain) parseCandidate(ctx context.Context, tor domain.TorrentInfo, sub *SubscribeRecord) *domain.ParsedMedia {
 	if c == nil || c.deps.Recognizer == nil {
 		return nil
@@ -8069,22 +8085,23 @@ func (c *SubscribeChain) parseCandidate(ctx context.Context, tor domain.TorrentI
 	if sub != nil {
 		extraWords = parseSubscribeCustomWords(sub.CustomWords)
 	}
+	finish := func(pm *domain.ParsedMedia) *domain.ParsedMedia { return c.correctCandidateParsed(ctx, pm, tor, sub) }
 	if len(extraWords) > 0 {
 		if ext, ok := c.deps.Recognizer.(labelAndWordRecognizer); ok {
 			if pm, err := ext.ParseWithExtra(ctx, tor.Title, tor.Description, tor.Labels, extraWords); err == nil && pm != nil {
-				return pm
+				return finish(pm)
 			}
 		}
 	}
 	if len(tor.Labels) > 0 {
 		if lr, ok := c.deps.Recognizer.(labelRecognizer); ok {
 			if pm, err := lr.ParseWithLabels(ctx, tor.Title, tor.Description, tor.Labels); err == nil && pm != nil {
-				return pm
+				return finish(pm)
 			}
 		}
 	}
 	pm, _ := c.deps.Recognizer.Parse(ctx, tor.Title, tor.Description, nil, false)
-	return pm
+	return finish(pm)
 }
 
 func extractCustomWordTargetAliases(raw string) []string {
@@ -8237,10 +8254,16 @@ func extractCandidateEpisodesForTorrent(sub *SubscribeRecord, tor domain.Torrent
 		return out, isPack
 	}
 	if parsed.BeginEpisode != nil {
-		start := *parsed.BeginEpisode
-		end := start
-		if parsed.EndEpisode != nil && *parsed.EndEpisode >= start {
-			end = *parsed.EndEpisode
+		targetSeason := sub.Season
+		if parsed.BeginSeason == nil || parsed.EndSeason == nil || *parsed.EndSeason == *parsed.BeginSeason {
+			targetSeason = 1
+			if parsed.BeginSeason != nil {
+				targetSeason = *parsed.BeginSeason
+			}
+		}
+		start, end, ok := domain.MediaEpisodeRangeForSeason(parsed, targetSeason, sub.TotalEpisode)
+		if !ok {
+			return nil, false
 		}
 		out := make([]int, 0, end-start+1)
 		for ep := start; ep <= end; ep++ {

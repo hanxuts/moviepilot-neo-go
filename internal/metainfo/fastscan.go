@@ -341,16 +341,16 @@ func extractTechSpecsFast(scope string, ev *dialectEvidence) {
 	}
 	var (
 		hasUHD, hasBluRay, hasRemux, hasDIY, hasHybrid, hasRepack, hasProper, hasWEB, hasBD bool
-		has10BitToken                                                                        bool
-		hasAudioHint, hasMultiAudioHint                                              bool
-		firstAudioPos                                                                = -1
-		firstPixPos                                                                  = -1
-		firstPixVal                                                                  string
-		firstPlatformPos                                                             = -1
-		firstPlatformVal                                                             string
-		firstNonUpperCRPos                                                           = -1
-		effects                                                                      [6]string
-		effectCount                                                                  int
+		has10BitToken                                                                       bool
+		hasAudioHint, hasMultiAudioHint                                                     bool
+		firstAudioPos                                                                       = -1
+		firstPixPos                                                                         = -1
+		firstPixVal                                                                         string
+		firstPlatformPos                                                                    = -1
+		firstPlatformVal                                                                    string
+		firstNonUpperCRPos                                                                  = -1
+		effects                                                                             [6]string
+		effectCount                                                                         int
 	)
 
 	addEffect := func(e string) {
@@ -1376,6 +1376,8 @@ type sxxExxFastMatch struct {
 	E1Val     int
 	E2Val     int
 	HasE2     bool
+	S2Val     int
+	HasS2     bool
 	IsDecimal bool
 }
 
@@ -1472,13 +1474,17 @@ func findSxxExxFast(s string) (sxxExxFastMatch, bool) {
 			for q < n && s[q] == ' ' {
 				q++
 			}
-			// 可选 S\d{1,4}[\s._\-]?
+			// 可选 S\d{1,4}[\s._\-]?（跨季区间终点，如 S01E11-S02E02）
+			hasS2R, s2R := false, 0
 			if q < n && (s[q] == 'S' || s[q] == 's') {
 				qs := q + 1
 				for qs < n && qs-(q+1) < 4 && s[qs] >= '0' && s[qs] <= '9' {
 					qs++
 				}
 				if qs > q+1 {
+					if v, ok := parseSmallPositiveInt(s[q+1 : qs]); ok {
+						hasS2R, s2R = true, v
+					}
 					q = qs
 					if q < n && (s[q] == ' ' || s[q] == '.' || s[q] == '_' || s[q] == '-') {
 						q++
@@ -1521,6 +1527,9 @@ func findSxxExxFast(s string) (sxxExxFastMatch, bool) {
 							if explicitE || (e2Val >= res.E1Val && e2Val <= 999 && !(e2Val >= 1900 && e2Val <= 2099) && !isPixNumericFast(rawE2)) {
 								res.E2Val = e2Val
 								res.HasE2 = true
+								if hasS2R && s2R > res.SVal {
+									res.S2Val, res.HasS2 = s2R, true
+								}
 								res.End = q
 							}
 						}

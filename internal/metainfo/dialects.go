@@ -57,31 +57,31 @@ type dialectEvidence struct {
 
 var (
 	// 季集与技术锚点正则（编译期预建，零回溯）
-	reSxxExxRange = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:S\d{1,4})?S(\d{1,4})[\s._\-]{0,4}EP?(\d{1,4})(?:\s*[-~～–—+]\s*(?:S\d{1,4}[\s._\-]{0,4})?EP?(\d{1,4}))?(?:$|[^0-9])`)
-	reDiscreteEps = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(S(\d{1,4}))?((?:EP?\d{1,4}){2,})(?:$|[^A-Za-z0-9])`)
-	reSingleEpTok = regexp.MustCompile(`(?i)EP?(\d{1,4})`)
-	reSxxRange    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,4})\s*[-~～–—+]\s*S?(\d{1,4})(?:$|[^A-Za-z0-9])`)
-	reSxxOnly     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,4})(?:$|[^A-Za-z0-9])`)
-	reSeasonWord  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Season|Series)[\s._\-]*(\d{1,2})(?:\s*[-~～–—]\s*(\d{1,2}))?(?:$|[^A-Za-z0-9])`)
-	reOrdinalSeas = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(\d{1,2})(?:st|nd|rd|th)[\s._\-]+Season(?:$|[^A-Za-z0-9])`)
+	reSxxExxRange         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:S\d{1,4})?S(\d{1,4})[\s._\-]{0,4}EP?(\d{1,4})(?:\s*[-~～–—+]\s*(?:S\d{1,4}[\s._\-]{0,4})?EP?(\d{1,4}))?(?:$|[^0-9])`)
+	reDiscreteEps         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(S(\d{1,4}))?((?:EP?\d{1,4}){2,})(?:$|[^A-Za-z0-9])`)
+	reSingleEpTok         = regexp.MustCompile(`(?i)EP?(\d{1,4})`)
+	reSxxRange            = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,4})\s*[-~～–—+]\s*S?(\d{1,4})(?:$|[^A-Za-z0-9])`)
+	reSxxOnly             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,4})(?:$|[^A-Za-z0-9])`)
+	reSeasonWord          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Season|Series)[\s._\-]*(\d{1,2})(?:\s*[-~～–—]\s*(\d{1,2}))?(?:$|[^A-Za-z0-9])`)
+	reOrdinalSeas         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(\d{1,2})(?:st|nd|rd|th)[\s._\-]+Season(?:$|[^A-Za-z0-9])`)
 	reEpOnlyRange         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])EP?(\d{1,4})(?:\s*[-~～–—+]\s*(?:EP?)?(\d{1,4}))?(?:$|[^0-9A-Za-z])`)
 	reLeadingEpOnlyPrefix = regexp.MustCompile(`(?i)^(?:EP?(\d{1,4})(?:\s*[-~～–—+]\s*(?:EP?)?\d{1,4})?|Episode[\s._-]+(\d{1,4}))(?:$|[\s._\-])`)
-	rePostSeasEpRng = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S\d{1,4}[\s._]+0*(\d{1,3})\s*[-~～–—]\s*0*(\d{1,3})(?:$|[^0-9A-Za-z])`)
-	reEpisodeWord = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])Episode[\s._\-]+(\d{1,4})(?:$|[^0-9])`)
-	reHashEpisode = regexp.MustCompile(`(?:^|\s)#(\d{1,4})(?:$|[\s.\[(])`)
-	reSeasonDisc  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._\-]?D(0?[1-9]\d?)(?:$|[^A-Za-z0-9])`)
-	rePartToken   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(Part|CD|DVD|Disk|Disc)[\s._\-]*([0-9]{1,2}|[ABC]|I{1,3})(?:$|[^A-Za-z0-9])`)
-	reDateYMD     = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})[._\-](\d{2})[._\-](\d{2})(?:$|[^0-9])`)
-	reYear4       = regexp.MustCompile(`(?:^|[^0-9A-Za-z])((?:189\d|19\d{2}|20[0-3]\d))(?:$|[^0-9A-Za-z])`)
-	reYearInParen = regexp.MustCompile(`[\(（]((?:189\d|19\d{2}|20[0-3]\d))[\)）]`)
-	reYearRange   = regexp.MustCompile(`(?:^|[\s.(\[【])((?:19|20)\d{2})-((?:19|20)\d{2})(?:$|[\s.)\]】])`)
-	reMovieColl   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Trilogy|Quadrilogy|Pentalogy|Anthology|Collection|Saga|Complete[\s._\-]+(?:Collection|Boxset|Set)|\d+[\s._\-]*Films?)(?:$|[^A-Za-z0-9])|三部曲|系列合集|电影合集|電影合集`)
-	reFPS         = regexp.MustCompile(`(?i)(?:^|[^0-9A-Za-z])(\d{2,3})[\s._\-]*fps(?:$|[^A-Za-z0-9])|(\d{2,3})\s*帧`)
-	reVideoBit    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:(8|10|12|16)[\s._\-]*bits?|(?:Ma|Hi)(8|10|12)p?)(?:$|[^A-Za-z0-9])`)
-	reDecimalEp   = regexp.MustCompile(`(?i)(?:(?:^|[^A-Za-z0-9])(?:S\d{1,2}\s*)?EP?0*(\d{1,4})\.([1-9]\d?)|(?:[\s]\-\s*|[\[【])0*(\d{1,4})\.(5)|第\s*0*(\d{1,4})\.([1-9]\d?)\s*[集话話期])(?:$|[\s_\-\]】)）]|\.(?:mkv|mp4|ts|m2ts|avi|mov|wmv|flv|webm|strm|ass|srt))`)
-	reSpecialTag         = regexp.MustCompile(`(?i)(?:(?:\s+-\s+|[\[【]\s*)(SP\d{0,3}|OVA\d{0,3}|OAD\d{0,3}|OAV\d{0,3}|NCOP\d{0,3}|NCED\d{0,3})|[\s._]+((?:SP|OVA|OAD|OAV)\d{1,3}))(?:\s*[\]】]|$|[\s._\-\[【(（])`)
-	reSpecialNumberedTag = regexp.MustCompile(`(?i)(?:^|[\s._\-])((?:SP|OVA|OAD|OAV)\d{1,3})(?:$|[\s._\-\[【(（\]】])`)
-	reSeVersion   = regexp.MustCompile(`(?i)(S\d{1,4}E\d{1,4})[\s._\-]?v\d{1,2}(?:$|[^A-Za-z0-9])`)
+	rePostSeasEpRng       = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S\d{1,4}[\s._]+0*(\d{1,3})\s*[-~～–—]\s*0*(\d{1,3})(?:$|[^0-9A-Za-z])`)
+	reEpisodeWord         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])Episode[\s._\-]+(\d{1,4})(?:$|[^0-9])`)
+	reHashEpisode         = regexp.MustCompile(`(?:^|\s)#(\d{1,4})(?:$|[\s.\[(])`)
+	reSeasonDisc          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._\-]?D(0?[1-9]\d?)(?:$|[^A-Za-z0-9])`)
+	rePartToken           = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(Part|CD|DVD|Disk|Disc)[\s._\-]*([0-9]{1,2}|[ABC]|I{1,3})(?:$|[^A-Za-z0-9])`)
+	reDateYMD             = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})[._\-](\d{2})[._\-](\d{2})(?:$|[^0-9])`)
+	reYear4               = regexp.MustCompile(`(?:^|[^0-9A-Za-z])((?:189\d|19\d{2}|20[0-3]\d))(?:$|[^0-9A-Za-z])`)
+	reYearInParen         = regexp.MustCompile(`[\(（]((?:189\d|19\d{2}|20[0-3]\d))[\)）]`)
+	reYearRange           = regexp.MustCompile(`(?:^|[\s.(\[【])((?:19|20)\d{2})-((?:19|20)\d{2})(?:$|[\s.)\]】])`)
+	reMovieColl           = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Trilogy|Quadrilogy|Pentalogy|Anthology|Collection|Saga|Complete[\s._\-]+(?:Collection|Boxset|Set)|\d+[\s._\-]*Films?)(?:$|[^A-Za-z0-9])|三部曲|系列合集|电影合集|電影合集`)
+	reFPS                 = regexp.MustCompile(`(?i)(?:^|[^0-9A-Za-z])(\d{2,3})[\s._\-]*fps(?:$|[^A-Za-z0-9])|(\d{2,3})\s*帧`)
+	reVideoBit            = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:(8|10|12|16)[\s._\-]*bits?|(?:Ma|Hi)(8|10|12)p?)(?:$|[^A-Za-z0-9])`)
+	reDecimalEp           = regexp.MustCompile(`(?i)(?:(?:^|[^A-Za-z0-9])(?:S\d{1,2}\s*)?EP?0*(\d{1,4})\.([1-9]\d?)|(?:[\s]\-\s*|[\[【])0*(\d{1,4})\.(5)|第\s*0*(\d{1,4})\.([1-9]\d?)\s*[集话話期])(?:$|[\s_\-\]】)）]|\.(?:mkv|mp4|ts|m2ts|avi|mov|wmv|flv|webm|strm|ass|srt))`)
+	reSpecialTag          = regexp.MustCompile(`(?i)(?:(?:\s+-\s+|[\[【]\s*)(SP\d{0,3}|OVA\d{0,3}|OAD\d{0,3}|OAV\d{0,3}|NCOP\d{0,3}|NCED\d{0,3})|[\s._]+((?:SP|OVA|OAD|OAV)\d{1,3}))(?:\s*[\]】]|$|[\s._\-\[【(（])`)
+	reSpecialNumberedTag  = regexp.MustCompile(`(?i)(?:^|[\s._\-])((?:SP|OVA|OAD|OAV)\d{1,3})(?:$|[\s._\-\[【(（\]】])`)
+	reSeVersion           = regexp.MustCompile(`(?i)(S\d{1,4}E\d{1,4})[\s._\-]?v\d{1,2}(?:$|[^A-Za-z0-9])`)
 
 	// 预编译原函数内联正则（避免每条样本重编译）
 	reSceneAKA             = regexp.MustCompile(`(?i)[\s._]+AKA[\s._]+`)
@@ -118,17 +118,17 @@ var (
 	reWxHResolution        = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{3,4})x(\d{3,4})(?:$|[^0-9])`)
 
 	// 中文季集正则（支持 `^` 零分配首部锚点，无需构造 `" "+s+" "` 临时串）
-	reCNSeason       = regexp.MustCompile(`(?:^|第|[\s\[【])\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*(?:季?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*)?季`)
-	reCNSeasonAll    = regexp.MustCompile(`[全共]\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*季`)
-	reCNFinalSeason  = regexp.MustCompile(`(?i)最[终終]季|(?:^|[^A-Za-z0-9])Final[\s._\-]+Season(?:$|[^A-Za-z0-9])`)
-	reCNEpisode      = regexp.MustCompile(`(?:^|第|[\s\[【])\s*(?:EP?)?([0-9一二三四五六七八九十百零两兩〇]+)\s*(?:[集话話期幕]?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*)?([集话話期幕])`)
-	reCNJPPeriod     = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*(?:期?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*)?期`)
-	reCNEpisodeAll   = regexp.MustCompile(`([0-9一二三四五六七八九十百零两兩〇]+)\s*集\s*全|[全共]\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*[集话話期幕]`)
-	reCNDatePeriod   = regexp.MustCompile(`((?:19|20)\d{6})\s*期`)
-	reCNPartAfterEp  = regexp.MustCompile(`第\s*[0-9一二三四五六七八九十百零两兩〇]+\s*[期集话話幕]\s*(?:[（(\[【]\s*([上中下])\s*[）)\]】]|([上中下])(?:[集篇部])?)`)
-	reRangeFin       = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*(?:(?:Fin|End)(?:$|[^A-Za-z0-9])|完[结結])`)
-	reBracketEpPack  = regexp.MustCompile(`(?i)[\[【]\s*(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*(?:Fin|End|完[结結]|合集|全集)?(?:\s*\+\s*(?:OVA|OAD|SP|特典|番外|剧场版|劇場版)(?:x\d+)?)?\s*[\]】]`)
-	rePlusBonusPack  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9\-])(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*\+\s*(?:SP|OVA|OAD|OAV|NCOP|NCED|特典|番外|剧场版|劇場版)(?:x\d+)?`)
+	reCNSeason            = regexp.MustCompile(`(?:^|第|[\s\[【])\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*(?:季?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*)?季`)
+	reCNSeasonAll         = regexp.MustCompile(`[全共]\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*季`)
+	reCNFinalSeason       = regexp.MustCompile(`(?i)最[终終]季|(?:^|[^A-Za-z0-9])Final[\s._\-]+Season(?:$|[^A-Za-z0-9])`)
+	reCNEpisode           = regexp.MustCompile(`(?:^|第|[\s\[【])\s*(?:EP?)?([0-9一二三四五六七八九十百零两兩〇]+)\s*(?:[集话話期幕]?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*)?([集话話期幕])`)
+	reCNJPPeriod          = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*(?:期?\s*[-~～–—至]\s*第?\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*)?期`)
+	reCNEpisodeAll        = regexp.MustCompile(`([0-9一二三四五六七八九十百零两兩〇]+)\s*集\s*全|[全共]\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*[集话話期幕]`)
+	reCNDatePeriod        = regexp.MustCompile(`((?:19|20)\d{6})\s*期`)
+	reCNPartAfterEp       = regexp.MustCompile(`第\s*[0-9一二三四五六七八九十百零两兩〇]+\s*[期集话話幕]\s*(?:[（(\[【]\s*([上中下])\s*[）)\]】]|([上中下])(?:[集篇部])?)`)
+	reRangeFin            = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*(?:(?:Fin|End)(?:$|[^A-Za-z0-9])|完[结結])`)
+	reBracketEpPack       = regexp.MustCompile(`(?i)[\[【]\s*(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*(?:Fin|End|完[结結]|合集|全集)?(?:\s*\+\s*(?:OVA|OAD|SP|特典|番外|剧场版|劇場版)(?:x\d+)?)?\s*[\]】]`)
+	rePlusBonusPack       = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9\-])(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*\+\s*(?:SP|OVA|OAD|OAV|NCOP|NCED|特典|番外|剧场版|劇場版)(?:x\d+)?`)
 	reBracketEpOne        = regexp.MustCompile(`(?i)^(?:EP?0*(\d{1,4})(?:v\d{1,2})?(?:[\s._\-]*(?:Fin|End|完[结結]|合集|全集))?|(?:TV\s+)?0*(\d{1,4})(?:v\d{1,2})?(?:[\s._\-]*(?:Fin|End|完[结結]))?)$`)
 	reBracketEpRange      = regexp.MustCompile(`(?i)^(?:EP?|TV\s+)?0*(\d{1,4})\s*[-~～–—至]\s*(?:EP?)?0*(\d{1,4})(?:v\d{1,2})?(?:[\s._\-]*(?:Fin|End|完[结結]|合集|全集))?$`)
 	reDashAnimeEp         = regexp.MustCompile(`(?i)\s+-\s+(?:EP?)?0*(\d{1,4})(?:v\d{1,2})?(?:\s*[-~～–—]\s*(?:EP?)?0*(\d{1,4})(?:v\d{1,2})?)?(?:[\s._\-]*(?:Fin|End|完[结結]))?(?:\s+|[\[【(（]|$)`)
@@ -826,6 +826,28 @@ func splitMixedCNEN(s string) (string, string) {
 	return strings.TrimSpace(s), ""
 }
 
+func applyFastSxxExxEnd(ev *dialectEvidence, m sxxExxFastMatch, e1Val int, rejectSecond func(int) bool) {
+	ev.TotalEpisode = 1
+	if !m.HasE2 || m.IsDecimal {
+		return
+	}
+	if rejectSecond != nil && rejectSecond(m.E2Val) {
+		return
+	}
+	if m.HasS2 && m.S2Val > m.SVal {
+		s2, e2 := m.S2Val, m.E2Val
+		ev.EndSeason, ev.EndEpisode = &s2, &e2
+		ev.TotalSeason = s2 - m.SVal + 1
+		ev.TotalEpisode = 0
+		return
+	}
+	if m.E2Val >= e1Val {
+		e2 := m.E2Val
+		ev.EndEpisode = &e2
+		ev.TotalEpisode = e2 - e1Val + 1
+	}
+}
+
 func extractSeasonEpisodeFromScene(full, scope string, ev *dialectEvidence) {
 	// 检查小数集（S01E13.5 等），精确字节守卫避免 DDP5.1 / H.265 误触正则
 	if hasDecimalEpCandidateFast(full) && reDecimalEp.MatchString(full) {
@@ -881,13 +903,7 @@ func extractSeasonEpisodeFromScene(full, scope string, ev *dialectEvidence) {
 			}
 			e1Val := m.E1Val
 			ev.BeginEpisode = &e1Val
-			if m.HasE2 && m.E2Val >= e1Val && !isResolutionNumInText(full, m.E2Val) {
-				e2Val := m.E2Val
-				ev.EndEpisode = &e2Val
-				ev.TotalEpisode = e2Val - e1Val + 1
-			} else {
-				ev.TotalEpisode = 1
-			}
+			applyFastSxxExxEnd(ev, m, e1Val, func(n int) bool { return isResolutionNumInText(full, n) })
 			if e1Val == 0 {
 				ev.ZeroEpSuspected = true
 			}
@@ -1723,12 +1739,7 @@ func parseDialectBAnimeCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 				} else if ev.BeginEpisode == nil {
 					e1Val := m.E1Val
 					ev.BeginEpisode = &e1Val
-					ev.TotalEpisode = 1
-					if m.HasE2 && m.E2Val >= e1Val {
-						e2Val := m.E2Val
-						ev.EndEpisode = &e2Val
-						ev.TotalEpisode = e2Val - e1Val + 1
-					}
+					applyFastSxxExxEnd(&ev, m, e1Val, nil)
 				}
 				roles[i] = roleEpisode
 				if firstEpisodeNodeEnd < 0 {
@@ -2502,12 +2513,7 @@ func parseAnimeMainBody(body string, isMovie bool, sceneStyleHyphen bool, ev *di
 			} else {
 				e1Val := m.E1Val
 				ev.BeginEpisode = &e1Val
-				ev.TotalEpisode = 1
-				if m.HasE2 && m.E2Val >= e1Val {
-					e2Val := m.E2Val
-					ev.EndEpisode = &e2Val
-					ev.TotalEpisode = e2Val - e1Val + 1
-				}
+				applyFastSxxExxEnd(ev, m, e1Val, nil)
 			}
 			// 截断 SxxEyy 前先提取其后方的后置发行年份（如 `[剧集]Swallowed Star S07E253 2026 2160p...`）
 			if ev.Year == "" && m.End < len(cleanedBody) {
@@ -2887,11 +2893,11 @@ func normalizeAnimeENTitle(s string, isMovie bool, sceneStyleHyphen bool) string
 }
 
 var (
-	reAliasCNSeason   = regexp.MustCompile(`\s*第\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*季\s*$`)
-	reAliasJPPeriod   = regexp.MustCompile(`\s*第\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*期\s*$`)
-	reAliasENSeasonS  = regexp.MustCompile(`(?i)(?:\s+|[^\x00-\x7F])S0*(\d{1,2})\s*$`)
-	reAliasENSeasonW  = regexp.MustCompile(`(?i)\s+(?:Season\s+0*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+Season)\s*$`)
-	reAliasFinalSeas  = regexp.MustCompile(`(?i)(?:\s*最[终終]季|\s+Final\s+Season)\s*$`)
+	reAliasCNSeason  = regexp.MustCompile(`\s*第\s*([0-9一二三四五六七八九十百零两兩〇]+)\s*季\s*$`)
+	reAliasJPPeriod  = regexp.MustCompile(`\s*第\s*([0-9一二三四五六七八九十百零两兩〇弐参]+)\s*期\s*$`)
+	reAliasENSeasonS = regexp.MustCompile(`(?i)(?:\s+|[^\x00-\x7F])S0*(\d{1,2})\s*$`)
+	reAliasENSeasonW = regexp.MustCompile(`(?i)\s+(?:Season\s+0*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+Season)\s*$`)
+	reAliasFinalSeas = regexp.MustCompile(`(?i)(?:\s*最[终終]季|\s+Final\s+Season)\s*$`)
 )
 
 func extractAndStripAliasSeason(alias string, ev *dialectEvidence) string {
@@ -3590,13 +3596,7 @@ func parseDialectDArchiveCfg(tree LexTree, raw string, cfg dialectParseCfg) dial
 			} else {
 				e1Val := m.E1Val
 				ev.BeginEpisode = &e1Val
-				if m.HasE2 && m.E2Val >= e1Val && !isResolutionNumInText(strippedStem, m.E2Val) {
-					e2Val := m.E2Val
-					ev.EndEpisode = &e2Val
-					ev.TotalEpisode = e2Val - e1Val + 1
-				} else {
-					ev.TotalEpisode = 1
-				}
+				applyFastSxxExxEnd(&ev, m, e1Val, func(n int) bool { return isResolutionNumInText(strippedStem, n) })
 				if e1Val == 0 {
 					ev.ZeroEpSuspected = true
 				}

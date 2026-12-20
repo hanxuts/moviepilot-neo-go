@@ -2346,6 +2346,7 @@ func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map
 			StorageNamespace: manifest.StorageNamespace,
 			Superuser:        m.cfg.Superuser,
 			CoreVersion:      m.cfg.CoreVersion,
+			HostHooks:        pluginsdk.SupportedHooks(),
 			DataDir:          dataDir,
 			TempDir:          tempDir,
 			Config:           cfg,
@@ -2431,6 +2432,9 @@ func (m *Manager) runningHookPlugins(hook string) []*managedPlugin {
 		mp.mu.RLock()
 		ok := mp.state == StateRunning && mp.enabled && mp.runtime != nil && mp.manifest.HasHook(hook)
 		mp.mu.RUnlock()
+		if ok && (hook == pluginsdk.HookTMDBMetadata || hook == pluginsdk.HookMediaCorrection) {
+			ok = m.isPermissionGranted(mp, pluginsdk.PermMetadataRead)
+		}
 		if ok {
 			targets = append(targets, mp)
 		}

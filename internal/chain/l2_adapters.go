@@ -161,6 +161,7 @@ func (a *MetadataAggregatorAdapter) RecognizeMedia(ctx context.Context, parsed *
 		MediaType:      parsed.Type,
 		EpisodeGroup:   parsed.EpisodeGroup,
 		RecognizeMode:  true,
+		Parsed: parsed,
 	}
 	if parsed.BeginSeason != nil {
 		q.Season = *parsed.BeginSeason
@@ -844,6 +845,7 @@ func (d *DownloaderDispatcherAdapter) DispatchDownload(ctx context.Context, sub 
 			if img == "" {
 				img = strings.TrimSpace(sub.Poster)
 			}
+			publishDate := tor.PubDate
 			_, _ = d.db.InsertDownloadHistory(ctx, &db.DownloadHistoryRow{
 				Path:               histPath,
 				Type:               string(sub.Type),
@@ -858,6 +860,7 @@ func (d *DownloaderDispatcherAdapter) DispatchDownload(ctx context.Context, sub 
 				DownloadHash:       dlHash,
 				TorrentName:        firstNonEmptyStr(tor.Title, resName),
 				TorrentDescription: tor.Description,
+				TorrentPublishDate: publishDate,
 				TorrentSite:        tor.SiteName,
 				Username:           sub.Username,
 				Channel:            "Subscribe",

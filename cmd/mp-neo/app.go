@@ -691,6 +691,8 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 			MediaChain:             mediaChain,
 			TMDB:                   tmdbCli,
 			Douban:                 doubanCli,
+			TVDB:                   tvdbCli,
+			Bangumi:                bangumiCli,
 			DefaultMediaRoot:       defaultMediaRoot,
 			DefaultStrmRoot:        defaultStrmRoot,
 			DefaultRedirectBaseURL: defaultRedirectBaseURL,
@@ -711,6 +713,10 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 			sysLog.WarnContext(ctx, "初始化插件宿主警告", "error", pmErr.Error())
 		} else {
 			pluginMgr = pm
+			tmdbCli.SetMetadataHooks(pm)
+			metaAgg.SetMediaCorrectionHooks(pm)
+			mediaChain.SetMediaCorrectionHooks(pm)
+			searchChain.SetMediaCorrectionHooks(pm)
 			authSvc.SetPluginHooks(pluginMgr)
 			if err := pluginMgr.StartAll(ctx); err != nil {
 				sysLog.WarnContext(ctx, "启动外挂插件子进程存在警告", "error", err.Error())
@@ -720,8 +726,10 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 
 	// 14. 初始化 SubscribeChain（接通 EventBus 全通道入库自动回消，并回填插件宿主订阅能力）
 	var pluginHooks domain.PluginHookInvoker
+	var mediaCorrectionHooks domain.MediaCorrectionHookInvoker
 	if pluginMgr != nil {
 		pluginHooks = pluginMgr
+		mediaCorrectionHooks = pluginMgr
 	}
 	subNowFunc := opts.NowFunc
 	if subNowFunc == nil {
@@ -750,6 +758,7 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		Filter:      torrentFilter,
 		StrmStore:   database,
 		PluginHooks: pluginHooks,
+		MediaCorrectionHooks: mediaCorrectionHooks,
 		Events:                bus,
 		SubLock:               subLock,
 		DetailSubtitleFetcher: spiderReg.FetchDetailSubtitle,

@@ -184,6 +184,7 @@ func (c *dirMediaCache) computeRecommendedFileName(virtualRelPath, fileName stri
 			Type:  mType,
 		}
 	}
+	c.server.correctTransferMedia(c.ctx, parsed, media, fileName, "", nil)
 	if media.Category == "" && c.server.deps.CategoryMatcher != nil {
 		media.Category = strings.TrimSpace(c.server.deps.CategoryMatcher.MatchMediaInfo(media))
 	}

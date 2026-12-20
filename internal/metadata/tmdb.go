@@ -106,6 +106,8 @@ type TMDBDetailResult struct {
 	EpisodeGroups   []TMDBEpisodeGroup `json:"episode_groups,omitempty"`
 	Calendar        []EpisodeAirInfo   `json:"calendar,omitempty"`
 	PartialErrors   map[string]string  `json:"partial_errors,omitempty"`
+	originalJSON json.RawMessage
+	metadataUpdated bool
 }
 
 // TMDBClient 实现 TMDB v3/v4 自动识别、6 路并发刮削与有界 LRU+singleflight 缓存客户端。
@@ -118,6 +120,7 @@ type TMDBClient struct {
 	backdropBaseURL string
 	language        string
 	client          *http.Client
+	hooks domain.TMDBMetadataHookInvoker
 
 	detailCache    *ttlLRUCache[*TMDBDetailResult]
 	calendarCache  *ttlLRUCache[*SeasonAirCalendar]
@@ -480,6 +483,7 @@ type tmdbDetailPayload struct {
 	NumberOfSeasons  int     `json:"number_of_seasons"`
 	NumberOfEpisodes int     `json:"number_of_episodes"`
 	Status           string  `json:"status"`
+	LastAirDate      string  `json:"last_air_date"`
 	InProduction     bool    `json:"in_production"`
 	Genres           []struct {
 		ID   int    `json:"id"`
@@ -729,6 +733,7 @@ func (c *TMDBClient) getDetailWithOptions(
 	}
 	trimmedGroup := strings.TrimSpace(episodeGroupID)
 	res.Media.EpisodeGroup = trimmedGroup
+	if kind == "tv" { c.applyTVMetadataHook(ctx, tmdbID, res) }
 
 	// TV 剧集按需拉取单季或剧集组播出日历（各自独立 3h LRU 缓存与 singleflight）
 	if kind == "tv" && includeCalendar {
@@ -744,6 +749,10 @@ func (c *TMDBClient) getDetailWithOptions(
 		} else if season > 0 {
 			if sc, err := c.getSeasonCalendar(ctx, tmdbID, season, forceRefresh); err == nil && sc != nil {
 				res.Calendar = cloneEpisodeAirInfos(sc.Episodes)
+				if sc.originalEpisodes != nil {
+					if res.Media.Extra == nil { res.Media.Extra = make(map[string]any) }
+					res.Media.Extra["original_episodes"] = sc.originalEpisodes
+				}
 			} else if err != nil {
 				if res.PartialErrors == nil {
 					res.PartialErrors = make(map[string]string)
@@ -797,9 +806,11 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 		reqParams["include_image_language"] = "zh,en,null"
 	}
 
-	if err := c.getJSON(ctx, basePath, reqParams, &detail); err != nil {
+	var originalJSON json.RawMessage
+	if err := c.getJSON(ctx, basePath, reqParams, &originalJSON); err != nil {
 		return nil, err
 	}
+	if err := json.Unmarshal(originalJSON, &detail); err != nil { return nil, err }
 
 	// 检查 append_to_response 是否已返回内嵌数据；若未返回（如精简 mock 服务器）再按需并发补拉
 	if lite {
@@ -1032,6 +1043,7 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 		}
 		res := &TMDBDetailResult{
 			Media: media,
+			originalJSON: originalJSON,
 		}
 		if len(partialErrs) > 0 {
 			res.PartialErrors = partialErrs
@@ -1186,6 +1198,7 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 		Actors:          actors,
 		Recommendations: recommendations,
 		Certification:   certification,
+		originalJSON: originalJSON,
 		Posters:         posters,
 		Backdrops:       backdrops,
 		EpisodeGroups:   epGroups.Results,
@@ -1247,7 +1260,7 @@ func (c *TMDBClient) GetSeasonCalendar(ctx context.Context, tmdbID int, seasonNu
 	return c.getSeasonCalendar(ctx, tmdbID, seasonNumber, false)
 }
 
-func (c *TMDBClient) getSeasonCalendar(ctx context.Context, tmdbID int, seasonNumber int, forceRefresh bool) (*SeasonAirCalendar, error) {
+func (c *TMDBClient) getSeasonCalendarOriginal(ctx context.Context, tmdbID int, seasonNumber int, forceRefresh bool) (*SeasonAirCalendar, error) {
 	if tmdbID <= 0 {
 		return nil, errors.New("TMDB ID 必须大于 0")
 	}
@@ -1280,7 +1293,11 @@ func (c *TMDBClient) getSeasonCalendar(ctx context.Context, tmdbID int, seasonNu
 			} `json:"episodes"`
 		}
 		path := fmt.Sprintf("/tv/%d/season/%d", tmdbID, seasonNumber)
-		if err := c.getJSON(callCtx, path, map[string]string{"language": lang}, &raw); err != nil {
+		var originalJSON json.RawMessage
+		if err := c.getJSON(callCtx, path, map[string]string{"language": lang}, &originalJSON); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(originalJSON, &raw); err != nil {
 			return nil, err
 		}
 		eps := make([]EpisodeAirInfo, 0, len(raw.Episodes))
@@ -1309,6 +1326,7 @@ func (c *TMDBClient) getSeasonCalendar(ctx context.Context, tmdbID int, seasonNu
 			PosterPath:   c.fullPosterURL(raw.PosterPath),
 			EpisodeCount: len(eps),
 			Episodes:     eps,
+			originalJSON: originalJSON,
 		}
 		if c.calendarCache != nil {
 			c.calendarCache.set(cacheKey, cloneSeasonAirCalendar(sc), tmdbCalendarCacheTTL)
