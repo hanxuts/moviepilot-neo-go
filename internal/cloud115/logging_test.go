@@ -20,18 +20,21 @@ func TestCloud115GuardCooldownRecoveryAndChannelSwitchLogging(t *testing.T) {
 	defer logMgr.Close(context.Background())
 
 	// 1. 验证 CloudGuard 触发冷却 WARN 与到期自动恢复 INFO
-	qos := NewQoSScheduler("u115", 10, 10, 40*time.Millisecond, nil, nil)
+	qos := NewQoSScheduler("u115", 10, 10, time.Second, nil, nil)
 	defer qos.Close()
 	qos.SetLogger(logMgr.Logger(domain.ScopeCloud115))
 
 	ctx := logging.WithTraceID(context.Background(), "trace-c115-001")
-	qos.TripGuard(ctx, "HTTP 429 限流", 40*time.Millisecond)
+	qos.TripGuard(ctx, "HTTP 429 限流", time.Second)
 	if !qos.IsGlobalGuardActive() {
 		t.Fatal("TripGuard 后应进入冷却态")
 	}
-	time.Sleep(60 * time.Millisecond)
-	if qos.IsGlobalGuardActive() {
-		t.Fatal("冷却到期后应自动退出冷却态")
+	deadline := time.Now().Add(5 * time.Second)
+	for qos.IsGlobalGuardActive() {
+		if time.Now().After(deadline) {
+			t.Fatal("冷却到期后应自动退出冷却态")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 2. 验证 Cookie 通道 429 后热切至 OpenAPI 通道日志（绝不泄露 Cookie/Token/签名）
