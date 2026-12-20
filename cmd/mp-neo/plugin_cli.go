@@ -519,6 +519,22 @@ func createPluginTarGz(pluginDir string, manifest *pluginsdk.Manifest, builtBinP
 			}
 		}
 	}
+	// License and attribution notices are part of the distributed plugin.
+	rootEntries, err := os.ReadDir(pluginDir)
+	if err != nil { return err }
+	for _, entry := range rootEntries {
+		name := strings.ToUpper(entry.Name())
+		include := false
+		for _, prefix := range []string{"LICENSE", "COPYING", "NOTICE", "THIRD_PARTY_NOTICES"} {
+			if name == prefix || strings.HasPrefix(name, prefix+".") { include = true; break }
+		}
+		if !include || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 { continue }
+		info, err := entry.Info()
+		if err != nil { return err }
+		if !info.Mode().IsRegular() { continue }
+		if err := writeFileEntry(entry.Name(), filepath.Join(pluginDir, entry.Name()), 0o644); err != nil { return err }
+	}
+
 	// 4. 可选静态前端产物与附带资产目录（ui/dist、ui/index.html、ui/*.css、assets/、bin/），跳过 node_modules 与源码
 	includeSubdirs := []string{"ui", "assets", "bin"}
 	for _, sub := range includeSubdirs {
