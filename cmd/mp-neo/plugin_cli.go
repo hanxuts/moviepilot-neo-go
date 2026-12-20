@@ -472,6 +472,9 @@ func runPluginPack(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// deterministicTarModTime 固定归档内全部条目的时间戳，保证同一源码和版本重复打包得到完全一致的 tar.gz 与 SHA256。
+var deterministicTarModTime = time.Unix(0, 0).UTC()
+
 func createPluginTarGz(pluginDir string, manifest *pluginsdk.Manifest, builtBinPath, archivePath string) error {
 	outF, err := os.Create(archivePath)
 	if err != nil {
@@ -509,7 +512,7 @@ func createPluginTarGz(pluginDir string, manifest *pluginsdk.Manifest, builtBinP
 			Name:    cleanRel,
 			Mode:    mode,
 			Size:    fi.Size(),
-			ModTime: time.Unix(fi.ModTime().Unix(), 0),
+			ModTime: deterministicTarModTime,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
