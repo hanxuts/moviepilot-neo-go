@@ -34,6 +34,7 @@ import {
   Tags,
   Trash2,
   Workflow,
+  WrapText,
   X,
   Zap,
 } from 'lucide-react'
@@ -72,6 +73,7 @@ import { useUIStore } from '@/stores/uiStore'
 import {
   STANDARD_LOG_SCOPES,
   formatDebugRemaining,
+  formatLogScopeLabel,
   normalizeLogScopesResponse,
   type RawLogScopesPayload,
 } from './logScopes'
@@ -426,6 +428,7 @@ export function LogConsolePanel({
   const [reverseOrder, setReverseOrder] = useState<boolean>(true)
   const [showFieldPills, setShowFieldPills] = useState<boolean>(false)
   const [collapseRepeats, setCollapseRepeats] = useState<boolean>(true)
+  const [wrapLines, setWrapLines] = useState<boolean>(true)
   const [streaming, setStreaming] = useState<boolean>(!initialTraceId)
   const [sseState, setSseState] = useState<LogSseState>(initialTraceId ? 'paused' : 'connecting')
   const [sseReconnectNonce, setSseReconnectNonce] = useState<number>(0)
@@ -555,10 +558,21 @@ export function LogConsolePanel({
     ].filter(g => g.items.length > 0)
   }, [mergedScopes])
 
-  const activeScopeMeta = useMemo(
-    () => mergedScopes.find(s => s.id === scope) || STANDARD_LOG_SCOPES[0],
-    [mergedScopes, scope],
-  )
+  const activeScopeMeta = useMemo<NeoLogScopeInfo>(() => {
+    const found = mergedScopes.find(s => s.id === scope)
+    if (found) return found
+    const isPlugin = scope.startsWith('plugin:')
+    return {
+      id: scope,
+      name: formatLogScopeLabel(undefined, scope),
+      description: isPlugin ? '插件运行与任务执行日志' : undefined,
+      category: isPlugin ? 'plugin' : undefined,
+      file_size: 0,
+      latest_seq: 0,
+      error_count_1h: 0,
+      warn_count_1h: 0,
+    }
+  }, [mergedScopes, scope])
   const scopeLabelMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const s of STANDARD_LOG_SCOPES) map.set(s.id, s.name)
@@ -569,9 +583,7 @@ export function LogConsolePanel({
     (scopeId?: string) => {
       if (!scopeId) return '全局摘要'
       const found = scopeLabelMap.get(scopeId)
-      if (found) return found
-      if (scopeId.startsWith('plugin:')) return scopeId.slice('plugin:'.length) || '插件宿主'
-      return scopeId
+      return formatLogScopeLabel(found, scopeId)
     },
     [scopeLabelMap],
   )
@@ -891,10 +903,10 @@ export function LogConsolePanel({
 
   const measureRowElement = useCallback((element: Element, entry?: ResizeObserverEntry) => {
     if (entry?.borderBoxSize?.[0]) {
-      return Math.round(entry.borderBoxSize[0].blockSize)
+      return Math.ceil(entry.borderBoxSize[0].blockSize)
     }
     const rectHeight = element.getBoundingClientRect().height
-    return rectHeight > 0 ? Math.round(rectHeight) : (element as HTMLElement).offsetHeight
+    return rectHeight > 0 ? Math.ceil(rectHeight) : (element as HTMLElement).offsetHeight
   }, [])
 
   // 虚拟滚动（基于 row.key 稳定缓存并实测 DOM 高度，防止展开/筛选/实时追加后行重叠）
@@ -929,6 +941,7 @@ export function LogConsolePanel({
     collapseRepeats,
     reverseOrder,
     showFieldPills,
+    wrapLines,
     compact,
     selectedGroupSeqs,
   ])
@@ -1099,7 +1112,7 @@ export function LogConsolePanel({
     },
   }[sseState]
 
-  const viewOptionsActive = showFieldPills || !collapseRepeats || !reverseOrder
+  const viewOptionsActive = showFieldPills || !collapseRepeats || !reverseOrder || !wrapLines
 
   const canLoadOlder = !traceIdFilter.trim() && hasMoreHistory && effectiveBeforeSeq !== undefined
   const loadOlderBar = canLoadOlder ? (
@@ -1130,7 +1143,7 @@ export function LogConsolePanel({
         'overflow-hidden overflow-x-clip grid grid-cols-1 gap-0 w-full min-w-0 [contain:layout]',
         embedded ? 'h-full min-h-0' : 'mp-card',
         !hideSidebar
-          ? 'grid-rows-[auto_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-[220px_1fr]'
+          ? 'grid-rows-[auto_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-[220px_minmax(0,1fr)]'
           : 'grid-rows-1',
         !embedded &&
           (compact
@@ -1261,8 +1274,8 @@ export function LogConsolePanel({
       )}
 
       {/* ==================== 右侧主日志区 ==================== */}
-      <div className="flex flex-col min-w-0 w-full overflow-hidden bg-[var(--bg-surface)]">
-        {/* 顶部 48px 紧凑单行工具栏（≤7 组，保证搜索框充裕宽度） */}
+      <div className="flex flex-col min-w-0 min-h-0 w-full overflow-hidden bg-[var(--bg-surface)]">
+        {/* 顶部 48px 紧凑单行工具栏（统一 32px 控件高度，保证搜索框充裕宽度） */}
         <div className="px-3 min-h-[48px] py-1.5 border-b border-[var(--mp-hairline)] flex flex-wrap items-center gap-1.5 shrink-0">
           {/* 1. LIVE 状态灯胶囊（暂停 / 恢复 / 断连一键重连） */}
           <button
@@ -1273,7 +1286,7 @@ export function LogConsolePanel({
             title={liveBadgeMeta.actionHint}
             data-testid="log-sse-status-btn"
             className={cn(
-              'mp-touch-target h-7 px-2 rounded-md inline-flex items-center gap-1.5 mp-text-ui font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-90',
+              'mp-touch-target h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 mp-text-ui font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-90',
               liveBadgeMeta.box,
             )}
           >
@@ -1317,7 +1330,7 @@ export function LogConsolePanel({
                   title={lvl === 'ALL' ? '筛选级别：显示全部日志' : `筛选级别：仅显示 ${lvl} 日志`}
                   onClick={() => setLevelFilter(lvl)}
                   className={cn(
-                    'mp-touch-target h-[26px] px-2 rounded-[5px] inline-flex items-center gap-1.5 mp-text-ui font-semibold cursor-pointer transition-colors border',
+                    'mp-touch-target h-6 px-2 rounded-[5px] inline-flex items-center gap-1.5 mp-text-ui font-semibold cursor-pointer transition-colors border',
                     active
                       ? cn(
                           'bg-[var(--mp-tab-active-bg)] border-[var(--mp-tab-active-border)] [box-shadow:var(--mp-tab-active-shadow)]',
@@ -1333,13 +1346,13 @@ export function LogConsolePanel({
             })}
           </div>
 
-          <div className="md:hidden w-[82px] shrink-0">
+          <div className="md:hidden w-[84px] shrink-0">
             <Select
               value={levelFilter}
               onValueChange={setLevelFilter}
               options={LEVEL_SEGMENTS.map(l => ({ value: l, label: l === 'ALL' ? '全部' : l }))}
               aria-label="筛选日志级别"
-              className="h-7 text-xs"
+              className="h-8 text-xs"
             />
           </div>
 
@@ -1361,7 +1374,7 @@ export function LogConsolePanel({
               type="button"
               onClick={() => setViewMode('stream')}
               className={cn(
-                'mp-touch-target h-[26px] px-2 rounded-[5px] mp-text-ui cursor-pointer border whitespace-nowrap',
+                'mp-touch-target h-6 px-2 rounded-[5px] mp-text-ui cursor-pointer border whitespace-nowrap',
                 viewMode === 'stream'
                   ? 'bg-[var(--mp-tab-active-bg)] text-[var(--fg-primary)] font-medium border-[var(--mp-tab-active-border)]'
                   : 'border-transparent text-[var(--fg-muted)]',
@@ -1373,7 +1386,7 @@ export function LogConsolePanel({
               type="button"
               onClick={() => setViewMode('trace')}
               className={cn(
-                'mp-touch-target h-[26px] px-2 rounded-[5px] mp-text-ui inline-flex items-center gap-1 cursor-pointer border whitespace-nowrap',
+                'mp-touch-target h-6 px-2 rounded-[5px] mp-text-ui inline-flex items-center gap-1 cursor-pointer border whitespace-nowrap',
                 viewMode === 'trace'
                   ? 'bg-[var(--mp-tab-active-bg)] text-[var(--fg-primary)] font-medium border-[var(--mp-tab-active-border)]'
                   : 'border-transparent text-[var(--fg-muted)]',
@@ -1384,24 +1397,18 @@ export function LogConsolePanel({
             </button>
           </div>
 
-          {/* 5/6/7. 视图选项 Popover（字段/折叠/排序统一收拢）+ 桌面调试采集 + 更多操作 */}
+          {/* 5/6/7. 视图选项 Popover（换行/字段/折叠/排序统一收拢）+ 桌面调试采集 + 更多操作 */}
           <div className="flex items-center gap-1 shrink-0">
             <Popover>
               <PopoverTrigger asChild>
                 <Button
-                  size="xs"
-                  variant={
-                    viewOptionsActive ||
-                    activeScopeMeta.level === 'DEBUG' ||
-                    viewMode === 'trace'
-                      ? 'tonal'
-                      : 'secondary'
-                  }
+                  size="sm"
+                  variant={viewOptionsActive ? 'tonal' : 'secondary'}
                   className="mp-touch-target"
                   aria-label="视图选项"
-                  title="视图选项：行内字段、折叠重复与排序"
+                  title="视图选项：自动换行、行内字段、折叠重复与排序"
                 >
-                  <SlidersHorizontal className="h-3 w-3" />
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
                   <span>视图</span>
                 </Button>
               </PopoverTrigger>
@@ -1464,6 +1471,22 @@ export function LogConsolePanel({
                   </div>
                   <Button
                     size="xs"
+                    variant={wrapLines ? 'tonal' : 'secondary'}
+                    className="mp-touch-target w-full justify-between"
+                    aria-pressed={wrapLines}
+                    title={wrapLines ? '当前自动换行展示完整摘要，点击切为单行紧凑截断' : '当前单行截断，点击开启自动换行'}
+                    onClick={() => setWrapLines(v => !v)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <WrapText className="h-3 w-3" />
+                      自动换行
+                    </span>
+                    <span className="mp-text-ui text-[var(--fg-muted)]">
+                      {wrapLines ? '开启' : '单行'}
+                    </span>
+                  </Button>
+                  <Button
+                    size="xs"
                     variant="secondary"
                     className="mp-touch-target w-full justify-between"
                     title={reverseOrder ? '当前最新在前，点击切正序' : '当前最早在前，点击切倒序'}
@@ -1503,7 +1526,7 @@ export function LogConsolePanel({
             </Popover>
 
             <Button
-              size="xs"
+              size="sm"
               variant={activeScopeMeta.level === 'DEBUG' ? 'primary' : 'secondary'}
               className="hidden md:inline-flex mp-touch-target"
               aria-pressed={activeScopeMeta.level === 'DEBUG'}
@@ -1511,7 +1534,7 @@ export function LogConsolePanel({
               onClick={() => void toggleTempDebug()}
               title="开启/关闭当前板块 30 分钟后端 DEBUG 调试日志采集（仅控制服务端记录深度，不影响左侧级别筛选）"
             >
-              <Bug className="h-3 w-3" />
+              <Bug className="h-3.5 w-3.5" />
               <span className="tabular-nums">
                 {activeScopeMeta.level === 'DEBUG'
                   ? `调试采集${debugRemaining ? ` ${debugRemaining}` : ''}`
@@ -1522,13 +1545,13 @@ export function LogConsolePanel({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
-                  size="icon-sm"
+                  size="icon"
                   variant="ghost"
                   loading={clearBusy || exportBusy}
                   aria-label="更多日志操作"
                   title="更多：下载 / 导出 / 清空"
                 >
-                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <MoreHorizontal className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-52">
@@ -1694,8 +1717,8 @@ export function LogConsolePanel({
           </div>
         )}
 
-        {/* 日志内容主体（.mp-well 视口） */}
-        <div className="relative flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+        {/* 日志内容主体（下沉视口） */}
+        <div className="relative flex-1 min-h-0 flex flex-col bg-[var(--surface-recessed)] overflow-hidden">
           {/* 滚动阅读历史时暂停顶移的新日志提醒浮条 */}
           {pendingBuffer.length > 0 && viewMode === 'stream' && (
             <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[var(--z-popover)] pointer-events-auto">
@@ -1713,7 +1736,7 @@ export function LogConsolePanel({
           )}
 
           {historyQuery.isLoading && records.length === 0 ? (
-            <div data-testid="log-loading-skeleton" className="flex-1 p-3 space-y-2 bg-[var(--bg-surface)] overflow-hidden">
+            <div data-testid="log-loading-skeleton" className="flex-1 p-3 space-y-2 bg-[var(--surface-recessed)] overflow-hidden">
               {Array.from({ length: 10 }).map((_, idx) => (
                 <div key={idx} className="flex items-center gap-2 h-7">
                   <Skeleton className="h-3.5 w-24 shrink-0" />
@@ -1724,7 +1747,7 @@ export function LogConsolePanel({
               ))}
             </div>
           ) : historyQuery.isError && records.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center bg-[var(--bg-surface)]">
+            <div className="flex-1 flex items-center justify-center bg-[var(--surface-recessed)]">
               <QueryErrorState
                 framed={false}
                 title="加载日志记录失败"
@@ -1812,7 +1835,7 @@ export function LogConsolePanel({
                                 >
                                   {resolveScopeLabel(rec.scope)}
                                 </button>
-                                <span className="text-[var(--fg-primary)] break-all flex-1 min-w-[160px] mp-privacy">
+                                <span className="text-[var(--fg-primary)] whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-5 flex-1 min-w-[160px] mp-privacy">
                                   {msgText}
                                 </span>
                                 {showFieldPills && tracePills.length > 0 && (
@@ -1839,7 +1862,7 @@ export function LogConsolePanel({
                                 )}
                               </div>
                               {rec.fields && Object.keys(rec.fields).length > 0 && (
-                                <CodeBlock className="py-1.5 px-2.5 mp-text-ui mp-privacy-block">
+                                <CodeBlock className="py-1.5 px-2.5 text-xs leading-5 mp-privacy-block">
                                   {formatSanitizedFieldsJson(rec.fields)}
                                 </CodeBlock>
                               )}
@@ -1858,7 +1881,7 @@ export function LogConsolePanel({
               ref={listParentRef}
               onScroll={handleStreamScroll}
               data-testid="log-stream-viewport"
-              className="flex-1 overflow-y-auto font-mono text-xs bg-[var(--bg-surface)]"
+              className="flex-1 overflow-y-auto overflow-x-hidden font-mono text-xs bg-[var(--surface-recessed)]"
             >
               {/* 正序（最早在前）时，更早的历史日志位于顶部 */}
               {!reverseOrder && loadOlderBar}
@@ -1889,8 +1912,9 @@ export function LogConsolePanel({
                       ? 'bg-[color-mix(in_srgb,var(--status-err)_3.5%,transparent)] hover:bg-[color-mix(in_srgb,var(--status-err)_6%,transparent)]'
                       : isExpanded
                         ? 'bg-[var(--tile-bg)]/45'
-                        : 'bg-[var(--bg-surface)] hover:bg-[var(--tile-bg)]/55'
+                        : 'bg-transparent hover:bg-[var(--tile-bg)]/55'
 
+                  const showRowScopePill = scope === 'all' || scope === 'plugin' || rec.scope !== scope
                   const resolvedHint = isExpanded ? resolveLogTroubleshootingHint(activeRec) : null
                   const actionHint =
                     resolvedHint && (lvlKey === 'ERROR' || lvlKey === 'WARN') ? resolvedHint : null
@@ -1912,23 +1936,34 @@ export function LogConsolePanel({
                       className={cn('group border-b border-[var(--mp-hairline)] transition-colors', rowToneClass)}
                     >
                       {/* 扁平兄弟节点布局：独立主干 <button aria-expanded> 与板块/trace 同级并排，杜绝嵌套交互 */}
-                      <div className="min-h-[34px] px-3 py-1 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1">
+                      <div className="min-h-[34px] px-3 py-1.5 flex flex-wrap sm:flex-nowrap items-start gap-x-2 gap-y-1">
                         <button
                           type="button"
                           aria-expanded={isExpanded}
                           onClick={() => setExpandedRows(prev => ({ ...prev, [row.key]: !isExpanded }))}
-                          className="flex-1 min-w-0 py-0.5 flex flex-wrap sm:flex-nowrap items-center gap-x-2.5 gap-y-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]/45 rounded-md"
+                          className="flex-1 min-w-0 py-0.5 flex flex-wrap sm:flex-nowrap items-start gap-x-2 gap-y-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]/45 rounded-md"
                         >
                           <span
+                            aria-hidden="true"
+                            className="mt-[3px] text-[var(--fg-muted)] group-hover:text-[var(--fg-secondary)] shrink-0 transition-colors"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+
+                          <span
                             title={ts.full}
-                            className="w-auto sm:w-[108px] mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0"
+                            className="mt-[2px] w-auto sm:w-[104px] mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0"
                           >
                             {ts.short}
                           </span>
 
                           <span
                             className={cn(
-                              'w-auto sm:w-[58px] mp-text-ui font-bold inline-flex items-center gap-1.5 shrink-0',
+                              'mt-[2px] w-auto sm:w-[56px] mp-text-ui font-bold inline-flex items-center gap-1.5 shrink-0',
                               levelTextColor(rec.level),
                             )}
                           >
@@ -1937,7 +1972,12 @@ export function LogConsolePanel({
                           </span>
 
                           <span
-                            className="order-last sm:order-none basis-full sm:basis-auto text-[var(--fg-primary)] break-words sm:truncate flex-1 min-w-0 leading-snug mp-privacy"
+                            className={cn(
+                              'order-last sm:order-none basis-full sm:basis-auto text-[var(--fg-primary)] flex-1 min-w-0 leading-5 mp-privacy',
+                              wrapLines
+                                ? 'whitespace-pre-wrap break-words [overflow-wrap:anywhere] line-clamp-3'
+                                : 'break-words sm:truncate',
+                            )}
                             title={safeTitle(msgText)}
                           >
                             {msgText}
@@ -1946,7 +1986,7 @@ export function LogConsolePanel({
                           {showFieldPills && fieldPills.length > 0 && (
                             <div
                               data-testid="log-field-pills"
-                              className="hidden md:flex items-center gap-1 shrink-0 max-w-[38%]"
+                              className="hidden md:flex items-center gap-1 mt-[1px] shrink-0 max-w-[38%]"
                             >
                               {fieldPills.map(pill => (
                                 <span
@@ -1968,7 +2008,7 @@ export function LogConsolePanel({
                             <span
                               data-testid="log-repeat-badge"
                               title={`已自动折叠 ${row.count} 条相邻同类日志，点击展开查看详情与历史时间`}
-                              className="px-1.5 h-[19px] rounded-full bg-[var(--tile-bg)] border border-[var(--mp-hairline)] mp-text-ui font-mono font-medium text-[var(--fg-secondary)] tabular-nums inline-flex items-center shrink-0"
+                              className="mt-[1px] px-1.5 h-[19px] rounded-full bg-[var(--tile-bg)] border border-[var(--mp-hairline)] mp-text-ui font-mono font-medium text-[var(--fg-secondary)] tabular-nums inline-flex items-center shrink-0"
                             >
                               ×{row.count}
                             </span>
@@ -1977,28 +2017,30 @@ export function LogConsolePanel({
                           {rec.suppressed_count && rec.suppressed_count > 0 ? (
                             <span
                               title={`后端抑制 ${rec.suppressed_count} 条高频日志`}
-                              className="px-1.5 h-[19px] rounded-md bg-[var(--tile-bg)] mp-text-ui font-mono text-[var(--fg-muted)] tabular-nums inline-flex items-center shrink-0"
+                              className="mt-[1px] px-1.5 h-[19px] rounded-md bg-[var(--tile-bg)] mp-text-ui font-mono text-[var(--fg-muted)] tabular-nums inline-flex items-center shrink-0"
                             >
                               +{rec.suppressed_count}
                             </span>
                           ) : null}
 
                           {rec.span_ms !== undefined && rec.span_ms !== null && rec.span_ms > 0 && (
-                            <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
+                            <span className="mt-[2px] mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
                               {formatTimeMs(rec.span_ms)}
                             </span>
                           )}
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setScope(rec.scope)}
-                          aria-label={`筛选「${resolveScopeLabel(rec.scope)}」板块日志`}
-                          title={`点击切换至「${resolveScopeLabel(rec.scope)}」板块，展开日志可直达对应排障入口`}
-                          className="mp-touch-target max-w-[96px] sm:w-[76px] truncate text-center px-1.5 h-[20px] rounded-md bg-[var(--tile-bg)]/75 hover:bg-[var(--tile-hover-bg)] mp-text-ui font-sans text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer transition-colors"
-                        >
-                          {resolveScopeLabel(rec.scope)}
-                        </button>
+                        {showRowScopePill && (
+                          <button
+                            type="button"
+                            onClick={() => setScope(rec.scope)}
+                            aria-label={`筛选「${resolveScopeLabel(rec.scope)}」板块日志`}
+                            title={`点击切换至「${resolveScopeLabel(rec.scope)}」板块，展开日志可直达对应排障入口`}
+                            className="mt-[2px] mp-touch-target max-w-[128px] truncate text-center px-2 h-[20px] rounded-md bg-[var(--tile-bg)]/80 hover:bg-[var(--tile-hover-bg)] mp-text-ui font-sans text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] shrink-0 cursor-pointer transition-colors"
+                          >
+                            {resolveScopeLabel(rec.scope)}
+                          </button>
+                        )}
 
                         {rec.trace_id && (
                           <button
@@ -2006,7 +2048,7 @@ export function LogConsolePanel({
                             onClick={() => setTraceIdFilter(rec.trace_id || '')}
                             title={`按 trace:${rec.trace_id} 筛选完整链路`}
                             className={cn(
-                              'mp-touch-target hidden sm:inline-flex items-center px-1.5 h-[20px] rounded-md font-mono mp-text-ui text-[var(--fg-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--tile-hover-bg)] shrink-0 cursor-pointer transition-opacity',
+                              'mt-[2px] mp-touch-target hidden sm:inline-flex items-center px-1.5 h-[20px] rounded-md font-mono mp-text-ui text-[var(--fg-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--tile-hover-bg)] shrink-0 cursor-pointer transition-opacity',
                               isExpanded || Boolean(traceIdFilter.trim())
                                 ? 'opacity-100'
                                 : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
@@ -2018,7 +2060,7 @@ export function LogConsolePanel({
                       </div>
 
                       {isExpanded && (
-                        <div className="px-4 pb-3 pt-2.5 border-t border-[var(--mp-hairline)] bg-[var(--surface-recessed)] space-y-3">
+                        <div className="px-4 pb-3 pt-2.5 border-t border-[var(--mp-hairline)] bg-[var(--bg-surface)] space-y-3">
                           {actionHint && (
                             <InlineNote tone="warn" data-testid="log-action-hint" className="font-sans">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2046,7 +2088,7 @@ export function LogConsolePanel({
                             </InlineNote>
                           )}
 
-                          <div className="text-[12px] text-[var(--fg-primary)] whitespace-pre-wrap break-all mp-privacy">
+                          <div className="text-[12px] leading-5 text-[var(--fg-primary)] whitespace-pre-wrap break-words [overflow-wrap:anywhere] mp-privacy">
                             {activeRec.msg || activeRec.message}
                           </div>
 
@@ -2153,7 +2195,7 @@ export function LogConsolePanel({
                           )}
 
                           {activeRec.fields && Object.keys(activeRec.fields).length > 0 && (
-                            <CodeBlock className="py-1.5 px-2.5 mp-text-ui mp-privacy-block">
+                            <CodeBlock className="py-1.5 px-2.5 text-xs leading-5 mp-privacy-block">
                               {formatSanitizedFieldsJson(activeRec.fields)}
                             </CodeBlock>
                           )}
@@ -2169,7 +2211,7 @@ export function LogConsolePanel({
           )}
 
           {/* 底部轻量状态条 */}
-          <div className="px-3.5 h-7 border-t border-[var(--mp-hairline)] bg-[var(--bg-surface)] flex items-center justify-between text-xs text-[var(--fg-muted)] shrink-0">
+          <div className="px-3.5 h-7 border-t border-[var(--mp-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 text-xs text-[var(--fg-muted)] shrink-0">
             <span className="truncate">
               <strong className="text-[var(--fg-secondary)] font-medium">{activeScopeMeta.name}</strong>
               {activeScopeMeta.description ? ` · ${activeScopeMeta.description}` : ''}

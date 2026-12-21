@@ -948,4 +948,72 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
       useUIStore.getState().closeLogModal()
     })
   })
+
+  it('单插件实时日志弹窗去除 plugin: 前缀、隐藏重复自板块标签并默认开启自动换行', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === 'system/logging/scopes') {
+        return {
+          scopes: [
+            { scope: 'all', label: '全局摘要', level: 'INFO', error_count_1h: 0, warning_count_1h: 0, file_size: 1024 },
+            { scope: 'plugin:AutoSignIn', label: 'plugin:AutoSignIn', level: 'INFO', error_count_1h: 0, warning_count_1h: 0, file_size: 512 },
+          ],
+          total_size: 1536,
+          total_quota_mb: 200,
+        }
+      }
+      if (url === 'system/logging/query') {
+        return {
+          items: [
+            {
+              seq: 901,
+              ts_ms: 1760000090100,
+              level: 'INFO',
+              scope: 'plugin:AutoSignIn',
+              msg: '站点任务完成 [manual/auto]: sites=20 tasks=20 signed=9 already=0 logged_in=0 captcha=2 expired=2 failed=7 skipped=0',
+            },
+          ],
+          has_more: false,
+        }
+      }
+      return { items: [] }
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    act(() => {
+      useUIStore.getState().openLogModal({ scope: 'plugin:AutoSignIn' })
+    })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <LogModal />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const msgEl = await screen.findByText(/站点任务完成 \[manual\/auto\]/)
+    // 默认开启自动换行（不再被 sm:truncate 单行截断）
+    expect(msgEl.className).toContain('whitespace-pre-wrap')
+    expect(msgEl.className).toContain('line-clamp-3')
+    expect(msgEl.className).not.toContain('sm:truncate')
+
+    // 底部与弹窗头部均去除冗余 plugin: 前缀，且单插件视图不再每行重复展示自板块胶囊
+    expect(screen.queryByText('plugin:AutoSignIn')).toBeNull()
+    expect(screen.queryByRole('button', { name: '筛选「AutoSignIn」板块日志' })).toBeNull()
+    // 弹窗顶部操作区并排渲染「进入日志页」与内联关闭按钮
+    expect(screen.getByRole('button', { name: /进入日志页/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy()
+
+    // 在「视图选项」中关闭「自动换行」后切换为单行截断
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    const wrapToggle = await screen.findByRole('button', { name: /自动换行/ })
+    expect(wrapToggle.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(wrapToggle)
+    await waitFor(() => {
+      expect(screen.getByText(/站点任务完成 \[manual\/auto\]/).className).toContain('sm:truncate')
+    })
+
+    act(() => {
+      useUIStore.getState().closeLogModal()
+    })
+  })
 })

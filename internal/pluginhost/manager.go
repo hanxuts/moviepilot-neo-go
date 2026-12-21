@@ -2581,7 +2581,6 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 			if lastFiredMinute[fireKey] == minuteKey {
 				continue
 			}
-			lastFiredMinute[fireKey] = minuteKey
 
 			mp := m.findPlugin(s.id)
 			if mp == nil {
@@ -2599,6 +2598,7 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 
 			cCtx, cancel := context.WithTimeout(ctx, DefaultCronTimeout)
 			flightKey, flightToken, acquired := m.tryAcquireCronFlight(canonicalID, job.ID, cancel)
+			lastFiredMinute[fireKey] = minuteKey
 			if !acquired {
 				cancel()
 				m.logHost("WARN", "plugin:"+canonicalID, "定时任务上一轮仍在执行中，跳过本次跨分钟触发", map[string]any{
@@ -2617,7 +2617,7 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 					JobID:     jid,
 					Triggered: now.Format(time.RFC3339),
 				}, nil); err != nil {
-					if runCtx.Err() == nil {
+					if ctx.Err() == nil {
 						m.logHost("ERROR", "plugin:"+pid, "定时任务执行失败", map[string]any{
 							"job_id": jid,
 							"error":  err.Error(),

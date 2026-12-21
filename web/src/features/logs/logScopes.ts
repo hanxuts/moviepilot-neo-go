@@ -45,13 +45,28 @@ export interface RawLogScopesPayload {
   total_quota_mb?: number
 }
 
+export function formatLogScopeLabel(rawLabel?: string, scopeId?: string): string {
+  const trimmedLabel = (rawLabel || '').trim()
+  if (trimmedLabel) {
+    if (trimmedLabel.startsWith('plugin:')) {
+      return trimmedLabel.slice('plugin:'.length).trim() || '插件宿主'
+    }
+    return trimmedLabel
+  }
+  const trimmedScope = (scopeId || '').trim()
+  if (trimmedScope.startsWith('plugin:')) {
+    return trimmedScope.slice('plugin:'.length).trim() || '插件宿主'
+  }
+  return trimmedScope || '全局摘要'
+}
+
 function normalizeSingleScope(raw: RawLogScopeStatus): NeoLogScopeInfo | null {
   const id = (raw.id || raw.scope || '').trim()
   if (!id) return null
   const isPlugin = id.startsWith('plugin:')
   return {
     id,
-    name: raw.name || raw.label || (isPlugin ? id.slice('plugin:'.length) : id),
+    name: formatLogScopeLabel(raw.name || raw.label, id),
     description: raw.description,
     category: raw.category || (isPlugin ? 'plugin' : undefined),
     file_size: raw.file_size ?? 0,

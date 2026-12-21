@@ -625,3 +625,48 @@ func TestBurstGuardPreservesDistinctEntitiesAndFoldsRepeats(t *testing.T) {
 			foldedPlainInfo, foldedExplicitTpl, foldedWarn, lastItems)
 	}
 }
+
+func TestScopesStatus_PluginLabelAndDiskOnlyDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	mgr1, err := logging.NewManager(logging.Config{
+		LogDir:       dir,
+		DefaultLevel: "INFO",
+		RingCapacity: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr1.Logger("plugin:AutoSignIn").Info("AutoSignIn 初始化完成")
+	if err := mgr1.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟进程重启后新建 Manager，尚未产生新内存日志前 ScopesStatus 也必须返回磁盘历史 plugin:AutoSignIn 且 label 去除 plugin: 前缀
+	mgr2, err := logging.NewManager(logging.Config{
+		LogDir:       dir,
+		DefaultLevel: "INFO",
+		RingCapacity: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mgr2.Close(context.Background()) }()
+
+	var found *domain.LogScopeStatus
+	for _, st := range mgr2.ScopesStatus() {
+		if st.Scope == "plugin:AutoSignIn" {
+			cp := st
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("重启后 ScopesStatus 应自动发现磁盘历史板块 plugin:AutoSignIn，实际=%+v", mgr2.ScopesStatus())
+	}
+	if found.Label != "AutoSignIn" {
+		t.Fatalf("插件板块 label 应去除 plugin: 前缀，want=AutoSignIn got=%q", found.Label)
+	}
+	if found.FileSize <= 0 {
+		t.Fatalf("重启后磁盘历史板块 FileSize 应大于 0，got=%d", found.FileSize)
+	}
+}

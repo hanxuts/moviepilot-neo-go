@@ -193,7 +193,10 @@ describe('阶段 D1: 插件 URL 安全隔离、Shadow DOM 挂载与 community if
       expect(shadow).toBeTruthy()
       expect(host.dataset.theme).toBe('dark')
 
-      // 自动注入 esm_css（带版本参数）
+      // 自动注入 esm_css（带版本参数）且 Shadow 基础样式必须将 reset 包裹在 @layer base 内（绝不以未分层 * 覆盖 @layer utilities）
+      const shadowBaseStyle = shadow.querySelector('style') as HTMLStyleElement | null
+      expect(shadowBaseStyle?.textContent).toContain('@layer properties, theme, base, components, utilities;')
+      expect(shadowBaseStyle?.textContent).toMatch(/@layer base\s*\{[\s\S]*\*,\s*\*::before,\s*\*::after/)
       const cssLink = shadow.querySelector('link[rel="stylesheet"]') as HTMLLinkElement | null
       expect(cssLink).toBeTruthy()
       expect(cssLink?.getAttribute('href')).toBe(
@@ -1247,6 +1250,118 @@ describe('阶段 D1: 插件 URL 安全隔离、Shadow DOM 挂载与 community if
         fetchSpy.mockRestore()
         hostStyle.remove()
         staleInline.remove()
+      }
+    })
+
+    it('Light DOM 伴生样式前插时保持全局 @layer 声明顺序、解析转义引号并隔离 @media(hover:hover) 与 @supports 去重', async () => {
+      // 模拟真实编译后的多层级 Tailwind v4 宿主样式表（含转义引号、组合器空格与 color-mix @supports）
+      const hostStyle = document.createElement('style')
+      hostStyle.textContent = [
+        '@layer properties{@supports(animation-timeline:scroll()){*,::before,::after{--tw-border-style:solid}}}',
+        '@layer theme{:root{--spacing:.25rem}}',
+        '@layer base{*,::after,::before{margin:0;padding:0;border:0 solid}}',
+        '@layer components{.mp-card{border-radius:12px}}',
+        '@layer utilities{',
+        '.before\\:content-\\[\\\'\\\'\\]:before{content:""}',
+        ':where(.space-y-2 > :not(:last-child)){margin-bottom:.5rem}',
+        '@supports (color:color-mix(in lab,red,red)){.border-\\[color-mix\\(in_srgb\\,var\\(--accent-primary\\)_42\\%\\,transparent\\)\\]{border-color:red}}',
+        '@media (width >= 40rem){.sm\\:flex{display:flex}}',
+        '}',
+      ].join('\n')
+      document.head.appendChild(hostStyle)
+
+      const pluginCssPayload = [
+        '@layer properties{@supports(animation-timeline:scroll()){*,::before,::after{--tw-shadow:0 0 #0000}}}',
+        '@layer utilities{',
+        ':where(.space-y-2>:not(:last-child)){margin-bottom:.5rem}',
+        '.w-\\[377px\\]{width:377px}',
+        '@media(hover:hover){.hover\\:bg-plugin:hover{background:red}}',
+        '@supports (color:color-mix(in lab,red,red)){.border-\\[color-mix\\(in_srgb\\,var\\(--accent-primary\\)_42\\%\\,transparent\\)\\]{border-color:red}.bg-plugin-mix{background:blue}}',
+        '@media(min-width:40rem){.sm\\:flex{display:flex}.sm\\:w-\\[420px\\]{width:420px}}',
+        '}',
+      ].join('\n')
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(pluginCssPayload, { status: 200, headers: { 'Content-Type': 'text/css' } }),
+      )
+
+      try {
+        const StyledPanel: React.FC<{ pluginId: string }> = ({ pluginId }) => (
+          <div data-testid="cascade-guard-panel">Cascade {pluginId}</div>
+        )
+        const loader = vi.fn(async (): Promise<EsmModuleExports> => ({ default: StyledPanel }))
+
+        const { unmount } = render(
+          <EsmPluginMount
+            pluginId="CascadeGuardPlugin"
+            trustLevel="official"
+            esmUrl="ui/dist/index.mjs"
+            esmCss="ui/dist/style.css"
+            assetsVersion="1.2.3"
+            moduleLoader={loader}
+          />,
+        )
+
+        expect(await screen.findByTestId('cascade-guard-panel')).toBeInTheDocument()
+        await waitFor(() => {
+          expect(
+            document.head.querySelector('style[data-mp-plugin-css="CascadeGuardPlugin"][data-mp-plugin-css-tier="base"]'),
+          ).not.toBeNull()
+        })
+
+        const baseEl = document.head.querySelector<HTMLStyleElement>(
+          'style[data-mp-plugin-css="CascadeGuardPlugin"][data-mp-plugin-css-tier="base"]',
+        )!
+        const respEl = document.head.querySelector<HTMLStyleElement>(
+          'style[data-mp-plugin-css="CascadeGuardPlugin"][data-mp-plugin-css-tier="responsive"]',
+        )!
+
+        // 1) 文档顺序首次注册的 @layer 严格维持 properties < theme < base < components < utilities（杜绝 Preflight 压倒 utilities）
+        const firstSeenLayers: string[] = []
+        const registerLayer = (name: string) => {
+          const clean = name.trim()
+          if (clean && !firstSeenLayers.includes(clean)) firstSeenLayers.push(clean)
+        }
+        const styleNodes = Array.from(document.head.querySelectorAll('style'))
+        for (const el of styleNodes) {
+          const text = el.textContent || ''
+          const re = /@layer\s+([^;{]+)\s*([;{])/g
+          let match: RegExpExecArray | null
+          while ((match = re.exec(text)) !== null) {
+            if (match[2] === ';') {
+              match[1].split(',').forEach(registerLayer)
+            } else {
+              registerLayer(match[1])
+            }
+          }
+        }
+        expect(firstSeenLayers.indexOf('properties')).toBeGreaterThanOrEqual(0)
+        expect(firstSeenLayers.indexOf('properties')).toBeLessThan(firstSeenLayers.indexOf('theme'))
+        expect(firstSeenLayers.indexOf('theme')).toBeLessThan(firstSeenLayers.indexOf('base'))
+        expect(firstSeenLayers.indexOf('base')).toBeLessThan(firstSeenLayers.indexOf('components'))
+        expect(firstSeenLayers.indexOf('components')).toBeLessThan(firstSeenLayers.indexOf('utilities'))
+
+        // 2) baseEl 内 @layer properties 位于 @layer utilities 之前，且包含插件独有 @media(hover:hover) 与 @supports 独有类
+        const baseText = baseEl.textContent || ''
+        expect(baseText.indexOf('@layer properties{')).toBeGreaterThan(-1)
+        expect(baseText.indexOf('@layer properties{')).toBeLessThan(baseText.indexOf('@layer utilities{'))
+        expect(baseText).toContain('.w-\\[377px\\]')
+        expect(baseText).toContain('@media(hover:hover)')
+        expect(baseText).toContain('.bg-plugin-mix')
+        // 宿主已存在的 combinator / @supports 规则均被精准去重（尽管宿主样式表前面存在 escaped quotes）
+        expect(baseText).not.toContain('space-y-2')
+        expect(baseText).not.toContain('accent-primary')
+
+        // 3) respEl 仅包含视口断点下的插件独有类，跳过已在宿主 (width >= 40rem) 定义的 .sm:flex，也不夹带 hover 媒体查询
+        const respText = respEl.textContent || ''
+        expect(respText).toContain('.sm\\:w-\\[420px\\]')
+        expect(respText).not.toContain('.sm\\:flex')
+        expect(respText).not.toContain('hover:hover')
+
+        unmount()
+      } finally {
+        fetchSpy.mockRestore()
+        hostStyle.remove()
       }
     })
   })

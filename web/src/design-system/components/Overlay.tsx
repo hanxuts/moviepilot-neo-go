@@ -54,7 +54,7 @@ export function DialogContent({
 }
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('px-5 py-4 border-b border-[var(--border-subtle)] pr-11 shrink-0', className)} {...props} />
+  return <div className={cn('px-5 py-4 border-b border-[var(--border-subtle)] pr-12 shrink-0', className)} {...props} />
 }
 
 export function DialogTitle({ className, ...props }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {

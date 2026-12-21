@@ -187,6 +187,7 @@ func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
 			r.Header.Get("Upgrade") != "" ||
 			r.Header.Get("Range") != "" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/logging/stream") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/system/logging/stream") ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/warp/") ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/system/cache/image") {
 			next.ServeHTTP(w, r)
