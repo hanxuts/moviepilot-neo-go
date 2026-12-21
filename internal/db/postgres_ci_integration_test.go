@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -1151,7 +1152,17 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 	t.Helper()
 
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
-	var okCloudID, emptyDestID, failID int64
+	var okLocalID, emptyDestID, failID int64
+
+	localDest := filepath.Join(t.TempDir(), "OrbitalLine.S01E01.mkv")
+	if err := os.WriteFile(localDest, []byte("mkv"), 0o600); err != nil {
+		t.Fatalf("写入本地整理目标文件失败: %v", err)
+	}
+	localFilesRaw, err := json.Marshal([]string{localDest})
+	if err != nil {
+		t.Fatalf("编码 files JSON 失败: %v", err)
+	}
+	localFiles := string(localFilesRaw)
 
 	if err := d.QueryRowWrite(ctx, `
 		INSERT INTO transferhistory (
@@ -1160,10 +1171,10 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 			download_hash, status, errmsg, date, files
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		"/downloads/orbital_s01e01_e02.mkv", "local", `{"size":4194304}`,
-		"/cloud139/tv/OrbitalLine/S01E01.mkv", "u139", `{"size":4194304}`,
-		"upload_139", "电视剧", "欧美剧", "Orbital Line", "2025", 550002, "S01", "E01-E02",
-		"hash_pg_ok_01", true, "", nowStr, `["/cloud139/tv/OrbitalLine/S01E01.mkv"]`,
-	).Scan(&okCloudID); err != nil {
+		localDest, "local", `{"size":4194304}`,
+		"copy", "电视剧", "欧美剧", "Orbital Line", "2025", 550002, "S01", "E01-E02",
+		"hash_pg_ok_01", true, "", nowStr, localFiles,
+	).Scan(&okLocalID); err != nil {
 		t.Fatalf("写入成功 transferhistory 失败: %v", err)
 	}
 
@@ -1188,8 +1199,8 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 	).Scan(&failID); err != nil {
 		t.Fatalf("写入失败 transferhistory 失败: %v", err)
 	}
-	if okCloudID <= 0 || emptyDestID <= 0 || failID <= 0 {
-		t.Fatalf("transferhistory RETURNING id 无效: %d %d %d", okCloudID, emptyDestID, failID)
+	if okLocalID <= 0 || emptyDestID <= 0 || failID <= 0 {
+		t.Fatalf("transferhistory RETURNING id 无效: %d %d %d", okLocalID, emptyDestID, failID)
 	}
 
 	// ListSuccessfulTransferLibraryCandidates 应包含有效成功记录并过滤空 dest 和失败记录
@@ -1199,7 +1210,7 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 	}
 	foundOK := false
 	for _, c := range recCands {
-		if c.ID == okCloudID {
+		if c.ID == okLocalID {
 			foundOK = true
 		}
 		if c.ID == emptyDestID || c.ID == failID {
@@ -1207,10 +1218,10 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 		}
 	}
 	if !foundOK {
-		t.Fatalf("ListSuccessfulTransferLibraryCandidates 缺少刚写入的成功记录 id=%d", okCloudID)
+		t.Fatalf("ListSuccessfulTransferLibraryCandidates 缺少刚写入的成功记录 id=%d", okLocalID)
 	}
 
-	// QueryVerifiedTransferPresence：云端记录(E01-E02)生效，本地空 dest(E09)必须被过滤
+	// QueryVerifiedTransferPresence：本地有效目标(E01-E02)生效，本地空 dest(E09)必须被过滤
 	verified, err := d.QueryVerifiedTransferPresence(ctx, domain.MediaTypeTV, 550002)
 	if err != nil {
 		t.Fatalf("QueryVerifiedTransferPresence 失败: %v", err)
@@ -1233,7 +1244,7 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 		t.Fatalf("ListTransferHistory 失败记录数异常: total=%d len=%d want>=%d", failTotal, len(failRows), wantFailMin)
 	}
 
-	view, err := d.GetTransferHistoryByID(ctx, okCloudID)
+	view, err := d.GetTransferHistoryByID(ctx, okLocalID)
 	if err != nil || view == nil || !view.Status || view.Size != 4194304 {
 		t.Fatalf("GetTransferHistoryByID 投影异常: view=%+v err=%v", view, err)
 	}
