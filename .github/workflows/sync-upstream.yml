@@ -1,0 +1,211 @@
+name: Sync Upstream
+
+# GitHub Actions 无法直接监听其他仓库的 push 事件；通过定时轮询上游 main，
+# 仅在 4Nest/moviepilot-neo-go 出现新提交时继续执行同步。
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: 4Nest/moviepilot-neo-go
+  UPSTREAM_OWNER: 4Nest
+  UPSTREAM_BRANCH: main
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      has_changes: ${{ steps.check.outputs.has_changes }}
+    steps:
+      - name: Check upstream changes
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA=$(gh api "repos/${UPSTREAM_REPO}/commits/${UPSTREAM_BRANCH}" --jq .sha)
+          SHORT="${UPSTREAM_SHA:0:7}"
+          AHEAD=$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${UPSTREAM_OWNER}:${UPSTREAM_BRANCH}" --jq .ahead_by)
+          if [ "${AHEAD}" = "0" ]; then
+            echo "上游 ${UPSTREAM_REPO}@${UPSTREAM_BRANCH} 没有未同步提交（${UPSTREAM_SHA}）"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OPEN_PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --json headRefName \
+            --jq '[.[] | select(.headRefName | startswith("sync/upstream-"))] | length')
+          if [ "${OPEN_PR}" -gt 0 ]; then
+            echo "已存在未合并的上游同步 PR，跳过本次同步"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OPEN_ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "${SHORT} in:title" --json title \
+            --jq '[.[] | select(.title | startswith("[upstream-sync]"))] | length')
+          if [ "${OPEN_ISSUE}" -gt 0 ]; then
+            echo "上游提交 ${SHORT} 已有待处理的合并冲突 Issue，跳过本次同步"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "检测到上游新提交 ${UPSTREAM_SHA}（ahead_by=${AHEAD}）"
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
+
+  sync:
+    needs: detect
+    if: needs.detect.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git and fetch upstream
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          SHORT="${UPSTREAM_SHA:0:7}"
+          BRANCH="sync/upstream-${SHORT}"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "${UPSTREAM_SHA}" HEAD; then
+            echo "上游提交已包含在当前 main，跳过合并"
+            echo "merge_ok=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git checkout -b "${BRANCH}"
+          if git merge --no-ff --no-commit "${UPSTREAM_SHA}"; then
+            git commit -m "feat(upstream): 同步上游 ${SHORT}" \
+              -m "由 Upstream Sync 工作流自动合入上游 ${UPSTREAM_REPO}@${UPSTREAM_SHA}。"
+            echo "merge_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo "merge_ok=true" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U | sort > conflicts.txt || true
+            {
+              echo "### 上游同步合并冲突"
+              echo ""
+              echo "- 上游提交：${UPSTREAM_SHA}"
+              echo "- 工作流运行：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo ""
+              echo "冲突文件："
+              echo '```'
+              cat conflicts.txt || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort || true
+            echo "merge_ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report merge conflict
+        if: steps.merge.outputs.merge_ok == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHORT="${{ steps.merge.outputs.short_sha }}"
+          TITLE="[upstream-sync] 上游 ${SHORT} 合并冲突"
+          {
+            echo "上游自动同步遇到合并冲突，需人工或 AI 按 fork 约束解决后手动合入。"
+            echo ""
+            echo "- 上游仓库：https://github.com/${UPSTREAM_REPO}"
+            echo "- 上游提交：https://github.com/${UPSTREAM_REPO}/commit/${{ steps.merge.outputs.upstream_sha }}"
+            echo "- 运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            echo "冲突文件："
+            echo '```'
+            cat conflicts.txt || true
+            echo '```'
+            echo ""
+            echo "解决时请保留 fork 的 metadata.tmdb/media.correct Hook、SSRF benchmark 拦截、签名公钥与原始索引字节保护、确定性插件打包等约束。"
+          } > issue-body.md
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file issue-body.md
+          exit 1
+
+      - name: Push branch and open PR
+        id: pr
+        if: steps.merge.outputs.merge_ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ steps.merge.outputs.branch }}"
+          SHORT="${{ steps.merge.outputs.short_sha }}"
+          git push -u origin "${BRANCH}"
+          cat > pr-body.md <<EOF
+          ## 上游自动同步
+
+          - 上游仓库：${UPSTREAM_REPO}
+          - 上游提交：${{ steps.merge.outputs.upstream_sha }}
+          - 合并方式：merge commit（保留上游祖先，避免下次同步产生伪冲突）
+          - 本 PR 由 .github/workflows/sync-upstream.yml 自动创建
+
+          工作流将显式触发 ci.yml 全量门禁（Go -race、PostgreSQL 17 双 Schema、NeoLex 语料门禁、Web 构建与测试），通过后自动合并；失败时保留 PR 供排查。
+          EOF
+          PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "${BRANCH}" \
+            --title "feat(upstream): 同步上游 ${SHORT}" --body-file pr-body.md)
+          echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
+          echo "${PR_URL}"
+
+      - name: Run CI quality gates on sync branch
+        if: steps.merge.outputs.merge_ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ steps.merge.outputs.branch }}"
+          MERGE_SHA="${{ steps.merge.outputs.merge_sha }}"
+          # 使用 GITHUB_TOKEN 创建的 PR 不会自动触发 pull_request 工作流，显式 dispatch ci.yml。
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "${BRANCH}"
+          RUN_ID=""
+          for _ in $(seq 1 30); do
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch "${BRANCH}" \
+              --event workflow_dispatch --limit 20 --json databaseId,headSha \
+              --jq ".[] | select(.headSha == \"${MERGE_SHA}\") | .databaseId" | head -n 1)
+            if [ -n "${RUN_ID}" ]; then
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "${RUN_ID}" ]; then
+            echo "未能定位已触发的 ci.yml 运行" >&2
+            exit 1
+          fi
+          gh run watch "${RUN_ID}" --repo "$GITHUB_REPOSITORY" --exit-status --interval 15
+
+      - name: Merge validated PR
+        if: steps.merge.outputs.merge_ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ steps.merge.outputs.branch }}"
+          PR_URL="${{ steps.pr.outputs.pr_url }}"
+          gh pr merge "${PR_URL}" --repo "$GITHUB_REPOSITORY" --merge
+          git push origin --delete "${BRANCH}" || true
