@@ -579,7 +579,8 @@ export interface PluginMountContext {
 `InitRequest.host_hooks` 广告宿主支持的精确 Hook 名称。依赖这些能力的插件必须检查名称成员关系；旧核心缺少此字段，不应仅凭核心版本号宣称修正已启用。
 
 - `TMDBMetadataPlugin.OnTMDBMetadata` 接收 `TMDBMetadataHookRequest{tmdb_id,resource,season,episode,metadata}`，返回 `{updated,metadata}`。`resource` 为 `tv|season|episode`，`metadata` 为 TMDB API 原始 JSON。不存在的虚拟季/集也会调用 Hook，此时原始数据可为空。`tv.id`、季号、集号必须与请求一致；重复或非法季集号被拒绝。宿主缓存仅保存原始数据，每次返回（含缓存命中）应用 Hook 后再归一化，停用插件不会遗留虚拟季。
-- `MediaCorrectionPlugin.OnMediaCorrection` 接收 `MediaCorrectionRequest`，返回 `{updated,season,season_end,episode,episode_end,reason}`。入参含 `tmdb_id,media_type,title,subtitle,publish_date,stage,season,season_end,episode,episode_end,explicit_season,original_season,original_season_end,original_episode,original_episode_end`；`stage` 为 `recognize|search|subscribe|transfer`。缺失季号默认为 1，不等同于真正特别篇 S00。原始坐标保留跨阶段不变，输出直接用于搜索匹配、订阅覆盖与整理计划。
+- `MediaCorrectionPlugin.OnMediaCorrection` 接收 `MediaCorrectionRequest`，返回 `{updated,season,season_end,episode,episode_end,reason}`。入参含 `tmdb_id,media_type,title,subtitle,publish_date,stage,season,season_end,episode,episode_end,explicit_season,original_season,original_season_end,original_episode,original_episode_end,episode_group,apply_words`；`stage` 为 `recognize|search|subscribe|transfer`。缺失季号默认为 1，不等同于真正特别篇 S00。原始坐标保留跨阶段不变，输出直接用于搜索匹配、订阅覆盖与整理计划。
+- `episode_group` 为当前请求选中的 TMDB 剧集组 ID（宿主优先取 `ParsedMedia.EpisodeGroup`，为空时回退 `MediaInfo.EpisodeGroup`）；非空时插件不得再套用标准分季表。`apply_words` 为宿主已应用到资源的自定义识别词规则列表；其中包含 `>>` / `<>` 季集偏移表达式时，插件必须跳过修正以避免二次偏移。
 - 整理可附带 `download_history`：`original_torrent_range,target_torrent_range,original_file_range`，每个范围为 `{begin:{season,episode},end:{season,episode}}`。宿主只使用原始种子/文件名与持久化下载时目标快照构造，不将自定义识别词、集数偏移或下载日期伪装为原始证据。`publish_date` 保存原种子发布时间；历史记录缺失时为空。
 
 以下 `HostClient` 方法均通过受授权 UDS `metadata:read` 能力调用。宿主凭据、Token、代理地址绝不出宿主：

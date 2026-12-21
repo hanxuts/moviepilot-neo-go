@@ -74,6 +74,7 @@ func (m *Manager) InvokeMediaCorrection(ctx context.Context, in domain.MediaCorr
 		history = &pluginsdk.CorrectionDownloadHistory{OriginalTorrentRange: convert(h.OriginalTorrentRange), TargetTorrentRange: convert(h.TargetTorrentRange), OriginalFileRange: convert(h.OriginalFileRange)}
 	}
 	req := pluginsdk.MediaCorrectionRequest{TMDBID: in.TMDBID, MediaType: in.MediaType, Anime: in.Anime, MediaTitle: in.MediaTitle, Title: in.Title, Subtitle: in.Subtitle, PublishDate: in.PublishDate, Stage: in.Stage,
+		EpisodeGroup: in.EpisodeGroup, ApplyWords: append([]string(nil), in.ApplyWords...),
 		Season: in.Season, SeasonEnd: in.SeasonEnd, Episode: in.Episode, EpisodeEnd: in.EpisodeEnd, ExplicitSeason: in.ExplicitSeason,
 		OriginalSeason: in.OriginalSeason, OriginalSeasonEnd: in.OriginalSeasonEnd, OriginalEpisode: in.OriginalEpisode, OriginalEpisodeEnd: in.OriginalEpisodeEnd, DownloadHistory: history}
 	for _, mp := range m.runningHookPlugins(pluginsdk.HookMediaCorrection) {

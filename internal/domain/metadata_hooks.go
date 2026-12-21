@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 type metadataHookBypassKey struct{}
@@ -61,6 +62,8 @@ type MediaCorrectionInput struct {
 	Subtitle string `json:"subtitle,omitempty"`
 	PublishDate string `json:"publish_date,omitempty"`
 	Stage string `json:"stage,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
+	ApplyWords []string `json:"apply_words,omitempty"`
 	Season int `json:"season"`
 	SeasonEnd int `json:"season_end"`
 	Episode int `json:"episode"`
@@ -116,9 +119,12 @@ func ApplyMediaCorrection(ctx context.Context, inv MediaCorrectionHookInvoker, p
 	genres := media.GenreIDs
 	if original, ok := media.Extra["original_genre_ids"].([]int); ok { genres = original }
 	for _, id := range genres { if id == 16 { animation = true; break } }
+	episodeGroup := strings.TrimSpace(p.EpisodeGroup)
+	if episodeGroup == "" { episodeGroup = strings.TrimSpace(media.EpisodeGroup) }
+	applyWords := append([]string(nil), p.ApplyWords...)
 	resp := inv.InvokeMediaCorrection(ctx, MediaCorrectionInput{
 		TMDBID: media.TMDBID, MediaType: "tv", Anime: animation, MediaTitle: media.Title, Title: p.CorrectionTitle, Subtitle: p.CorrectionSubtitle,
-		PublishDate: p.CorrectionPublishDate, Stage: stage, Season: s, SeasonEnd: se, Episode: e, EpisodeEnd: ee,
+		PublishDate: p.CorrectionPublishDate, Stage: stage, EpisodeGroup: episodeGroup, ApplyWords: applyWords, Season: s, SeasonEnd: se, Episode: e, EpisodeEnd: ee,
 		ExplicitSeason: p.OriginalExplicitSeason, OriginalSeason: o.Begin.Season, OriginalSeasonEnd: o.End.Season,
 		OriginalEpisode: o.Begin.Episode, OriginalEpisodeEnd: o.End.Episode, DownloadHistory: history,
 	})

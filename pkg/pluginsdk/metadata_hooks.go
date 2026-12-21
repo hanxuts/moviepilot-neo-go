@@ -33,6 +33,8 @@ type CorrectionDownloadHistory struct {
 
 // MediaCorrectionRequest preserves the untouched resource coordinates across
 // stages. Publication evidence is supplied from the host-owned torrent record.
+// EpisodeGroup names the selected TMDB episode group (when any), and ApplyWords
+// carries the recognition-word rules already applied to the source title.
 type MediaCorrectionRequest struct {
 	TMDBID int `json:"tmdb_id"`
 	MediaType string `json:"media_type"`
@@ -42,6 +44,8 @@ type MediaCorrectionRequest struct {
 	Subtitle string `json:"subtitle,omitempty"`
 	PublishDate string `json:"publish_date,omitempty"`
 	Stage string `json:"stage,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
+	ApplyWords []string `json:"apply_words,omitempty"`
 	Season int `json:"season"`
 	SeasonEnd int `json:"season_end"`
 	Episode int `json:"episode"`

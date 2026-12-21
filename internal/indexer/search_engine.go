@@ -1492,8 +1492,13 @@ func slimSearchParsed(p *domain.ParsedMedia) *domain.ParsedMedia {
 
 func correctSearchItem(ctx context.Context, item *SearchResultItem, req SearchRequest) {
 	media := req.ExpectedMedia
+	episodeGroup := strings.TrimSpace(req.EpisodeGroup)
 	if media == nil && req.ExpectedTMDBID > 0 {
-		media = &domain.MediaInfo{TMDBID: req.ExpectedTMDBID, Type: req.MediaType}
+		media = &domain.MediaInfo{TMDBID: req.ExpectedTMDBID, Type: req.MediaType, EpisodeGroup: episodeGroup}
+	} else if media != nil && strings.TrimSpace(media.EpisodeGroup) == "" && episodeGroup != "" {
+		mc := *media
+		mc.EpisodeGroup = episodeGroup
+		media = &mc
 	}
 	domain.ApplyMediaCorrection(ctx, req.MediaCorrectionHooks, item.Parsed, media, "search", item.Torrent.Title, item.Torrent.Description, item.Torrent.PubDate, nil)
 }

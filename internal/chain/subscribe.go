@@ -2336,12 +2336,13 @@ func (c *SubscribeChain) resolveSubscribeSearchMediaContext(
 		return &domain.MediaInfo{}, nil, nil
 	}
 	searchMedia := &domain.MediaInfo{
-		Type:     sub.Type,
-		Category: strings.TrimSpace(sub.MediaCategory),
-		Title:    sub.Name,
-		Year:     sub.Year,
-		TMDBID:   sub.TMDBID,
-		IMDBID:   sub.IMDBID,
+		Type:         sub.Type,
+		Category:     strings.TrimSpace(sub.MediaCategory),
+		Title:        sub.Name,
+		Year:         sub.Year,
+		TMDBID:       sub.TMDBID,
+		IMDBID:       sub.IMDBID,
+		EpisodeGroup: subEpisodeGroupString(sub),
 	}
 	if c == nil || c.deps.MediaChain == nil {
 		return searchMedia, nil, nil
@@ -9483,7 +9484,7 @@ func (c *SubscribeChain) correctCandidateParsed(ctx context.Context, pm *domain.
 		return pm
 	}
 	cp := *pm
-	domain.ApplyMediaCorrection(ctx, c.deps.MediaCorrectionHooks, &cp, &domain.MediaInfo{TMDBID: sub.TMDBID, Type: sub.Type}, "subscribe", tor.Title, tor.Description, tor.PubDate, nil)
+	domain.ApplyMediaCorrection(ctx, c.deps.MediaCorrectionHooks, &cp, &domain.MediaInfo{TMDBID: sub.TMDBID, Type: sub.Type, EpisodeGroup: subEpisodeGroupString(sub)}, "subscribe", tor.Title, tor.Description, tor.PubDate, nil)
 	return &cp
 }
 

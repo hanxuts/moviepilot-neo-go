@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"strings"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
 
@@ -26,6 +27,9 @@ func (a *Aggregator) Scrape(ctx context.Context, q ScrapeQuery) (*ScrapeResult, 
 	}
 	a.hooksMu.RLock(); inv := a.correctionHooks; a.hooksMu.RUnlock()
 	if q.Parsed != nil {
+		if strings.TrimSpace(media.EpisodeGroup) == "" && strings.TrimSpace(q.EpisodeGroup) != "" {
+			media.EpisodeGroup = strings.TrimSpace(q.EpisodeGroup)
+		}
 		domain.ApplyMediaCorrection(ctx, inv, q.Parsed, media, "recognize", q.Parsed.CorrectionTitle, q.Parsed.CorrectionSubtitle, q.Parsed.CorrectionPublishDate, nil)
 		if q.Parsed.BeginSeason != nil { s := *q.Parsed.BeginSeason; media.Season = &s }
 	}

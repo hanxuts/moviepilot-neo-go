@@ -92,3 +92,25 @@ func TestMissingSeasonIsNotAnExplicitSpecial(t *testing.T) {
 		t.Fatalf("explicit special was lost: %+v", sp)
 	}
 }
+
+func TestCorrectionContractCarriesEpisodeGroupAndApplyWords(t *testing.T) {
+	h := &historyResourceCorrection{}
+	words := []string{`EP <> END >> EP+10`}
+	parsed := correctionParsedRange(1, 13, 13)
+	parsed.EpisodeGroup = "eg-parsed"
+	parsed.ApplyWords = words
+	media := &MediaInfo{TMDBID: 42, Type: MediaTypeTV, Title: "Series", EpisodeGroup: "eg-media"}
+	ApplyMediaCorrection(context.Background(), h, parsed, media, "search", "Series E13", "", "", nil)
+	if h.last.EpisodeGroup != "eg-parsed" || len(h.last.ApplyWords) != 1 || h.last.ApplyWords[0] != words[0] {
+		t.Fatalf("parsed correction context lost: %+v", h.last)
+	}
+	words[0] = "mutated"
+	if len(h.last.ApplyWords) == 0 || h.last.ApplyWords[0] == "mutated" {
+		t.Fatal("correction input aliased caller apply words")
+	}
+	fallback := correctionParsedRange(1, 2, 2)
+	ApplyMediaCorrection(context.Background(), h, fallback, media, "search", "Series E2", "", "", nil)
+	if h.last.EpisodeGroup != "eg-media" {
+		t.Fatalf("media episode group fallback lost: %+v", h.last)
+	}
+}

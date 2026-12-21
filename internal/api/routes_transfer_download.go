@@ -3099,6 +3099,11 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			sn := *req.Season
 			media.Season = &sn
 		}
+		if episodeGroup != "" && media != nil && strings.TrimSpace(media.EpisodeGroup) == "" {
+			mCopy := *media
+			mCopy.EpisodeGroup = episodeGroup
+			media = &mCopy
+		}
 		s.correctTransferMedia(runCtx, parsed, media, baseName, "", correctionProvenance)
 		if media.Category == "" && s.deps.CategoryMatcher != nil {
 			media.Category = strings.TrimSpace(s.deps.CategoryMatcher.MatchMediaInfo(media))
@@ -4696,6 +4701,11 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 		if reqSeason != nil && *reqSeason >= 0 {
 			sn := *reqSeason
 			media.Season = &sn
+		}
+		if episodeGroup != "" && media != nil && strings.TrimSpace(media.EpisodeGroup) == "" {
+			mCopy := *media
+			mCopy.EpisodeGroup = episodeGroup
+			media = &mCopy
 		}
 		var correctionHistory *db.DownloadHistoryRow
 		if hash := strings.TrimSpace(r.URL.Query().Get("download_hash")); hash != "" && s.deps.DB != nil {

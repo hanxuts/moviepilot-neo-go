@@ -105,3 +105,19 @@ func TestMediaCorrectionChainOrderValidationAndFailOpen(t *testing.T){
  out:=m.InvokeMediaCorrection(context.Background(),domain.MediaCorrectionInput{TMDBID:42,MediaType:"tv",Season:1,SeasonEnd:1,Episode:13,EpisodeEnd:13,OriginalSeason:1,OriginalSeasonEnd:1,OriginalEpisode:13,OriginalEpisodeEnd:13,PublishDate:"2024-07-01",Stage:"search"})
  if !out.Updated || out.Season!=2 || out.Episode!=2 || strings.Join(order,",")!="first,invalid,error,last"{t.Fatalf("unexpected chain: %+v %v",out,order)}
 }
+
+func TestMediaCorrectionRequestForwardsEpisodeGroupAndApplyWords(t *testing.T){
+ m:=&Manager{plugins:make(map[string]*managedPlugin)}
+ var got pluginsdk.MediaCorrectionRequest
+ addCorrectionPlugin(m,"Capture",1,true,true,func(r *http.Request)(*http.Response,error){
+  if err:=json.NewDecoder(r.Body).Decode(&got);err!=nil{t.Fatalf("decode request: %v",err)}
+  return correctionJSON(pluginsdk.MediaCorrectionResponse{}),nil
+ })
+ out:=m.InvokeMediaCorrection(context.Background(),domain.MediaCorrectionInput{
+  TMDBID:42,MediaType:"tv",Stage:"search",Season:1,SeasonEnd:1,Episode:13,EpisodeEnd:13,
+  EpisodeGroup:"eg-1",ApplyWords:[]string{`EP <> END >> EP+10`},
+ })
+ if out.Updated || got.EpisodeGroup!="eg-1" || len(got.ApplyWords)!=1 || got.ApplyWords[0]!=`EP <> END >> EP+10` {
+  t.Fatalf("contract fields lost: out=%+v req=%+v",out,got)
+ }
+}
