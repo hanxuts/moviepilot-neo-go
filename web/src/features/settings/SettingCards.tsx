@@ -1411,7 +1411,7 @@ export function DirectoryCard({
                     onValueChange={v => updateDraft('monitor_type', v)}
                     options={[
                       { value: 'downloader', label: '下载器监控' },
-                      { value: 'monitor', label: '目录实时监控' },
+                      { value: 'monitor', label: '目录监控（定时扫描）' },
                       { value: 'manual', label: '仅手动整理' },
                       { value: '', label: '不整理' },
                     ]}
@@ -1481,18 +1481,6 @@ export function DirectoryCard({
                     value={draft.library_storage || 'local'}
                     onValueChange={v => updateDraft('library_storage', v)}
                     options={storageOptions}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor={`${uid}-monitor-mode`}>监控模式</Label>
-                  <Select
-                    id={`${uid}-monitor-mode`}
-                    value={draft.monitor_mode || 'fast'}
-                    onValueChange={v => updateDraft('monitor_mode', v)}
-                    options={[
-                      { value: 'fast', label: '性能模式 (inotify)' },
-                      { value: 'compatibility', label: '兼容模式 (轮询)' },
-                    ]}
                   />
                 </div>
                 <div className="sm:col-span-2">

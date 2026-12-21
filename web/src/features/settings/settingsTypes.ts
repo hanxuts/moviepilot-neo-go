@@ -86,7 +86,6 @@ export interface TransferDirectoryConf {
   download_path?: string
   priority?: number
   monitor_type?: '' | 'downloader' | 'monitor' | 'manual' | string
-  monitor_mode?: 'fast' | 'compatibility' | string
   media_type?: '' | '电影' | '电视剧' | string
   media_category?: string
   transfer_type?: 'move' | 'copy' | 'link' | 'softlink' | 'rclone_copy' | 'rclone_move' | string
@@ -906,7 +905,6 @@ export function createDefaultDirectory(existingCount = 0): TransferDirectoryConf
     download_path: '/downloads',
     priority: existingCount,
     monitor_type: 'downloader',
-    monitor_mode: 'fast',
     media_type: '',
     media_category: '',
     transfer_type: 'link',

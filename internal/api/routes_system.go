@@ -3668,7 +3668,6 @@ func mergeSetupDirectory(existing []map[string]any, in setupWizardDirectoryInput
 		"download_path":           dlPath,
 		"priority":                len(out),
 		"monitor_type":            "downloader",
-		"monitor_mode":            "fast",
 		"media_type":              "",
 		"media_category":          "",
 		"transfer_type":           transferType,

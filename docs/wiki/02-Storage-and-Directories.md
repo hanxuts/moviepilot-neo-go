@@ -11,7 +11,14 @@ MoviePilot-Neo-Go 支持本地存储以及 WebDAV、阿里云盘、OpenList、Al
 - `download_path`：下载器映射后的本地源目录；
 - `library_path`：整理后的本地媒体库目标目录；
 - `media_type` / `media_category`：媒体类型与二级分类子目录；
-- `monitor_type` / `transfer_type`：监控方式与整理模式（硬链接 / 软链接 / 复制 / 移动）。
+- `monitor_type`：自动整理触发方式，支持 `downloader`（下载器监控）、`monitor`（目录监控定时扫描）、`manual`（仅手动整理）或空值（不整理）；
+- `transfer_type`：整理模式（硬链接 / 软链接 / 复制 / 移动）。
+
+### 目录监控说明
+
+- 「目录监控（定时扫描）」由内置定时任务「目录监控整理」（`directory_monitor`）轮询执行，默认每 2 分钟扫描一次；
+- 新文件需静置超过 30 秒稳定窗口后才会入库，防止整理写入中的文件；
+- 当前不提供 inotify 实时监听模式，也没有 `monitor_mode` 配置项。
 
 ## 3. 路径安全
 
