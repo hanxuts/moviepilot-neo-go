@@ -25,7 +25,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      issues: read
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
     steps:
@@ -50,10 +49,9 @@ jobs:
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          OPEN_ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "${SHORT} in:title" --json title \
-            --jq '[.[] | select(.title | startswith("[upstream-sync]"))] | length')
-          if [ "${OPEN_ISSUE}" -gt 0 ]; then
-            echo "上游提交 ${SHORT} 已有待处理的合并冲突 Issue，跳过本次同步"
+          CONFLICT_REF=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/sync/upstream-conflict-${SHORT}" --jq 'length' 2>/dev/null || echo 0)
+          if [ "${CONFLICT_REF}" -gt 0 ]; then
+            echo "上游提交 ${SHORT} 已有待处理的合并冲突分支 sync/upstream-conflict-${SHORT}，跳过本次同步"
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -68,7 +66,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
     steps:
       - name: Checkout fork main
@@ -123,29 +120,41 @@ jobs:
             echo "merge_ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Report merge conflict
+      - name: Publish conflict report branch and fail
         if: steps.merge.outputs.merge_ok == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           SHORT="${{ steps.merge.outputs.short_sha }}"
-          TITLE="[upstream-sync] 上游 ${SHORT} 合并冲突"
+          REPORT_DIR=".github/upstream-sync"
+          mkdir -p "${REPORT_DIR}"
+          cp conflicts.txt "${REPORT_DIR}/conflicts-${SHORT}.txt"
           {
-            echo "上游自动同步遇到合并冲突，需人工或 AI 按 fork 约束解决后手动合入。"
+            echo "# 上游同步合并冲突"
             echo ""
             echo "- 上游仓库：https://github.com/${UPSTREAM_REPO}"
             echo "- 上游提交：https://github.com/${UPSTREAM_REPO}/commit/${{ steps.merge.outputs.upstream_sha }}"
             echo "- 运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo ""
+            echo "需人工或 AI 按 fork 约束解决后手动合入；解决并删除 \`sync/upstream-conflict-${SHORT}\` 分支后，工作流会恢复自动同步。"
+            echo ""
+            echo "## 冲突文件"
+            echo '```'
+            cat conflicts.txt || true
+            echo '```'
+          } > "${REPORT_DIR}/conflicts-${SHORT}.md"
+          git add "${REPORT_DIR}"
+          git commit -m "chore(upstream-sync): 记录上游 ${SHORT} 合并冲突"
+          git push -u origin "HEAD:refs/heads/sync/upstream-conflict-${SHORT}"
+          {
+            echo "### 上游同步合并冲突"
+            echo ""
+            echo "已推送冲突报告分支：\`sync/upstream-conflict-${SHORT}\`"
+            echo ""
             echo "冲突文件："
             echo '```'
             cat conflicts.txt || true
             echo '```'
-            echo ""
-            echo "解决时请保留 fork 的 metadata.tmdb/media.correct Hook、SSRF benchmark 拦截、签名公钥与原始索引字节保护、确定性插件打包等约束。"
-          } > issue-body.md
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file issue-body.md
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
       - name: Push branch and open PR
