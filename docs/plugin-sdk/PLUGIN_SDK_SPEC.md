@@ -78,9 +78,9 @@ events:
   - transfer.complete
   - media.scraped
 
-# 同步 Hook（身份拦截 800ms；元数据/季集修正 30s；登录超管无条件豁免）
+# 同步 Hook（身份拦截 800ms；元数据/季集修正 30s；登录超管无条件豁免；单插件超时自动熔断跳过）
 hooks: []
-  # 可选：auth.intercept | subscribe.intercept | message.action | transfer.rename | metadata.tmdb | media.correct
+  # 可选：auth.intercept | subscribe.intercept | message.action | transfer.rename | episode.remap | metadata.tmdb | media.correct
 
 # 外部二进制依赖探测（先查 <pluginDir>/bin，再查 PATH；结果经 MP_PLUGIN_BIN_<UPPER_NAME> 注入）
 requires:
@@ -248,6 +248,12 @@ ui:
 
 通过 `MP_HOST_SOCKET`（Unix Domain Socket）访问，所有请求必须携带 `X-Plugin-Token: <MP_HOST_TOKEN>`。旧版 `/host/*` 已完全移除。
 
+### 5.0 宿主运行时能力探测（推荐用于向下兼容优雅降级）
+
+| 端点 | Go SDK 方法 | 所需权限 | 说明 |
+|---|---|---|---|
+| `GET /host/v1/capabilities` | `HostClient.GetHostCapabilities` / `HasHostFeature` | 无（仅需合法 `X-Plugin-Token`） | 返回当前宿主 `core_version`、`api_version`、已装配的 `features` 特性标识清单（如 `site.fetch.api.v1`、`subscribe.skip_notify.v1`、`library.lite.v1`、`ui.esm_css.v1`）以及本插件当前已获授权的 `granted_permissions`。宿主同时会在 `POST /_internal/init` 的 `InitRequest.host_features` 中预先下发同一清单。对不支持该端点的老版本宿主，`GetHostCapabilities` 返回包装 `ErrUnsupportedCapability` 的错误，`HasHostFeature` 自动降级返回 `false`，使插件可在不抬高 `min_core_version` 的前提下优雅降级可选能力。 |
+
 ### 5.1 存储、KV 与配置
 
 | 端点 | 所需权限 | 说明与约束 |
@@ -293,6 +299,16 @@ ui:
 | `POST /host/v1/notify/{send\|edit\|tg-approvers}` | `notify:send` | 发送/编辑通知与校验 TG 审批人 |
 | `POST /host/v1/events/emit` | `event:emit` | 向宿主 EventBus 广播事件 |
 | `POST /host/v1/plugins/{target}/call/{action}` | `plugin:call:<target>` | 跨插件 RPC；校验被调方 `exports` 白名单；宿主注入 `X-MP-Caller-Plugin`；调用深度上限 `4`；单次超时 `30s` |
+
+### 5.5 轻量只读媒体库聚合、文件目标与沙箱安全封面
+
+> **当前范围说明（轻量只读最小集）**：本组接口直接复用宿主现有成功整理记录（`transferhistory` / `strm_record`）与既有 `mediaserveritem` 元数据/封面补全（纯数据库与内存聚合，普通请求绝不触发磁盘递归扫盘或逐作品远程刮削）。**不包含**全盘递归扫盘索引引擎、异步刷新任务队列、快照版本锁、`/host/v1/library/changes` 增量游标、媒体库变更事件总线或跨 iframe 前端查询缓存协议。
+
+| 端点 | Go SDK 方法 | 所需权限（Grant） | 参数 / 响应与安全边界 |
+|---|---|---|---|
+| `GET /host/v1/library/media` | `HostClient.ListLibraryMedia` | `metadata:read` | 参数：`type`（`movie`\|`tv`\|`""`）、`query`（标题/年份）、`page`（默认 `1`）、`page_size`（默认 `30`，上限 `100`）。按作品聚合稳定分页返回 `media_id`（有 TMDB ID 时优先 `tmdb:<type>:<id>`，无 TMDB ID 时按类型+规范化标题+年份确定性生成 `work:<type>:<hash>`，不伪造元数据）、`title`、`year`、`tmdb_id`、`imdb_id`、`poster_url`、`backdrop_url`、`artwork_ref`、`file_count`、`season_count`、`seasons`、`updated_at` 及 `source`。**安全红线**：列表响应严禁泄露任何物理文件路径，并实时按当前授权目录边界过滤。 |
+| `GET /host/v1/library/media/{id}/targets` | `HostClient.ListLibraryTargets` | `storage:read` | 参数：`season`（可选按季筛选）、`page`（默认 `1`）、`page_size`（默认 `100`，上限 `200`）。返回作品在当前授权目录内的文件目标（`file_id`、`storage`、`path`、`pick_code`、`file_name`、`size`、`season`、`episode`、`transfer_id`、`is_strm`、`updated_at`），支持多季/多集/同集多版本及本地、云盘（如 `u115`）、STRM 目标表达；返回字段可直接传给 `HostClient.ReadStorageStream`。**安全红线**：`pick_code` 仅含纯云盘句柄，绝不含 Cookie/Token/长期直链；目录或权限撤销后立刻不可见，绝不越权返回缓存路径。 |
+| `POST /host/v1/library/artwork/resolve` | `HostClient.ResolveLibraryArtwork` | `metadata:read` | 请求体 `{"artwork_ref":"...","poster_url":"...","kind":"poster\|backdrop","width":500}`，返回 `{"url":"/api/v1/plugin/artwork?token=...","expires_at":...}`。将合法 TMDB 图片路径或宿主 `mediaserveritem` 已存在的受控媒体服图片引用解析为短时（默认 20 分钟）HMAC-SHA256 签名只读代理 URL，供无 `allow-same-origin`、无 Cookie 的社区沙箱 iframe 直接 `<img src>` 加载。**安全红线**：无图或无匹配媒体服条目时安全返回空 URL；严禁暴露 TMDB Key、媒体服 Key、Cookie 或内网地址；拒绝任意外部非法 URL、SSRF 目标与路径穿越（返回 `403`）；代理端点仅放行安全 `image/*`（拒绝 SVG/HTML）并强制附带 `X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: cross-origin` 与 `Cache-Control: private, max-age=...`。 |
 
 ---
 
@@ -532,17 +548,24 @@ export interface PluginMountContext {
 - 签名文件：`registry.json.sig` 为对 `registry.json` 原始字节流的 Base64 编码 ed25519 签名。
 - 拉取安全策略：宿主拉取 `registry.json` **默认直连**，仅在直连失败时回退加速代理并在 UI 标注「索引经代理获取」；安装包本身可走加速代理，下载后强制校验 `sha256` 与二进制 ELF/Mach-O 架构头。
 
-### 10.2 `mp-neo plugin` CLI 工具链
+### 10.2 开发者 CLI 工具链（`mp-plugin-pack` / `mp-neo plugin`）
 
-- `mp-neo plugin validate <dir>`：
+推荐使用零前端/零数据库依赖的轻量独立二进制 `CGO_ENABLED=0 go build ./cmd/mp-plugin-pack`（与 `mp-neo plugin <subcmd>` 共用同一实现 `internal/pluginhost/pluginctl`）：
+
+- `mp-plugin-pack validate [--build] <dir>`：
   1. 校验 `manifest.yaml`（`api_version`、ID、权限合法性、路径安全、MCP 工具名长度等）；
   2. 打印权限风险分级报告（高/中/低危项）；
-  3. 调用 `pkg/pluginsdk/conformance` 真实拉起插件进程，验收 `/_internal/health`、init、HTTP 透明代理回显、事件投递及 `MP_PARENT_WATCH=stdin` EOF 优雅退出。
-- `mp-neo plugin pack <dir>`：
-  - 支持交叉编译 `linux/amd64`、`linux/arm64`、`linux/arm/v7`、`darwin/arm64`，打包 `.tar.gz`、计算 `sha256`、生成/更新 `registry.json`，并支持 `--sign-key <ed25519-priv-base64-or-file>` 生成 `registry.json.sig`。
-- `mp-neo plugin dev <dir>`：
+  3. 调用 `pkg/pluginsdk/conformance` 真实拉起插件进程，验收 `/_internal/health`、init、HTTP 透明代理回显、事件投递及 `MP_PARENT_WATCH=stdin` EOF 优雅退出（未预先编译二进制时附带 `--build`）。
+- `mp-plugin-pack pack <dir>`：
+  - 支持交叉编译 `linux/amd64`、`linux/arm64`、`linux/arm/v7`、`darwin/arm64`，打包 `.tar.gz`（自动打入 `ui/dist/index.mjs` 与自包含样式 `ui/dist/style.css`）、计算 `sha256`、生成/更新 `registry.json`，并支持 `--sign-key <ed25519-priv-hex-or-base64-or-file>` 生成 `registry.json.sig` 及 `--verify-official-key` 签名前官方公钥一致性校验。
+- `mp-plugin-pack keygen [--out-priv <file>] [--out-pub <file>]`：
+  - 生成用于去中心化插件源签名的 Ed25519 密钥对。
+- `mp-plugin-pack verify-key --sign-key <key>`：
+  - 校验 Ed25519 私钥派生公钥是否命中宿主内置官方信任公钥集合，避免发布流水线出现密钥漂移。
+- `mp-plugin-pack dev <dir>`：
   - 开发热重启模式：监听源码与 `manifest.yaml` 变更，自动重新编译并触发本地运行中宿主热重载（或本地拉起验证）。
-- Reusable GitHub Action：仓库 `.github/workflows/plugin-pack.yml` 封装 `mp-neo plugin pack`，第三方仓库可通过 `uses:` 直接构建多架构 Release 与更新 `registry.json`。
+- Reusable GitHub Action：仓库 `.github/workflows/plugin-pack.yml` 封装轻量 `mp-plugin-pack`，第三方仓库可通过 `uses:` 直接构建多架构压缩包与已签名 `registry.json` 并上传为 Workflow Artifacts（再交由各自 Release 步骤发布）。
+- 离线验签缓存：宿主拉取官方插件源验签通过后会原子持久化缓存至 `<CONFIG_DIR>/plugin_registry_cache/official.cache.json`；当远端不可达时优先回退最新本地已验签缓存，再回退二进制内嵌兜底快照。
 - 第三方 `go test` 集成：在插件测试中引入 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk/conformance` 即可在 CI 自动运行官方一致性测试套件。
 - 独立子模块发布说明：`pkg/pluginsdk` 为独立 Go 子模块（`github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`），对外正式发布时需在公开主仓库打 `pkg/pluginsdk/v1.x.y` 前缀 Tag，第三方插件即可在 `go.mod` 中直接 `require github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v1.x.y`。
 - `plugin pack` 同时保留插件根目录的可选 `LICENSE` / `LICENSE.*`、`COPYING` / `COPYING.*`、`NOTICE` / `NOTICE.*`、`THIRD_PARTY_NOTICES` / `THIRD_PARTY_NOTICES.*` 常规文件；不跟随符号链接。上游许可证及来源声明应放在这些分发资产中。

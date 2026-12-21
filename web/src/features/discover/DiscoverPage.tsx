@@ -1911,7 +1911,8 @@ export default function DiscoverPage() {
                       value={minVoteCount}
                       onValueChange={v => setMinVoteCount(Math.max(0, Math.trunc(v)))}
                       aria-label="最低评分数"
-                      className="w-[96px] min-h-[36px] sm:min-h-0 shrink-0"
+                      className="w-[136px] sm:w-[104px] min-h-[36px] sm:min-h-0 shrink-0"
+                      inputClassName="min-w-[44px] min-h-[36px] sm:min-h-0"
                     />
                     <span className="text-[12px] text-[var(--fg-muted)] w-8 shrink-0">
                       {minVoteCount === 0 ? '不限' : '人起'}

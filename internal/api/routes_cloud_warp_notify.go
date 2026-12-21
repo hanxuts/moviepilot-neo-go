@@ -34,6 +34,7 @@ func (s *Server) registerCloudWarpNotifyRoutes() {
 	s.mux.HandleFunc("GET /api/v1/cloud/115/avatar", s.requireUserOrResource(s.handleCloud115Avatar))
 	s.mux.HandleFunc("GET /api/v1/cloud/139/status", s.RequireAdmin(s.handleCloud139Status))
 	s.mux.HandleFunc("POST /api/v1/cloud/139/test", s.RequireInteractiveAdmin(s.handleCloud139Test))
+	s.mux.HandleFunc("DELETE /api/v1/cloud/139/auth", s.RequireInteractiveAdmin(s.handleCloud139AuthDelete))
 	s.mux.HandleFunc("GET /api/v1/cloud/guard", s.RequireAdmin(s.handleCloudGuard))
 	s.mux.HandleFunc("POST /api/v1/cloud/guard/reset", s.RequireInteractiveAdmin(s.handleCloudGuardReset))
 	s.mux.HandleFunc("GET /api/v1/cloud/status", s.RequireAdmin(s.handleCloudGuard))
@@ -44,6 +45,7 @@ func (s *Server) registerCloudWarpNotifyRoutes() {
 	s.mux.HandleFunc("POST /api/v1/cloud/auth/cookie/qrcode", s.RequireInteractiveAdmin(s.handleCloud115CookieQR))
 	s.mux.HandleFunc("GET /api/v1/cloud/auth/cookie/poll", s.RequireInteractiveAdmin(s.handleCloud115CookiePoll))
 	s.mux.HandleFunc("POST /api/v1/cloud/auth/cookie/manual", s.RequireInteractiveAdmin(s.handleCloud115CookieManual))
+	s.mux.HandleFunc("DELETE /api/v1/cloud/auth/cookie", s.RequireInteractiveAdmin(s.handleCloud115CookieDelete))
 	s.mux.HandleFunc("GET /api/v1/cloud/offline/tasks", s.RequireAdmin(s.handleCloudOfflineTasks))
 	s.mux.HandleFunc("POST /api/v1/cloud/offline/submit", s.RequireAdmin(s.handleCloudOfflineSubmit))
 	s.mux.HandleFunc("POST /api/v1/cloud/offline/tasks/cleanup", s.RequireAdmin(s.handleCloudOfflineCleanup))
@@ -571,6 +573,137 @@ func (s *Server) handleCloud115CookieManual(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleCloud115CookieDelete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx := r.Context()
+	rawApp := strings.TrimSpace(r.URL.Query().Get("app"))
+	if rawApp == "" && r.Body != nil && r.ContentLength != 0 {
+		var req struct {
+			App string `json:"app"`
+		}
+		_ = decodeJSONBody(r, &req)
+		rawApp = strings.TrimSpace(req.App)
+	}
+	normRaw := strings.ToLower(rawApp)
+	var targetApp cloud115.CookieChannelApp
+	switch normRaw {
+	case "", "all":
+		targetApp = ""
+	case string(cloud115.AppWeb):
+		targetApp = cloud115.AppWeb
+	case string(cloud115.AppAndroid):
+		targetApp = cloud115.AppAndroid
+	case string(cloud115.AppTV):
+		targetApp = cloud115.AppTV
+	case string(cloud115.AppAlipayMini):
+		targetApp = cloud115.AppAlipayMini
+	default:
+		writeDetailError(w, http.StatusBadRequest, fmt.Sprintf("不支持的 115 Cookie 终端类型: %s", rawApp))
+		return
+	}
+
+	removedApps, remainingApps, err := DeleteCloud115CookiesFromDB(ctx, s.deps.DB, targetApp)
+	if err != nil {
+		if s.deps.Logs != nil {
+			s.deps.Logs.Logger(domain.ScopeCloud115).WarnContext(ctx, "删除 115 Cookie 持久化凭证失败",
+				"app", normRaw, "actor", actorFromContext(ctx), "error", err.Error())
+		}
+		writeDetailError(w, http.StatusInternalServerError, "删除 115 Cookie 失败")
+		return
+	}
+
+	hasCookie := false
+	if s.deps.Cloud115 != nil {
+		memRemoved, cerr := s.deps.Cloud115.ClearCookie(targetApp)
+		if cerr != nil {
+			writeDetailError(w, http.StatusBadRequest, cerr.Error())
+			return
+		}
+		if len(removedApps) == 0 && len(memRemoved) > 0 {
+			for _, a := range memRemoved {
+				removedApps = append(removedApps, string(a))
+			}
+		}
+		LoadCloud115CredentialsFromDB(ctx, s.deps.DB, s.deps.Cloud115)
+		hasCookie = s.deps.Cloud115.HasCookieChannel()
+	}
+
+	if s.deps.Bus != nil {
+		s.deps.Bus.Publish(ctx, domain.EventConfigUpdated, map[string]any{"key": cloud115CredsConfigKey})
+	}
+	if s.deps.Logs != nil {
+		scopeApp := "all"
+		if targetApp != "" {
+			scopeApp = string(targetApp)
+		}
+		s.deps.Logs.Logger(domain.ScopeCloud115).InfoContext(ctx, "已删除 115 Cookie 凭证并热清空运行态",
+			"app", scopeApp,
+			"removed_apps", removedApps,
+			"remaining_apps", remainingApps,
+			"has_cookie", hasCookie,
+			"actor", actorFromContext(ctx),
+		)
+	}
+
+	msg := "已清空 115 Cookie 凭证"
+	appLabel := "all"
+	if targetApp != "" {
+		appLabel = string(targetApp)
+		msg = fmt.Sprintf("已删除 115 (%s) Cookie 凭证", targetApp)
+	}
+	if removedApps == nil {
+		removedApps = []string{}
+	}
+	if remainingApps == nil {
+		remainingApps = []string{}
+	}
+	writeJSON(w, http.StatusOK, APIResponse{
+		Success: true,
+		Message: msg,
+		Data: map[string]any{
+			"app":            appLabel,
+			"removed_apps":   removedApps,
+			"remaining_apps": remainingApps,
+			"has_cookie":     hasCookie,
+		},
+	})
+}
+
+func (s *Server) handleCloud139AuthDelete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx := r.Context()
+	if err := DeleteCloud139CredentialsFromDB(ctx, s.deps.DB); err != nil {
+		if s.deps.Logs != nil {
+			s.deps.Logs.Logger(domain.ScopeCloud115).WarnContext(ctx, "清除移动云盘持久化凭据失败",
+				"actor", actorFromContext(ctx), "error", err.Error())
+		}
+		writeDetailError(w, http.StatusInternalServerError, "清除移动云盘凭据失败")
+		return
+	}
+	configured := false
+	if s.deps.Cloud139 != nil {
+		s.deps.Cloud139.SyncCredential(cloud139.Credential{})
+		LoadCloud139CredentialsFromDB(ctx, s.deps.DB, s.deps.Cloud139)
+		configured = s.deps.Cloud139.HasAuth()
+	}
+	if s.deps.Bus != nil {
+		s.deps.Bus.Publish(ctx, domain.EventConfigUpdated, map[string]any{"key": cloud139CredsConfigKey})
+	}
+	if s.deps.Logs != nil {
+		s.deps.Logs.Logger(domain.ScopeCloud115).InfoContext(ctx, "已清除移动云盘凭据并热清空运行态",
+			"configured", configured,
+			"actor", actorFromContext(ctx),
+		)
+	}
+	writeJSON(w, http.StatusOK, APIResponse{
+		Success: true,
+		Message: "已清除移动云盘凭据",
+		Data: map[string]any{
+			"configured": configured,
+		},
+	})
+}
+
 const defaultCloudOfflineRefreshCooldown = 30 * time.Second
 
 func (s *Server) cloudOfflineRefreshCooldown() time.Duration {
@@ -830,17 +963,25 @@ func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request
 	}
 
 	results := make([]any, 0, len(links))
-	var failed []string
-	for _, link := range links {
+	failedRaw := make([]string, 0)
+	failedDetails := make([]string, 0)
+	for idx, link := range links {
 		rec, err := s.deps.Cloud115.AddOfflineTask(r.Context(), link, wpPathID, targetCID)
 		if err != nil {
-			failed = append(failed, err.Error())
+			failedRaw = append(failedRaw, sanitizeOfflineFailureReason(err))
+			failedDetails = append(failedDetails, formatOfflineSubmitFailureItem(idx, link, err))
 			continue
 		}
 		results = append(results, rec)
 	}
 	if len(results) == 0 {
-		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: strings.Join(failed, "; ")})
+		msg := ""
+		if len(links) == 1 && len(failedRaw) == 1 {
+			msg = failedRaw[0]
+		} else {
+			msg = fmt.Sprintf("离线任务提交全部失败（0/%d）；失败明细：%s", len(links), formatOfflineSubmitFailureSummary(failedDetails, offlineSubmitMaxFailedDetailItems))
+		}
+		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: msg})
 		return
 	}
 	// 延迟 10s 异步唤醒离线进度巡检，兼顾秒离线实时体验与防突发请求
@@ -850,14 +991,61 @@ func (s *Server) handleCloudOfflineSubmit(w http.ResponseWriter, r *http.Request
 	if cleanedSavePath != "" {
 		msg = "已提交 115 离线任务至 " + cleanedSavePath
 	}
-	if len(failed) > 0 {
-		msg = "部分离线任务提交成功（" + strconv.Itoa(len(results)) + "/" + strconv.Itoa(len(links)) + "）"
+	if len(failedDetails) > 0 {
+		msg = fmt.Sprintf("部分离线任务提交成功（%d/%d）；失败明细：%s", len(results), len(links), formatOfflineSubmitFailureSummary(failedDetails, offlineSubmitMaxFailedDetailItems))
 	}
 	var data any = results
 	if len(results) == 1 && len(links) == 1 {
 		data = results[0]
 	}
 	writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: msg, Data: data})
+}
+
+const offlineSubmitMaxFailedDetailItems = 5
+
+func sanitizeOfflineFailureReason(err error) string {
+	if err == nil {
+		return "未知错误"
+	}
+	s := strings.TrimSpace(err.Error())
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return "未知错误"
+	}
+	return s
+}
+
+func formatOfflineSubmitFailureTag(index int, rawLink string) string {
+	tag := "#" + strconv.Itoa(index+1)
+	parsed, err := cloud115.ParseOfflineURL(rawLink)
+	if err != nil || parsed == nil {
+		return tag
+	}
+	shortHash := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(parsed.InfoHash)), "ed2k:")
+	if len(shortHash) >= 8 {
+		return tag + " " + shortHash[:8]
+	}
+	if shortHash != "" {
+		return tag + " " + shortHash
+	}
+	return tag
+}
+
+func formatOfflineSubmitFailureItem(index int, rawLink string, err error) string {
+	return "[" + formatOfflineSubmitFailureTag(index, rawLink) + "] " + sanitizeOfflineFailureReason(err)
+}
+
+func formatOfflineSubmitFailureSummary(items []string, maxDisplay int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	if maxDisplay <= 0 || len(items) <= maxDisplay {
+		return strings.Join(items, "；")
+	}
+	rest := len(items) - maxDisplay
+	return strings.Join(items[:maxDisplay], "；") + "；其余 " + strconv.Itoa(rest) + " 条失败已省略"
 }
 
 func (s *Server) handleCloudOfflineDelete(w http.ResponseWriter, r *http.Request) {
@@ -1467,13 +1655,45 @@ func (s *Server) handleCloudLifeEventSync(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleListEmbyDeleteConfirms(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	list, err := s.deps.DB.ListEmbyDeleteConfirms(r.Context(), status)
+	list, err := s.deps.DB.ListEmbyDeleteConfirms(ctx, status)
 	if err != nil {
 		writeDetailError(w, http.StatusInternalServerError, "查询 Emby 删片确认队列失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": list, "data": list})
+	// 运行时按需轻量自愈：仅当列表中出现非活跃执行中的 executing 记录时，触发超期僵尸检查并重查一次，常态零额外 SQL
+	if s.deps.WebhookProc != nil {
+		hasOrphanExecuting := false
+		for _, item := range list {
+			if item.Status == "executing" && !s.deps.WebhookProc.IsInFlight(item.ID) {
+				hasOrphanExecuting = true
+				break
+			}
+		}
+		if hasOrphanExecuting {
+			if recovered, rerr := s.deps.WebhookProc.RecoverStaleExecuting(ctx); rerr == nil && recovered > 0 {
+				if refreshed, ferr := s.deps.DB.ListEmbyDeleteConfirms(ctx, status); ferr == nil {
+					list = refreshed
+				}
+			}
+		}
+	}
+	counts := map[string]int{
+		"pending":   0,
+		"executing": 0,
+		"executed":  0,
+		"rejected":  0,
+	}
+	for _, item := range list {
+		counts[item.Status]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"items":   list,
+		"data":    list,
+		"counts":  counts,
+	})
 }
 
 func (s *Server) handleActionEmbyDeleteConfirm(w http.ResponseWriter, r *http.Request) {
@@ -1521,6 +1741,11 @@ func (s *Server) handleActionEmbyDeleteConfirm(w http.ResponseWriter, r *http.Re
 			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
 			return
 		}
+		if rec != nil && rec.Status == "executing" {
+			logConfirm(false, "同步删除审批已转入后台继续执行（仅删 STRM）", rec, nil)
+			writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "正在后台删除本地 STRM，完成后将自动更新状态", Data: rec})
+			return
+		}
 		logConfirm(false, "同步删除审批完成：已仅删除本地 STRM", rec, nil)
 		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "已仅删除本地 STRM", Data: rec})
 	case "both", "confirm_both", "approve_cloud":
@@ -1528,6 +1753,11 @@ func (s *Server) handleActionEmbyDeleteConfirm(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			logConfirm(true, "同步删除审批失败（STRM + 云端）", rec, err)
 			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if rec != nil && rec.Status == "executing" {
+			logConfirm(false, "同步删除审批已转入后台继续执行（STRM + 云端）", rec, nil)
+			writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "正在后台删除 STRM 及云端文件，完成后将自动更新状态", Data: rec})
 			return
 		}
 		logConfirm(false, "同步删除审批完成：已删除本地 STRM 及云端文件", rec, nil)

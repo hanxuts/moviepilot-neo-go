@@ -566,10 +566,18 @@ http_proxy:
 	if err != nil || signed.Sig == "" || !strings.Contains(signed.URL, "sig=") {
 		t.Fatalf("签发短时签名令牌失败: %+v %v", signed, err)
 	}
-	if verifiedActor, ok := mgr.VerifyProxySignature("ProxyDemo", "/public/headers", signed.Sig); !ok || verifiedActor.Username != "bob" {
+	if verifiedActor, ok := mgr.VerifyProxySignature(http.MethodGet, "ProxyDemo", "/public/headers", signed.Sig); !ok || verifiedActor.Username != "bob" {
 		t.Fatalf("验证合法签名失败: ok=%v actor=%+v", ok, verifiedActor)
 	}
-	if _, ok := mgr.VerifyProxySignature("ProxyDemo", "/other/path", signed.Sig); ok {
+	if _, ok := mgr.VerifyProxySignature(http.MethodHead, "ProxyDemo", "/public/headers", signed.Sig); !ok {
+		t.Fatalf("HEAD 探测只读签名应被放行")
+	}
+	for _, forbiddenMethod := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if _, ok := mgr.VerifyProxySignature(forbiddenMethod, "ProxyDemo", "/public/headers", signed.Sig); ok {
+			t.Fatalf("只读签名绝不允许重放为 %s", forbiddenMethod)
+		}
+	}
+	if _, ok := mgr.VerifyProxySignature(http.MethodGet, "ProxyDemo", "/other/path", signed.Sig); ok {
 		t.Fatalf("跨路径复用签名令牌必须失败")
 	}
 

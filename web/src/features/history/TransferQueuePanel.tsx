@@ -21,7 +21,7 @@ export interface ActiveTransferQueueItem {
   src?: string
   dest?: string
   mode?: string
-  state?: 'hashing' | 'rapid_checking' | 'waiting_rapid' | 'queued' | 'uploading' | 'completing' | 'running' | string
+  state?: 'hashing' | 'rapid_checking' | 'waiting_rapid' | 'queued' | 'uploading' | 'moving' | 'copying' | 'completing' | 'running' | string
   stage_label?: string
   is_rapid?: boolean
   uploaded_bytes?: number
@@ -94,6 +94,16 @@ export function getStageBadgeMeta(item: ActiveTransferQueueItem): { label: strin
         label: item.stage_label || (is139 ? '移动云盘上传中' : '115 上传中'),
         className: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
       }
+    case 'moving':
+      return {
+        label: item.stage_label || '正在移动文件',
+        className: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+      }
+    case 'copying':
+      return {
+        label: item.stage_label || '正在复制文件',
+        className: 'bg-[var(--status-info-soft)] text-[var(--status-info)]',
+      }
     case 'completing':
       return {
         label: item.stage_label || (item.is_rapid ? (is139 ? '移动云盘秒传命中' : '115 秒传命中') : '合并与 STRM'),
@@ -107,10 +117,16 @@ export function getStageBadgeMeta(item: ActiveTransferQueueItem): { label: strin
   }
 }
 
-/** 共享实时整理/上传队列轮询 Hook：有任务时 1.5s 高频刷新，空队列时 8s 低频保活，任一活跃任务消失时自动刷新整理历史 */
-export function useTransferQueue(enabled = true) {
+export interface UseTransferQueueOptions {
+  /** 队列为空时的保活轮询间隔（ms），传 `false` 表示空队列不自动轮询（由业务写操作/进入历史页触发刷新） */
+  idlePollInterval?: number | false
+}
+
+/** 共享实时整理/上传队列轮询 Hook：有任务时 1.5s 高频刷新，空队列按需低频保活或静默，任一活跃任务消失时自动刷新整理历史 */
+export function useTransferQueue(enabled = true, options?: UseTransferQueueOptions) {
   const queryClient = useQueryClient()
   const prevKeysRef = useRef<Set<string>>(new Set())
+  const idlePollInterval = options?.idlePollInterval === undefined ? 5000 : options.idlePollInterval
 
   const q = useQuery({
     queryKey: ['transfer', 'queue'],
@@ -120,9 +136,11 @@ export function useTransferQueue(enabled = true) {
       return Array.isArray(res?.data) ? res.data : []
     },
     enabled,
+    refetchIntervalInBackground: false,
     refetchInterval: query => {
       const list = query.state.data
-      return Array.isArray(list) && list.length > 0 ? 1500 : 8000
+      if (Array.isArray(list) && list.length > 0) return 1500
+      return idlePollInterval
     },
   })
 
@@ -213,9 +231,13 @@ export function TransferQueueList({
         {items.map(item => {
           const badge = getStageBadgeMeta(item)
           const pct = Math.max(0, Math.min(100, Number(item.progress) || 0))
-          const isUploading = item.state === 'uploading' || item.state === 'completing'
+          const isCloudUploading = item.state === 'uploading' || item.state === 'completing'
+          const isLocalTransfer = item.state === 'moving' || item.state === 'copying'
+          const isTransferring = isCloudUploading || isLocalTransfer
           const isWaiting = item.state === 'waiting_rapid'
           const isChecking = item.state === 'hashing' || item.state === 'rapid_checking'
+          const hasByteProgress = isCloudUploading || (isLocalTransfer && (pct > 0 || (item.uploaded_bytes || 0) > 0))
+          const isIndeterminate = isChecking || ((isLocalTransfer || item.state === 'running') && !hasByteProgress)
           const speedText = formatSpeed(item.speed_bps)
           const etaText = formatDurationShort(item.eta_seconds)
           const hasBytes = (item.total_bytes || 0) > 0
@@ -229,15 +251,17 @@ export function TransferQueueList({
                   <span
                     className={cn(
                       'h-6 w-6 rounded-md inline-flex items-center justify-center shrink-0',
-                      isUploading
+                      isTransferring
                         ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                         : isWaiting
                           ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
                           : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
                     )}
                   >
-                    {isUploading ? (
+                    {isCloudUploading ? (
                       <CloudUpload className="h-3.5 w-3.5" />
+                    ) : isLocalTransfer ? (
+                      <HardDrive className="h-3.5 w-3.5" />
                     ) : isWaiting ? (
                       <Clock className="h-3.5 w-3.5" />
                     ) : isChecking ? (
@@ -276,7 +300,7 @@ export function TransferQueueList({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {isUploading && (
+                  {hasByteProgress && (
                     <span className="text-xs font-semibold tabular-nums text-[var(--fg-primary)]">
                       {pct.toFixed(1)}%
                     </span>
@@ -318,10 +342,10 @@ export function TransferQueueList({
                 aria-valuenow={Math.round(pct)}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-label={`${item.title || '云盘上传'} 进度`}
+                aria-label={`${item.title || '整理任务'} 进度`}
                 className="h-1.5 w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden"
               >
-                {isChecking ? (
+                {isIndeterminate ? (
                   <div className="h-full w-1/3 rounded-full bg-[var(--status-info)]/75 animate-pulse motion-reduce:animate-none" />
                 ) : isWaiting ? (
                   <div className="h-full w-full rounded-full bg-[var(--status-warn)]/30" />
@@ -333,7 +357,7 @@ export function TransferQueueList({
                         ? 'bg-[var(--status-ok)]'
                         : 'bg-[var(--accent-primary)]',
                     )}
-                    style={{ width: `${Math.max(pct, isUploading ? 2 : 0)}%` }}
+                    style={{ width: `${Math.max(pct, hasByteProgress ? 2 : 0)}%` }}
                   />
                 )}
               </div>
@@ -343,14 +367,14 @@ export function TransferQueueList({
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
                   {hasBytes && (
                     <span>
-                      {isUploading
+                      {hasByteProgress && (item.uploaded_bytes || 0) > 0
                         ? `${formatBytes(item.uploaded_bytes || 0, 1)} / ${formatBytes(item.total_bytes || 0, 1)}`
                         : formatBytes(item.total_bytes || 0, 1)}
                     </span>
                   )}
                   {speedText && <span className="text-[var(--fg-primary)] font-medium">{speedText}</span>}
                   {etaText && <span>剩余 {etaText}</span>}
-                  {(item.total_parts || 0) > 1 && isUploading && (
+                  {(item.total_parts || 0) > 1 && isCloudUploading && (
                     <span>
                       分片 {item.part_num || 0}/{item.total_parts}
                     </span>
@@ -399,8 +423,13 @@ export function TransferQueueList({
 }
 
 /** 顶栏全局轻量上传进度胶囊：仅在有活跃上传或延迟秒传任务时自动显现 */
-export function TransferQueueNavbarIndicator() {
-  const { data: items = [] } = useTransferQueue(true)
+export function TransferQueueNavbarIndicator({
+  items: externalItems,
+}: {
+  items?: ActiveTransferQueueItem[]
+} = {}) {
+  const selfQueueQ = useTransferQueue(externalItems === undefined, { idlePollInterval: false })
+  const items = externalItems ?? selfQueueQ.data ?? []
   const { cancelMut } = useTransferQueueActions()
   const [open, setOpen] = useState(false)
   const [cancelTarget, setCancelTarget] = useState<ActiveTransferQueueItem | null>(null)
@@ -429,7 +458,14 @@ export function TransferQueueNavbarIndicator() {
 
   if (items.length === 0 && !cancelTarget) return null
 
-  const uploadingItem = items.find(it => it.state === 'uploading' || it.state === 'completing')
+  const activeTransferItem = items.find(
+    it =>
+      it.state === 'uploading' ||
+      it.state === 'completing' ||
+      it.state === 'moving' ||
+      it.state === 'copying',
+  )
+  const isLocalActive = activeTransferItem?.state === 'moving' || activeTransferItem?.state === 'copying'
   const waitingCount = items.filter(it => it.state === 'waiting_rapid').length
   const totalSpeed = items.reduce((acc, it) => acc + (it.speed_bps || 0), 0)
 
@@ -440,21 +476,29 @@ export function TransferQueueNavbarIndicator() {
           type="button"
           onClick={() => setOpen(v => !v)}
           data-testid="navbar-transfer-progress"
-          title="查看云盘上传与秒传队列进度"
-          aria-label="查看云盘上传与秒传队列进度"
+          title="查看整理与上传队列进度"
+          aria-label="查看整理与上传队列进度"
           aria-expanded={open}
           aria-haspopup="dialog"
           className={cn(
             'h-[32px] px-2.5 rounded-[8px] inline-flex items-center gap-1.5 text-xs tabular-nums transition-colors cursor-pointer border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]',
-            uploadingItem
+            activeTransferItem
               ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)]/35 text-[var(--accent-text)] font-medium'
               : 'bg-[var(--status-warn-soft)] border-[var(--status-warn)]/30 text-[var(--status-warn)] font-medium',
           )}
         >
-          {uploadingItem ? (
+          {activeTransferItem ? (
             <>
-              <CloudUpload className="h-3.5 w-3.5 shrink-0" />
-              <span>{Math.round(uploadingItem.progress || 0)}%</span>
+              {isLocalActive ? (
+                <HardDrive className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>
+                {(activeTransferItem.progress || 0) > 0
+                  ? `${Math.round(activeTransferItem.progress || 0)}%`
+                  : activeTransferItem.stage_label || '整理中'}
+              </span>
               {totalSpeed > 0 && <span className="hidden md:inline mp-text-ui">{formatSpeed(totalSpeed)}</span>}
             </>
           ) : (

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path"
 	"strings"
 )
 
@@ -610,6 +612,8 @@ func (d *DB) Migrate(ctx context.Context) error {
 			event_raw TEXT DEFAULT '',
 			status TEXT NOT NULL DEFAULT 'pending',
 			tg_msg_id TEXT DEFAULT '',
+			executing_at TIMESTAMP,
+			last_error TEXT DEFAULT '',
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`, idPK),
 		`CREATE INDEX IF NOT EXISTS idx_emby_delete_confirm_status ON emby_delete_confirm (status)`,
@@ -684,6 +688,16 @@ func (d *DB) Migrate(ctx context.Context) error {
 		return err
 	}
 
+	// Audit Batch 3 (B-11)：
+	// 1. 先幂等清洗存量 storage_slug 为 LOWER(TRIM(storage_slug))，确保后续对账与联合索引查询直接命中规范小写键；
+	// 2. 在 PostgreSQL 17 方言下幂等创建 5 处前缀 LIKE ? ESCAPE '\' 查询所需的 *_pattern_ops 索引。
+	if err := d.normalizeStorageSlugs(ctx); err != nil {
+		return fmt.Errorf("规范化存量 storage_slug 失败: %w", err)
+	}
+	if err := d.ensurePostgresPatternOpsIndexes(ctx); err != nil {
+		return fmt.Errorf("初始化 PostgreSQL 前缀模式索引失败: %w", err)
+	}
+
 	// 增量维护 strm_record.mediainfo_status 冗余状态列及部分索引（将 ListPendingMediaInfoStrms 从 2.54s 全表 HashJoin 压至 <0.1ms）
 	if _, err := d.Exec(ctx, `ALTER TABLE strm_record ADD COLUMN mediainfo_status TEXT NOT NULL DEFAULT 'pending'`); err != nil {
 		msg := strings.ToLower(err.Error())
@@ -692,6 +706,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 		}
 	}
 	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS ix_strm_record_pending_mi ON strm_record (updated_at DESC) WHERE mediainfo_status = 'pending' AND media_rel_path != ''`)
+	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS ix_strm_record_pending_mi_slug ON strm_record (storage_slug, updated_at DESC) WHERE mediainfo_status = 'pending' AND media_rel_path != ''`)
 	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS ix_strm_record_mediainfo_status ON strm_record (mediainfo_status)`)
 	// 幂等对账：修复旧版本已建列但尚未回填或被历史数据遗留为 pending 的 strm_record.mediainfo_status（仅扫描滞后行，按 storage_slug 多云隔离，健康库 0 行更新）
 	_, _ = d.Exec(ctx, `
@@ -734,6 +749,19 @@ func (d *DB) Migrate(ctx context.Context) error {
 	}
 	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_offline_task_track_slug_state ON offline_task_track (storage_slug, transfer_state)`)
 
+	// 增量维护 downloadhistory.subscribe_id 与 version_rule_id 列（兼容最老存量库，SQLite & PostgreSQL 通用）
+	for _, ddl := range []string{
+		`ALTER TABLE downloadhistory ADD COLUMN subscribe_id INTEGER`,
+		`ALTER TABLE downloadhistory ADD COLUMN version_rule_id VARCHAR`,
+	} {
+		if _, err := d.Exec(ctx, ddl); err != nil {
+			msg := strings.ToLower(err.Error())
+			if !strings.Contains(msg, "duplicate column") && !strings.Contains(msg, "already exists") && !strings.Contains(msg, "42701") {
+				return fmt.Errorf("扩展 downloadhistory 订阅关联列失败: %w", err)
+			}
+		}
+	}
+
 	// Issue #141 根治迁移：
 	// 1. SQLite 存量老表安全升级为 AUTOINCREMENT，并在清理孤儿前对齐 sqlite_sequence 高水位（防止清空后新 ID 从 1 复用撞车）；
 	// 2. 双引擎幂等清理已悬空的 strm_record.transfer_id 孤儿引用（指向不存在的 transferhistory 行）。
@@ -742,6 +770,333 @@ func (d *DB) Migrate(ctx context.Context) error {
 	}
 	if err := d.healOrphanStrmTransferLinks(ctx); err != nil {
 		return fmt.Errorf("清理悬空 strm_record.transfer_id 失败: %w", err)
+	}
+
+	// Issue #182/#184 防线 5：幂等为 emby_delete_confirm 增量补列 executing_at 与 last_error（SQLite & PG17 双引擎兼容）
+	for _, ddl := range []string{
+		`ALTER TABLE emby_delete_confirm ADD COLUMN executing_at TIMESTAMP`,
+		`ALTER TABLE emby_delete_confirm ADD COLUMN last_error TEXT DEFAULT ''`,
+	} {
+		if _, err := d.Exec(ctx, ddl); err != nil {
+			msg := strings.ToLower(err.Error())
+			if !strings.Contains(msg, "duplicate column") && !strings.Contains(msg, "already exists") && !strings.Contains(msg, "42701") {
+				return fmt.Errorf("扩展 emby_delete_confirm 状态审计列失败: %w", err)
+			}
+		}
+	}
+
+	// Issue #182/#184 防线 4：幂等去重存量 strm_record 中同 (storage_slug, remote_file_id) 非分享重复行并建立部分唯一索引
+	if err := d.dedupeAndEnsureStrmRemoteFileUniqueIndex(ctx); err != nil {
+		return fmt.Errorf("收敛 strm_record(storage_slug, remote_file_id) 唯一约束失败: %w", err)
+	}
+	return nil
+}
+
+// postgresPatternOpsIndexDDLs 生成 PostgreSQL 17 前缀 LIKE ? ESCAPE '\' 查询所需的 *_pattern_ops 索引 DDL。
+// transferSrcIsText 控制存量表 transferhistory.src 选用 text_pattern_ops 还是 varchar_pattern_ops（防止 PG17 42804 类型不匹配）。
+func postgresPatternOpsIndexDDLs(transferSrcIsText bool) []string {
+	transferOps := "varchar_pattern_ops"
+	if transferSrcIsText {
+		transferOps = "text_pattern_ops"
+	}
+	return []string{
+		`CREATE INDEX IF NOT EXISTS idx_strm_record_strm_path_pattern ON strm_record (strm_path text_pattern_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_strm_record_storage_cloud_path_pattern ON strm_record (storage_slug, cloud_path text_pattern_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_strm_record_cloud_path_pattern ON strm_record (cloud_path text_pattern_ops)`,
+		`CREATE INDEX IF NOT EXISTS idx_cloud_file_cache_storage_cloud_path_pattern ON cloud_file_cache (storage_slug, cloud_path text_pattern_ops)`,
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS ix_transferhistory_src_pattern ON transferhistory (src %s)`, transferOps),
+	}
+}
+
+func (d *DB) ensurePostgresPatternOpsIndexes(ctx context.Context) error {
+	if d == nil || d.Dialect != DialectPostgres {
+		return nil
+	}
+	var srcDataType string
+	_ = d.QueryRow(ctx, `
+		SELECT LOWER(COALESCE(data_type, ''))
+		FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'transferhistory'
+		  AND column_name = 'src'
+		LIMIT 1
+	`).Scan(&srcDataType)
+	for _, ddl := range postgresPatternOpsIndexDDLs(srcDataType == "text") {
+		if _, err := d.Exec(ctx, ddl); err != nil {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "no such column") || strings.Contains(msg, "does not exist") || strings.Contains(msg, "42703") {
+				continue
+			}
+			return fmt.Errorf("%w\nSQL: %s", err, ddl)
+		}
+	}
+	return nil
+}
+
+// normalizeStorageSlugs 幂等清洗 strm_record / strm_mediainfo_cache / cloud_file_cache / offline_task_track 中
+// 含大小写或首尾空白的历史 storage_slug 为规范小写值，并在更新前安全消解可能触发唯一约束冲突的旧重复行。
+func (d *DB) normalizeStorageSlugs(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+
+	hasDirty := func(table string, includeBlank bool) (bool, error) {
+		cond := `storage_slug != LOWER(TRIM(storage_slug))`
+		if includeBlank {
+			cond += ` OR TRIM(storage_slug) = ''`
+		}
+		var dummy int
+		err := d.QueryRow(ctx, `SELECT 1 FROM `+table+` WHERE `+cond+` LIMIT 1`).Scan(&dummy)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	// 1. strm_record：空串兜底为 'u115'；先剔除归一化后会撞车非分享 (storage_slug, remote_file_id) 的旧脏行
+	if dirty, err := hasDirty("strm_record", true); err != nil {
+		return err
+	} else if dirty {
+		if err := d.WithTx(ctx, func(tx *Tx) error {
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM strm_record
+				WHERE (storage_slug != LOWER(TRIM(storage_slug)) OR TRIM(storage_slug) = '')
+				  AND remote_file_id != ''
+				  AND (share_code IS NULL OR share_code = '')
+				  AND EXISTS (
+					  SELECT 1 FROM strm_record s2
+					  WHERE s2.id != strm_record.id
+					    AND s2.remote_file_id = strm_record.remote_file_id
+					    AND (s2.share_code IS NULL OR s2.share_code = '')
+					    AND (CASE WHEN TRIM(s2.storage_slug) = '' THEN 'u115' ELSE LOWER(TRIM(s2.storage_slug)) END) =
+					        (CASE WHEN TRIM(strm_record.storage_slug) = '' THEN 'u115' ELSE LOWER(TRIM(strm_record.storage_slug)) END)
+					    AND (
+					        (s2.storage_slug = LOWER(TRIM(s2.storage_slug)) AND TRIM(s2.storage_slug) != '')
+					        OR s2.id > strm_record.id
+					    )
+				  )
+			`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE strm_record
+				SET storage_slug = CASE WHEN TRIM(storage_slug) = '' THEN 'u115' ELSE LOWER(TRIM(storage_slug)) END
+				WHERE storage_slug != LOWER(TRIM(storage_slug)) OR TRIM(storage_slug) = ''
+			`)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+
+	// 2. 其余 3 张带 UNIQUE(storage_slug, <keyCol>) 的扩展表：先删冲突旧行再原子小写化
+	type uniqueSlugTable struct {
+		table  string
+		keyCol string
+	}
+	for _, spec := range []uniqueSlugTable{
+		{table: "strm_mediainfo_cache", keyCol: "media_key"},
+		{table: "cloud_file_cache", keyCol: "remote_file_id"},
+		{table: "offline_task_track", keyCol: "info_hash"},
+	} {
+		dirty, err := hasDirty(spec.table, false)
+		if err != nil {
+			return err
+		}
+		if !dirty {
+			continue
+		}
+		if err := d.WithTx(ctx, func(tx *Tx) error {
+			delSQL := fmt.Sprintf(`
+				DELETE FROM %s
+				WHERE storage_slug != LOWER(TRIM(storage_slug))
+				  AND EXISTS (
+					  SELECT 1 FROM %s t2
+					  WHERE t2.id != %s.id
+					    AND t2.%s = %s.%s
+					    AND LOWER(TRIM(t2.storage_slug)) = LOWER(TRIM(%s.storage_slug))
+					    AND (t2.storage_slug = LOWER(TRIM(t2.storage_slug)) OR t2.id > %s.id)
+				  )
+			`, spec.table, spec.table, spec.table, spec.keyCol, spec.table, spec.keyCol, spec.table, spec.table)
+			if _, err := tx.Exec(ctx, delSQL); err != nil {
+				return err
+			}
+			updSQL := fmt.Sprintf(`
+				UPDATE %s
+				SET storage_slug = LOWER(TRIM(storage_slug))
+				WHERE storage_slug != LOWER(TRIM(storage_slug))
+			`, spec.table)
+			_, err := tx.Exec(ctx, updSQL)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeMigrateCloudPath(p string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
+	if trimmed == "" {
+		return ""
+	}
+	clean := path.Clean("/" + strings.TrimLeft(trimmed, "/"))
+	if clean == "." {
+		return ""
+	}
+	return clean
+}
+
+// dedupeAndEnsureStrmRemoteFileUniqueIndex 幂等收敛 strm_record 中共享同一 (storage_slug, remote_file_id)
+// 的非分享旧重复行（严格按 cloud_file_cache 权威路径 > 本地 .strm 存活 > updated_at 最新 > id 最大选定唯一保留行），
+// 随后建立部分唯一索引 ux_strm_record_storage_remote_file（排除 share_code 非空的分享直链条目）。
+func (d *DB) dedupeAndEnsureStrmRemoteFileUniqueIndex(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	type dupKey struct {
+		slug string
+		fid  string
+	}
+	type strmDupRow struct {
+		id        int64
+		strmPath  string
+		cloudPath string
+		updatedAt sql.NullTime
+	}
+
+	if err := d.WithTx(ctx, func(tx *Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT storage_slug, remote_file_id
+			FROM strm_record
+			WHERE remote_file_id IS NOT NULL
+			  AND remote_file_id <> ''
+			  AND (share_code IS NULL OR share_code = '')
+			GROUP BY storage_slug, remote_file_id
+			HAVING COUNT(*) > 1
+		`)
+		if err != nil {
+			return err
+		}
+		var keys []dupKey
+		for rows.Next() {
+			var k dupKey
+			if serr := rows.Scan(&k.slug, &k.fid); serr != nil {
+				_ = rows.Close()
+				return serr
+			}
+			keys = append(keys, k)
+		}
+		rerr := rows.Err()
+		_ = rows.Close()
+		if rerr != nil {
+			return rerr
+		}
+
+		for _, k := range keys {
+			var cacheCloudPath sql.NullString
+			err := tx.QueryRow(ctx, `
+				SELECT cloud_path
+				FROM cloud_file_cache
+				WHERE storage_slug = ? AND remote_file_id = ? AND is_dir = ?
+				LIMIT 1
+			`, k.slug, k.fid, false).Scan(&cacheCloudPath)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && !isMissingColumnOrTableErr(err) {
+				return err
+			}
+			authCloudPath := normalizeMigrateCloudPath(cacheCloudPath.String)
+
+			grpRows, gerr := tx.Query(ctx, `
+				SELECT id, strm_path, cloud_path, updated_at
+				FROM strm_record
+				WHERE storage_slug = ?
+				  AND remote_file_id = ?
+				  AND (share_code IS NULL OR share_code = '')
+				ORDER BY id ASC
+			`, k.slug, k.fid)
+			if gerr != nil {
+				return gerr
+			}
+			var grp []strmDupRow
+			for grpRows.Next() {
+				var r strmDupRow
+				if serr := grpRows.Scan(&r.id, &r.strmPath, &r.cloudPath, &r.updatedAt); serr != nil {
+					_ = grpRows.Close()
+					return serr
+				}
+				grp = append(grp, r)
+			}
+			grErr := grpRows.Err()
+			_ = grpRows.Close()
+			if grErr != nil {
+				return grErr
+			}
+			if len(grp) <= 1 {
+				continue
+			}
+
+			scoreRow := func(r strmDupRow) (matchCache bool, diskAlive bool) {
+				if authCloudPath != "" && normalizeMigrateCloudPath(r.cloudPath) == authCloudPath {
+					matchCache = true
+				}
+				if sp := strings.TrimSpace(r.strmPath); sp != "" {
+					if st, serr := os.Stat(sp); serr == nil && !st.IsDir() {
+						diskAlive = true
+					}
+				}
+				return matchCache, diskAlive
+			}
+			betterThan := func(a, b strmDupRow) bool {
+				aCache, aDisk := scoreRow(a)
+				bCache, bDisk := scoreRow(b)
+				if aCache != bCache {
+					return aCache
+				}
+				if aDisk != bDisk {
+					return aDisk
+				}
+				if a.updatedAt.Valid && b.updatedAt.Valid && !a.updatedAt.Time.Equal(b.updatedAt.Time) {
+					return a.updatedAt.Time.After(b.updatedAt.Time)
+				}
+				if a.updatedAt.Valid != b.updatedAt.Valid {
+					return a.updatedAt.Valid
+				}
+				return a.id > b.id
+			}
+
+			keeperIdx := 0
+			for i := 1; i < len(grp); i++ {
+				if betterThan(grp[i], grp[keeperIdx]) {
+					keeperIdx = i
+				}
+			}
+			for i, r := range grp {
+				if i == keeperIdx {
+					continue
+				}
+				if _, derr := tx.Exec(ctx, `DELETE FROM strm_record WHERE id = ?`, r.id); derr != nil {
+					return derr
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		if !isMissingColumnOrTableErr(err) {
+			return err
+		}
+	}
+
+	if _, err := d.Exec(ctx, `
+		CREATE UNIQUE INDEX IF NOT EXISTS ux_strm_record_storage_remote_file
+		ON strm_record (storage_slug, remote_file_id)
+		WHERE remote_file_id IS NOT NULL AND remote_file_id <> '' AND (share_code IS NULL OR share_code = '')
+	`); err != nil {
+		if !isMissingColumnOrTableErr(err) {
+			return err
+		}
 	}
 	return nil
 }

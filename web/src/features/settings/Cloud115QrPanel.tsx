@@ -14,6 +14,7 @@ import {
   Save,
   Smartphone,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react'
 import {
@@ -201,12 +202,14 @@ export function Cloud115QrPanel({
   compact = false,
   channelStatus,
   onAuthorized,
+  onCookieDeleted,
 }: {
   defaultMode?: Cloud115QrMode
   autoStart?: boolean
   compact?: boolean
   channelStatus?: Cloud115ChannelStatusSnapshot
   onAuthorized?: (info: { mode: Cloud115QrMode; app?: Cloud115CookieApp }) => void
+  onCookieDeleted?: (info: { app?: Cloud115CookieApp; remainingApps: Cloud115CookieApp[] }) => void
 }) {
   const queryClient = useContext(QueryClientContext)
   const [mode, setMode] = useState<Cloud115QrMode>(defaultMode)
@@ -223,6 +226,8 @@ export function Cloud115QrPanel({
   const [manualDirty, setManualDirty] = useState(false)
   const [manualSkipVerify, setManualSkipVerify] = useState(false)
   const [manualSaving, setManualSaving] = useState(false)
+  const [manualDeleting, setManualDeleting] = useState(false)
+  const [confirmDeleteCookie, setConfirmDeleteCookie] = useState(false)
   const [manualError, setManualError] = useState<string | null>(null)
   const [manualSuccessTip, setManualSuccessTip] = useState<string | null>(null)
 
@@ -285,13 +290,13 @@ export function Cloud115QrPanel({
           Boolean(guardPayload.account && typeof guardPayload.account === 'object'))
       const credsVal = unwrapSettingPayload(credsRes)
       const meta = extractCloud115CredentialMeta(credsVal)
-      if (Object.keys(meta.cookies).length > 0) {
+      if (credsRes !== null) {
         setSavedCookies(meta.cookies)
         if (!manualDirtyRef.current) {
           setManualCookieInput(meta.cookies[cookieAppRef.current] || '')
         }
       }
-      if (!isValidGuard && meta.cookieApps.length === 0 && !meta.appId) return
+      if (!isValidGuard && credsRes === null && meta.cookieApps.length === 0 && !meta.appId) return
 
       setFetchedStatus({
         hasOpenAPI: Boolean(guardPayload?.has_openapi || guardPayload?.account?.has_openapi),
@@ -316,17 +321,19 @@ export function Cloud115QrPanel({
     }
   }, [refreshChannelStatus, stopPolling])
 
-  // 合并外部传入状态、内部拉取状态与扫码成功后的乐观状态
+  // 合并外部传入状态、内部拉取状态与扫码成功后的乐观状态；
+  // 一旦内部已成功拉取最新服务端状态，以 fetchedStatus 为权威来源，避免已删除的 Cookie 仍被旧 channelStatus 掩盖
   const effectiveStatus = useMemo<Cloud115ChannelStatusSnapshot>(() => {
     const base = fetchedStatus || channelStatus || { hasOpenAPI: false, hasCookie: false, cookieApps: [] }
     const mergedApps = new Set<Cloud115CookieApp>([
-      ...(channelStatus?.cookieApps || []),
-      ...(fetchedStatus?.cookieApps || []),
+      ...(fetchedStatus ? fetchedStatus.cookieApps : channelStatus?.cookieApps || []),
       ...optimisticPatch.addedApps,
     ])
+    const baseOpenAPI = fetchedStatus ? fetchedStatus.hasOpenAPI : Boolean(channelStatus?.hasOpenAPI)
+    const baseCookie = fetchedStatus ? fetchedStatus.hasCookie : Boolean(channelStatus?.hasCookie)
     return {
-      hasOpenAPI: Boolean(optimisticPatch.openAPI || fetchedStatus?.hasOpenAPI || channelStatus?.hasOpenAPI),
-      hasCookie: Boolean(optimisticPatch.cookie || fetchedStatus?.hasCookie || channelStatus?.hasCookie),
+      hasOpenAPI: Boolean(optimisticPatch.openAPI || baseOpenAPI),
+      hasCookie: Boolean(optimisticPatch.cookie || baseCookie || mergedApps.size > 0),
       userName: fetchedStatus?.userName || channelStatus?.userName || base.userName,
       vipLevel: fetchedStatus?.vipLevel || channelStatus?.vipLevel || base.vipLevel,
       appId: fetchedStatus?.appId || channelStatus?.appId || base.appId,
@@ -650,12 +657,14 @@ export function Cloud115QrPanel({
     setSession(null)
     setErrorMsg(null)
     setManualError(null)
+    setConfirmDeleteCookie(false)
   }
 
   const switchCookieSubMode = (nextSubMode: 'qr' | 'manual') => {
     setCookieSubMode(nextSubMode)
     setManualError(null)
     setManualSuccessTip(null)
+    setConfirmDeleteCookie(false)
     if (nextSubMode === 'manual') {
       stopPolling()
       activeRunIdRef.current += 1
@@ -672,6 +681,7 @@ export function Cloud115QrPanel({
     setCookieApp(nextApp)
     setManualError(null)
     setManualSuccessTip(null)
+    setConfirmDeleteCookie(false)
     if (cookieSubMode === 'manual') {
       const currentVal = manualCookieInput.trim()
       if (!manualDirtyRef.current || !currentVal) {
@@ -699,6 +709,7 @@ export function Cloud115QrPanel({
 
   const detectedCookieApp = useMemo(() => inferCloud115CookieApp(manualCookieInput), [manualCookieInput])
   const currentSavedCookie = savedCookies[cookieApp] || ''
+  const hasCurrentSlotCookie = Boolean(currentSavedCookie) || effectiveStatus.cookieApps.includes(cookieApp)
 
   const handleCopySavedCookie = async () => {
     if (!currentSavedCookie) return
@@ -707,6 +718,64 @@ export function Cloud115QrPanel({
       toast.success(`已复制 ${COOKIE_APP_SHORT_LABELS[cookieApp]} Cookie`)
     } else {
       toast.error('复制失败，请聚焦输入框手动全选复制')
+    }
+  }
+
+  const handleDeleteCurrentCookie = async () => {
+    setManualDeleting(true)
+    setManualError(null)
+    setManualSuccessTip(null)
+    try {
+      const res: any = await api.delete('cloud/auth/cookie', { params: { app: cookieApp } })
+      if (!mountedRef.current) return
+      if (res && typeof res === 'object' && res.success === false) {
+        const msg = String(res.message || '删除 115 Cookie 失败')
+        setManualError(msg)
+        toast.error(msg)
+        return
+      }
+      const remainingRaw = Array.isArray(res?.data?.remaining_apps) ? (res.data.remaining_apps as unknown[]) : []
+      const remainingApps = remainingRaw
+        .map(v => normalizeCloud115CookieApp(String(v || '')))
+        .filter((v): v is Cloud115CookieApp => v !== null)
+      const nextHasCookie = typeof res?.data?.has_cookie === 'boolean' ? res.data.has_cookie : remainingApps.length > 0
+
+      setConfirmDeleteCookie(false)
+      setManualDirty(false)
+      setManualCookieInput('')
+      setSavedCookies(prev => {
+        const next = { ...prev }
+        delete next[cookieApp]
+        return next
+      })
+      setOptimisticPatch(prev => ({
+        openAPI: prev.openAPI,
+        cookie: false,
+        addedApps: prev.addedApps.filter(a => a !== cookieApp),
+      }))
+      setFetchedStatus(prev => ({
+        hasOpenAPI: prev?.hasOpenAPI ?? Boolean(channelStatus?.hasOpenAPI),
+        hasCookie: nextHasCookie,
+        userName: prev?.userName ?? channelStatus?.userName,
+        vipLevel: prev?.vipLevel ?? channelStatus?.vipLevel,
+        appId: prev?.appId ?? channelStatus?.appId,
+        cookieApps: remainingApps,
+      }))
+      const successMsg = String(res?.message || '').trim() || `已删除 ${COOKIE_APP_SHORT_LABELS[cookieApp]} Cookie`
+      setManualSuccessTip(successMsg)
+      toast.success(successMsg)
+      invalidateAllCloudQueries()
+      void refreshChannelStatus()
+      onCookieDeleted?.({ app: cookieApp, remainingApps })
+    } catch (err) {
+      if (!mountedRef.current) return
+      const msg = err instanceof Error ? err.message : '删除 115 Cookie 失败'
+      setManualError(msg)
+      toast.error(msg)
+    } finally {
+      if (mountedRef.current) {
+        setManualDeleting(false)
+      }
     }
   }
 
@@ -985,19 +1054,55 @@ export function Cloud115QrPanel({
               <span className="text-sm font-semibold text-[var(--fg-primary)]">
                 手动填写 Cookie（{COOKIE_APP_SHORT_LABELS[cookieApp]}）
               </span>
-              {currentSavedCookie && <Badge tone="ok">已保存</Badge>}
+              {hasCurrentSlotCookie && <Badge tone="ok">已保存</Badge>}
             </div>
 
-            {currentSavedCookie && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => void handleCopySavedCookie()}
-              >
-                <Copy className="h-3 w-3" /> 复制当前 Cookie
-              </Button>
-            )}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {currentSavedCookie && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => void handleCopySavedCookie()}
+                >
+                  <Copy className="h-3 w-3" /> 复制当前 Cookie
+                </Button>
+              )}
+              {hasCurrentSlotCookie &&
+                (confirmDeleteCookie ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="danger"
+                      loading={manualDeleting}
+                      onClick={() => void handleDeleteCurrentCookie()}
+                    >
+                      确认删除
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={manualDeleting}
+                      onClick={() => setConfirmDeleteCookie(false)}
+                    >
+                      取消
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={manualSaving || manualDeleting}
+                    className="text-[var(--status-err)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)]"
+                    onClick={() => setConfirmDeleteCookie(true)}
+                  >
+                    <Trash2 className="h-3 w-3" /> 删除 Cookie
+                  </Button>
+                ))}
+            </div>
           </div>
 
           <Textarea
@@ -1217,6 +1322,7 @@ export function Cloud115QrModal({
   channelStatus,
   onOpenChange,
   onAuthorized,
+  onCookieDeleted,
 }: {
   open: boolean
   initialMode?: Cloud115QrMode
@@ -1224,6 +1330,7 @@ export function Cloud115QrModal({
   channelStatus?: Cloud115ChannelStatusSnapshot
   onOpenChange: (open: boolean) => void
   onAuthorized?: () => void
+  onCookieDeleted?: (info: { app?: Cloud115CookieApp; remainingApps: Cloud115CookieApp[] }) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1242,6 +1349,7 @@ export function Cloud115QrModal({
               onAuthorized={() => {
                 onAuthorized?.()
               }}
+              onCookieDeleted={onCookieDeleted}
             />
           )}
         </DialogBody>

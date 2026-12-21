@@ -3,6 +3,7 @@ package mediaserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -535,6 +536,8 @@ func normalizePosixPath(p string) string {
 }
 
 // RefreshByPaths 执行 Plex 最长前缀匹配 `/library/sections/{id}/refresh?path=...` 精准局部刷新，自动去重。
+// 分区列表复用 getSectionsCached（5 分钟 TTL + singleflight）；当存在未命中路径时先按需刷新分区缓存重试匹配，
+// 若仍有未命中路径则保留必要的全库回退刷新（RefreshRoot），不因局部命中而静默丢弃未命中路径。
 func (c *PlexClient) RefreshByPaths(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil
@@ -543,34 +546,42 @@ func (c *PlexClient) RefreshByPaths(ctx context.Context, paths []string) error {
 		return err
 	}
 	c.mu.RLock()
-	secs := c.sections
+	hadFreshCache := len(c.sections) > 0 && time.Now().Before(c.sectionsExp)
 	c.mu.RUnlock()
-	if len(secs) == 0 {
-		var err error
-		secs, err = c.FetchSections(ctx)
-		if err != nil {
-			return err
-		}
+
+	secs, err := c.getSectionsCached(ctx)
+	if err != nil {
+		return err
 	}
 
 	type refreshKey struct {
 		sectionID string
 		dir       string
 	}
-	dedup := make(map[refreshKey]bool, len(paths))
-	ordered := make([]refreshKey, 0, len(paths))
-	needFullFallback := false
-
-	for _, p := range paths {
-		secID, dir, ok := MatchLongestPrefixSection(p, secs)
-		if !ok {
-			needFullFallback = true
-			continue
+	matchPaths := func(sectionList []PlexSection) ([]refreshKey, bool) {
+		dedup := make(map[refreshKey]bool, len(paths))
+		ordered := make([]refreshKey, 0, len(paths))
+		needFallback := false
+		for _, p := range paths {
+			secID, dir, ok := MatchLongestPrefixSection(p, sectionList)
+			if !ok {
+				needFallback = true
+				continue
+			}
+			rk := refreshKey{sectionID: secID, dir: dir}
+			if !dedup[rk] {
+				dedup[rk] = true
+				ordered = append(ordered, rk)
+			}
 		}
-		rk := refreshKey{sectionID: secID, dir: dir}
-		if !dedup[rk] {
-			dedup[rk] = true
-			ordered = append(ordered, rk)
+		return ordered, needFallback
+	}
+
+	ordered, needFullFallback := matchPaths(secs)
+	if needFullFallback && hadFreshCache {
+		// 缓存分区未覆盖新路径时，刷新一次最新分区列表重试精准匹配
+		if refreshedSecs, ferr := c.FetchSections(ctx); ferr == nil {
+			ordered, needFullFallback = matchPaths(refreshedSecs)
 		}
 	}
 
@@ -580,53 +591,59 @@ func (c *PlexClient) RefreshByPaths(ctx context.Context, paths []string) error {
 		}
 		return nil
 	}
+	var firstErr error
 	if len(ordered) == 1 {
 		rk := ordered[0]
 		endpoint := fmt.Sprintf("/library/sections/%s/refresh?path=%s", url.PathEscape(rk.sectionID), url.QueryEscape(rk.dir))
-		return c.doRequest(ctx, http.MethodGet, endpoint, nil)
+		firstErr = c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	} else {
+		const maxWorkers = 4
+		workers := maxWorkers
+		if len(ordered) < workers {
+			workers = len(ordered)
+		}
+		jobs := make(chan refreshKey, len(ordered))
+		for _, rk := range ordered {
+			jobs <- rk
+		}
+		close(jobs)
+
+		var (
+			errMu sync.Mutex
+			wg    sync.WaitGroup
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for rk := range jobs {
+					if err := ctx.Err(); err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+					endpoint := fmt.Sprintf("/library/sections/%s/refresh?path=%s", url.PathEscape(rk.sectionID), url.QueryEscape(rk.dir))
+					if err := c.doRequest(ctx, http.MethodGet, endpoint, nil); err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 
-	const maxWorkers = 4
-	workers := maxWorkers
-	if len(ordered) < workers {
-		workers = len(ordered)
+	if needFullFallback {
+		if rootErr := c.RefreshRoot(ctx); rootErr != nil && firstErr == nil {
+			firstErr = rootErr
+		}
 	}
-	jobs := make(chan refreshKey, len(ordered))
-	for _, rk := range ordered {
-		jobs <- rk
-	}
-	close(jobs)
-
-	var (
-		errMu    sync.Mutex
-		firstErr error
-		wg       sync.WaitGroup
-	)
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for rk := range jobs {
-				if err := ctx.Err(); err != nil {
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					errMu.Unlock()
-					return
-				}
-				endpoint := fmt.Sprintf("/library/sections/%s/refresh?path=%s", url.PathEscape(rk.sectionID), url.QueryEscape(rk.dir))
-				if err := c.doRequest(ctx, http.MethodGet, endpoint, nil); err != nil {
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					errMu.Unlock()
-				}
-			}
-		}()
-	}
-	wg.Wait()
 	return firstErr
 }
 
@@ -1255,22 +1272,37 @@ func (c *PlexClient) ListAllMediaItemsWithSeasons(ctx context.Context) ([]MediaI
 			ch <- idx
 		}
 		close(ch)
-		var wg sync.WaitGroup
+		var (
+			wg         sync.WaitGroup
+			errMu      sync.Mutex
+			seasonErrs []error
+		)
 		for w := 0; w < workers; w++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				for idx := range ch {
-					if ctx.Err() != nil {
+					if cerr := ctx.Err(); cerr != nil {
+						errMu.Lock()
+						seasonErrs = append(seasonErrs, cerr)
+						errMu.Unlock()
 						return
 					}
-					if eps, eerr := c.GetShowSeasonEpisodes(ctx, all[idx].ItemID); eerr == nil {
-						all[idx].SeasonInfo = eps
+					eps, eerr := c.GetShowSeasonEpisodes(ctx, all[idx].ItemID)
+					if eerr != nil {
+						errMu.Lock()
+						seasonErrs = append(seasonErrs, fmt.Errorf("show %s(%s): %w", all[idx].Title, all[idx].ItemID, eerr))
+						errMu.Unlock()
+						continue
 					}
+					all[idx].SeasonInfo = eps
 				}
 			}()
 		}
 		wg.Wait()
+		if len(seasonErrs) > 0 {
+			return all, fmt.Errorf("plex: 拉取剧集季集信息失败(%d/%d): %w", len(seasonErrs), len(showIndices), errors.Join(seasonErrs...))
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

@@ -153,7 +153,25 @@ func Run(ctx context.Context, pluginDir string, opts Options) (*Report, error) {
 	}
 	defer hostLn.Close()
 
-	hostSrv := &http.Server{Handler: newMockHostBridgeHandler(token)}
+	mockFeatures := []string{
+		pluginsdk.HostFeatureCapabilitiesEndpoint,
+		pluginsdk.HostFeatureCrossPluginRPC,
+		pluginsdk.HostFeatureLibraryLite,
+		pluginsdk.HostFeatureMediaRecognize,
+		pluginsdk.HostFeatureMediaServerRefresh,
+		pluginsdk.HostFeatureNetFetch,
+		pluginsdk.HostFeatureSiteFetch,
+		pluginsdk.HostFeatureSiteFetchAPI,
+		pluginsdk.HostFeatureStorageBridge,
+		pluginsdk.HostFeatureSubscribeControl,
+		pluginsdk.HostFeatureSubscribeSkipNotify,
+		pluginsdk.HostFeatureEpisodeRemapHook,
+		pluginsdk.HostFeatureTransferRenameHook,
+		pluginsdk.HostFeatureTransferSafetyPaging,
+		pluginsdk.HostFeatureUIESMCSS,
+	}
+
+	hostSrv := &http.Server{Handler: newMockHostBridgeHandler(token, opts.CoreVersion, manifest.Permissions, mockFeatures)}
 	go func() { _ = hostSrv.Serve(hostLn) }()
 	defer hostSrv.Close()
 
@@ -257,6 +275,7 @@ waitHealth:
 		DataDir:          dataDir,
 		TempDir:          tempDir,
 		Config:           map[string]any{},
+		HostFeatures:     mockFeatures,
 	})
 	initStatus, initRaw, initErr := doPluginReq(ctx, client, token, http.MethodPost, "/_internal/init", initBody)
 	var initResp pluginsdk.InitResponse
@@ -403,7 +422,7 @@ func doPluginReq(ctx context.Context, client *http.Client, token, method, path s
 	return resp.StatusCode, raw, nil
 }
 
-func newMockHostBridgeHandler(token string) http.Handler {
+func newMockHostBridgeHandler(token, coreVersion string, grantedPerms, hostFeatures []string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/host/v1/", func(w http.ResponseWriter, r *http.Request) {
 		tok := r.Header.Get(pluginsdk.HeaderPluginToken)
@@ -416,6 +435,13 @@ func newMockHostBridgeHandler(token string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		switch {
+		case r.URL.Path == "/host/v1/capabilities":
+			_ = json.NewEncoder(w).Encode(pluginsdk.HostCapabilitiesResponse{
+				CoreVersion:        coreVersion,
+				APIVersion:         pluginsdk.CurrentAPIVersion,
+				Features:           append([]string(nil), hostFeatures...),
+				GrantedPermissions: append([]string(nil), grantedPerms...),
+			})
 		case strings.HasPrefix(r.URL.Path, "/host/v1/kv/"):
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(`{"found":false,"value":null}`))

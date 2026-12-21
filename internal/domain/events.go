@@ -24,8 +24,9 @@ const (
 	EventSubscribeModified EventType = "subscribe.modified"
 	EventSubscribeComplete EventType = "subscribe.complete"
 	EventSubscribeDeleted  EventType = "subscribe.deleted"
-	EventDownloadAdded     EventType = "download.added"
-	EventDownloadFailed    EventType = "download.failed"
+	EventDownloadAdded       EventType = "download.added"
+	EventDownloadFailed      EventType = "download.failed"
+	EventDownloadFileDeleted EventType = "download.file_deleted"
 
 	// 媒体服与 Webhook 事件
 	EventMediaServerRefresh EventType = "mediaserver.refresh"

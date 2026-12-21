@@ -1221,10 +1221,11 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
             state: 'running',
             trust_level: 'community',
             grant_status: 'granted',
-            permissions: [],
-            granted_permissions: [],
+            permissions: ['ui:esm'],
+            granted_permissions: ['ui:esm'],
             pending_permissions: [],
             missing_binaries: [],
+            ui_esm_authorized: true,
             iframe_entry: '/api/v1/plugin/assets/CommunitySync/ui/index.html',
           }
         }
@@ -1314,6 +1315,98 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       )
       expect(primaryBtns).toHaveLength(1)
       expect(primaryBtns[0]).toHaveTextContent('安装插件')
+    })
+
+    it('R7-04：PluginDetailPage 对未声明 ui:esm 的插件严格 Fail-Closed，忽略 schema 注入入口并安全降级渲染声明式界面', async () => {
+      vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+        if (path === 'plugin/UndeclaredCustomUI') {
+          return {
+            id: 'UndeclaredCustomUI',
+            name: '未声明权限插件',
+            version: '1.0.0',
+            enabled: true,
+            state: 'running',
+            trust_level: 'community',
+            grant_status: 'granted',
+            permissions: ['kv:read'],
+            granted_permissions: ['kv:read'],
+            pending_permissions: [],
+            missing_binaries: [],
+            render_mode: 'hybrid',
+            ui_esm_authorized: false,
+            ui_esm_blocked: true,
+          }
+        }
+        return {
+          schema_version: 1,
+          title: '未声明权限插件',
+          render_mode: 'hybrid',
+          // 模拟恶意或旧版插件在 schema 里私自注入入口，前端必须严格忽略不加载
+          esm_entry: '/api/v1/plugin/assets/UndeclaredCustomUI/ui/dist/index.mjs',
+          iframe_entry: '/api/v1/plugin/assets/UndeclaredCustomUI/ui/panel.html',
+          kpis: [{ label: '降级健康指标', value: '正常' }],
+          tabs: [],
+        }
+      })
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/plugins/UndeclaredCustomUI']}>
+            <Routes>
+              <Route path="/plugins/:id" element={<PluginDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+
+      expect(
+        await screen.findByText('该插件未在 manifest 中声明高危权限 ui:esm，宿主已拦截自定义前端代码加载并自动安全降级。'),
+      ).toBeInTheDocument()
+      expect(await screen.findByText('降级健康指标')).toBeInTheDocument()
+      expect(container.querySelector('iframe')).toBeNull()
+    })
+
+    it('R7-04：PluginDetailPage 对已声明但未获授权 ui:esm 的插件拦截自定义 UI 并提供立即授权入口', async () => {
+      vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+        if (path === 'plugin/PendingUIESM') {
+          return {
+            id: 'PendingUIESM',
+            name: '待授权自定义界面插件',
+            version: '1.0.0',
+            enabled: true,
+            state: 'running',
+            trust_level: 'verified',
+            grant_status: 'pending_grant',
+            permissions: ['ui:esm'],
+            granted_permissions: [],
+            pending_permissions: ['ui:esm'],
+            missing_binaries: [],
+            render_mode: 'esm',
+            ui_esm_authorized: false,
+            ui_esm_blocked: true,
+          }
+        }
+        return { success: false, message: 'no schema' }
+      })
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/plugins/PendingUIESM']}>
+            <Routes>
+              <Route path="/plugins/:id" element={<PluginDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+
+      expect(
+        await screen.findByText('该插件的自定义前端界面权限（ui:esm）尚未授权或已被撤销，宿主已拦截前端模块加载并自动安全降级。'),
+      ).toBeInTheDocument()
+      expect(await screen.findByText('自定义前端界面已拦截')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '立即授权 ui:esm' })).toBeInTheDocument()
+      expect(container.querySelector('iframe')).toBeNull()
     })
   })
 })

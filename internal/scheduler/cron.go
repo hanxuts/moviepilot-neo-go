@@ -181,38 +181,58 @@ func (c *CronTrigger) Matches(t time.Time) bool {
 }
 
 // Next 计算严格晚于 after 的下一次 Cron 触发时间（秒与纳秒归零）。
+// 在包含夏令时（DST）跃迁的时区下保证时间单调递增，杜绝春季跳过小时导致的死循环。
 func (c *CronTrigger) Next(after time.Time) time.Time {
 	loc := c.Location
 	if loc == nil {
 		loc = after.Location()
 	}
-	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
+	base := after.In(loc)
+	// 按当前壁钟秒/纳秒单调推进到下一个整分，兼容任意 UTC 偏移且严格晚于 after
+	t := base.Add(time.Minute - time.Duration(base.Second())*time.Second - time.Duration(base.Nanosecond()))
 	maxYear := t.Year() + 8 // 覆盖闰年周期（含 2 月 29 日）
 
 	for t.Year() <= maxYear {
+		prev := t
 		// 1. 匹配月份
 		if (c.months & (1 << uint(t.Month()))) == 0 {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			next := time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			t = ensureMonotonicAfter(prev, next)
 			continue
 		}
 		// 2. 匹配日期（dom 与 dow 遵循 Vixie Cron 语义）
 		if !c.dayMatches(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			next := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			t = ensureMonotonicAfter(prev, next)
 			continue
 		}
-		// 3. 匹配小时
+		// 3. 匹配小时（按绝对时长单调推进到下一整小时，避免 time.Date 构造不存在的 DST 小时回退死循环）
 		if (c.hours & (1 << uint(t.Hour()))) == 0 {
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+			next := t.Add(time.Duration(60-t.Minute()) * time.Minute)
+			t = ensureMonotonicAfter(prev, next)
 			continue
 		}
 		// 4. 匹配分钟
 		if (c.minutes & (1 << uint(t.Minute()))) == 0 {
-			t = t.Add(time.Minute)
+			t = ensureMonotonicAfter(prev, t.Add(time.Minute))
 			continue
 		}
 		return t
 	}
 	return time.Time{}
+}
+
+// ensureMonotonicAfter 保证候选时间严格晚于 prev；当遇到 00:00 跨 DST 跃迁等极端情况
+// 导致 time.Date 归一化回退时，按单调小时/分钟步进越过跃迁点，彻底杜绝死循环。
+func ensureMonotonicAfter(prev, candidate time.Time) time.Time {
+	if candidate.After(prev) {
+		return candidate
+	}
+	next := prev.Add(time.Duration(60-prev.Minute()) * time.Minute)
+	if next.After(prev) {
+		return next
+	}
+	return prev.Add(time.Minute)
 }
 
 func (c *CronTrigger) dayMatches(t time.Time) bool {

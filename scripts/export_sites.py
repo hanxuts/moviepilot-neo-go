@@ -212,7 +212,7 @@ KNOWN_SITE_PROTOCOLS: dict[str, dict[str, Any]] = {
     "haidan.cc": {"parser": "Haidan", "schema": "NexusPhp", "language": "zh"},
     "yemapt.org": {"parser": "Yema", "schema": "Yema", "language": "zh"},
     "rousi.pro": {"parser": "RousiPro", "schema": "RousiPro", "language": "zh"},
-    "sunnypt.top": {"parser": "SunnyPT", "schema": "SunnyPT", "language": "zh"},
+    "sunnypt.top": {"parser": "SunnyPT", "schema": "SunnyPT", "language": "zh", "api_url": "https://api.sunnypt.top/api/v1/mp"},
     "hdarea.club": {"parser": "HDArea", "schema": "HDArea", "language": "zh", "subtitles": True},
     "hdwing.org": {"parser": "HDWing", "schema": "NexusPhp", "language": "zh"},
     "piggo.me": {"parser": "Piggo", "schema": "Piggo", "language": "zh", "api_url": "https://api.piggo.me/v1/api"},
@@ -303,7 +303,7 @@ AUTH_PROTOCOL_HINTS: dict[str, dict[str, Any]] = {
     "mteam": {"protocol": "mteam_apikey", "base_url": "https://api.m-team.cc", "fallback_urls": ["https://api.m-team.io"], "endpoint": "/api/member/profile"},
     "haidan": {"protocol": "haidan_id_passkey", "base_url": "https://www.haidan.video", "fallback_urls": ["https://www.haidan.cc"], "endpoint": "/api/user/info"},
     "rousipro": {"protocol": "rousipro_token", "base_url": "https://rousi.pro", "endpoint": "/api/v1/profile"},
-    "sunny": {"protocol": "sunny_apikey", "base_url": "https://sunnypt.top", "endpoint": "/api/v1/profile"},
+    "sunny": {"protocol": "sunny_apikey", "base_url": "https://api.sunnypt.top", "endpoint": "/api/v1/mp/profile", "domain": "sunnypt.top"},
     "yemapt": {"protocol": "yemapt_auth", "base_url": "https://www.yemapt.org", "endpoint": "/api/user/profile"},
     "iyuu": {"protocol": "iyuu_sign", "base_url": "https://iyuu.cn", "endpoint": "/api/user/verify"},
 }
@@ -402,7 +402,7 @@ def derive_auth_site_entry(site_key: str, raw: dict[str, Any]) -> dict[str, Any]
             entry["protocol"] = "custom_verify"
             entry["endpoint"] = "/"
         entry["base_url"] = inferred_base
-    entry["domain"] = normalize_domain(entry.get("base_url") or icon_url)
+    entry["domain"] = normalize_domain((hint or {}).get("domain") or entry.get("base_url") or icon_url)
     return entry
 
 

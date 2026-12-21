@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -15,6 +16,43 @@ import (
 	"sync"
 	"time"
 )
+
+// SiteAPIError 表示站点 JSON API 在 HTTP 200 响应体中返回的业务错误，支持结构化鉴权失效判定。
+type SiteAPIError struct {
+	Schema string
+	Code   string
+	Msg    string
+	Auth   bool
+}
+
+func (e *SiteAPIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	prefix := strings.TrimSpace(e.Schema)
+	if prefix == "" {
+		prefix = "站点"
+	}
+	action := "接口返回业务错误"
+	if e.Auth {
+		action = "鉴权失败"
+	}
+	switch {
+	case e.Code != "" && e.Msg != "":
+		return fmt.Sprintf("%s %s（code %s：%s）", prefix, action, e.Code, e.Msg)
+	case e.Code != "":
+		return fmt.Sprintf("%s %s（code %s）", prefix, action, e.Code)
+	case e.Msg != "":
+		return fmt.Sprintf("%s %s（%s）", prefix, action, e.Msg)
+	default:
+		return fmt.Sprintf("%s %s", prefix, action)
+	}
+}
+
+// AuthFailed 实现 indexer.IsAuthFailedError 的结构化鉴权错误判定接口。
+func (e *SiteAPIError) AuthFailed() bool {
+	return e != nil && e.Auth
+}
 
 // All24SiteSchemas 列出完整 24 套站点用户数据解析框架标识（严格对齐 moviepilot-neo SiteSchema）。
 var All24SiteSchemas = []string{
@@ -86,10 +124,54 @@ type UserDataParser interface {
 
 // UserDataEngine 集成全部 24 套站点用户数据解析器。
 type UserDataEngine struct {
-	httpClient *http.Client
-	parsers    map[string]UserDataParser
-	loggerMu   sync.RWMutex
-	logger     *slog.Logger
+	httpClient     *http.Client
+	clientMu       sync.RWMutex
+	clientSelector HTTPClientSelector
+	parsers        map[string]UserDataParser
+	loggerMu       sync.RWMutex
+	logger         *slog.Logger
+}
+
+// SetClientSelector 注入单站代理动态 HTTP 客户端选择器（支持运行期 PROXY_HOST 热更新）。
+func (e *UserDataEngine) SetClientSelector(fn HTTPClientSelector) {
+	if e == nil {
+		return
+	}
+	e.clientMu.Lock()
+	e.clientSelector = fn
+	e.clientMu.Unlock()
+}
+
+// HasClientSelector 返回是否已注入动态 HTTP 客户端选择器。
+func (e *UserDataEngine) HasClientSelector() bool {
+	if e == nil {
+		return false
+	}
+	e.clientMu.RLock()
+	has := e.clientSelector != nil
+	e.clientMu.RUnlock()
+	return has
+}
+
+func (e *UserDataEngine) resolveClient(ctx context.Context, override *http.Client, site *ResolvedSite) *http.Client {
+	if override != nil {
+		return override
+	}
+	if e != nil {
+		e.clientMu.RLock()
+		sel := e.clientSelector
+		e.clientMu.RUnlock()
+		if sel != nil {
+			useProxy := site != nil && site.Runtime.Proxy
+			if cli := sel(ctx, useProxy); cli != nil {
+				return cli
+			}
+		}
+		if e.httpClient != nil {
+			return e.httpClient
+		}
+	}
+	return &http.Client{}
 }
 
 // SetLogger 注入站点用户数据刷新结构化日志记录器（由 L3 SiteChain / L4 装配）。
@@ -120,7 +202,7 @@ func (e *UserDataEngine) getLogger() *slog.Logger {
 // NewUserDataEngine 初始化全部 24 套站点用户数据解析器。
 func NewUserDataEngine(cli *http.Client) *UserDataEngine {
 	if cli == nil {
-		cli = &http.Client{Timeout: 15 * time.Second}
+		cli = &http.Client{}
 	}
 	e := &UserDataEngine{
 		httpClient: cli,
@@ -194,14 +276,19 @@ func (e *UserDataEngine) ParsePayload(schema string, body []byte, site *Resolved
 	}
 	data, err := p.ParseHTMLOrJSON(body, site)
 	if err != nil {
-		// 允许失败时回退通用 NexusPhp HTML 解析
+		// JSON 业务错误或结构化 API 错误严禁回退给 HTML 解析器吞掉
+		var apiErr *SiteAPIError
+		if errors.As(err, &apiErr) || strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
+			return data, err
+		}
+		// 允许非 JSON 场景失败时回退通用 NexusPhp HTML 解析
 		if fallback, ok := e.parsers["nexusphp"]; ok && p != fallback {
 			if fbData, fbErr := fallback.ParseHTMLOrJSON(body, site); fbErr == nil {
 				fbData.Schema = p.Schema()
 				return fbData, nil
 			}
 		}
-		return nil, err
+		return data, err
 	}
 	return data, nil
 }
@@ -225,12 +312,7 @@ func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, si
 	if site == nil {
 		return nil, fmt.Errorf("站点配置为空")
 	}
-	if cli == nil {
-		cli = e.httpClient
-	}
-	if cli == nil {
-		cli = &http.Client{Timeout: 15 * time.Second}
-	}
+	cli = e.resolveClient(ctx, cli, site)
 	startAt := time.Now()
 	schema := firstNonEmpty(site.Def.Schema, "NexusPhp")
 	siteName := firstNonEmpty(site.Runtime.Name, site.Def.Name, site.Def.Domain)
@@ -256,8 +338,12 @@ func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, si
 		}
 	}
 
+	reqTimeout := SiteRequestTimeout(site)
+	reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
+	defer reqCancel()
+
 	targetURL, method, headers := buildUserDataRequest(site, schema)
-	req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, nil)
 	if err != nil {
 		logFail(0, "构造请求失败", err)
 		return nil, err
@@ -277,6 +363,9 @@ func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, si
 	if rerr != nil {
 		logFail(resp.StatusCode, "读取响应失败", rerr)
 		return nil, rerr
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
+		body = decodeHTMLBytesToUTF8(body, resp.Header.Get("Content-Type"), site.Def.Encoding)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		msg := fmt.Sprintf("站点鉴权失效（HTTP %d）", resp.StatusCode)
@@ -325,10 +414,41 @@ func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, si
 			UpdatedAt:  time.Now(),
 		}, fmt.Errorf("%s", msg)
 	}
+	if strings.EqualFold(schema, "sunnypt") {
+		if authFailed, envErr := checkSunnyPTEnvelope(body); envErr != nil {
+			logFail(resp.StatusCode, envErr.Error(), envErr)
+			return &SiteUserData{
+				Domain:     site.Def.Domain,
+				SiteName:   siteName,
+				Schema:     schema,
+				ErrMsg:     envErr.Error(),
+				AuthFailed: authFailed,
+				UpdatedAt:  time.Now(),
+			}, envErr
+		}
+	}
 	ud, perr := e.ParsePayload(schema, body, site)
 	if perr != nil {
+		authFailed := (ud != nil && ud.AuthFailed) || IsAuthFailedError(perr)
 		logFail(resp.StatusCode, "解析用户数据失败", perr)
-		return nil, perr
+		if ud == nil {
+			ud = &SiteUserData{
+				Domain:     site.Def.Domain,
+				SiteName:   siteName,
+				Schema:     schema,
+				ErrMsg:     perr.Error(),
+				AuthFailed: authFailed,
+				UpdatedAt:  time.Now(),
+			}
+		} else {
+			if strings.TrimSpace(ud.ErrMsg) == "" {
+				ud.ErrMsg = perr.Error()
+			}
+			if authFailed {
+				ud.AuthFailed = true
+			}
+		}
+		return ud, perr
 	}
 	// TJUPT v2 等渐进迁移 SPA 站点：/index.php 或 /torrents.php 命中空壳 SPA 时自动回退 /torrents.php 及 /api/v2/me
 	if isEmptyUserData(ud) && (strings.HasSuffix(targetURL, "/index.php") || strings.HasSuffix(targetURL, "/torrents.php")) {
@@ -391,8 +511,10 @@ func (e *UserDataEngine) trySPAFallbackUserData(ctx context.Context, cli *http.C
 		if candURL == triedURL {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
+		subCtx, subCancel := context.WithTimeout(ctx, SiteRequestTimeout(site))
+		req, err := http.NewRequestWithContext(subCtx, http.MethodGet, candURL, nil)
 		if err != nil {
+			subCancel()
 			continue
 		}
 		for k, v := range headers {
@@ -405,11 +527,13 @@ func (e *UserDataEngine) trySPAFallbackUserData(ctx context.Context, cli *http.C
 		}
 		resp, err := cli.Do(req)
 		if err != nil {
+			subCancel()
 			continue
 		}
 		fbBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		finalURL := resp.Request.URL
 		_ = resp.Body.Close()
+		subCancel()
 		if rerr != nil {
 			continue
 		}
@@ -422,10 +546,17 @@ func (e *UserDataEngine) trySPAFallbackUserData(ctx context.Context, cli *http.C
 		}
 		if suffix == "/api/v2/me" {
 			if strings.HasPrefix(strings.TrimSpace(string(fbBody)), "{") {
-				if parsed, perr := (&jsonOrHTMLUserDataParser{
+				parsed, perr := (&jsonOrHTMLUserDataParser{
 					schemaName: schema,
 					fallback:   &htmlUserDataParser{schemaName: schema, bonusRegex: "魔力值?|Bonus|Karma|积分|積分"},
-				}).ParseHTMLOrJSON(fbBody, site); perr == nil && !isEmptyUserData(parsed) {
+				}).ParseHTMLOrJSON(fbBody, site)
+				if perr != nil {
+					if (parsed != nil && parsed.AuthFailed) || IsAuthFailedError(perr) {
+						authFailed = true
+					}
+					continue
+				}
+				if !isEmptyUserData(parsed) {
 					// 若 /api/v2/me 仅返回基础身份（如 TJUPT v2 不含上传量/魔力值），顺手尝试 /userdetails.php?id=<uid> 补全完整流量数据
 					if parsed.UserID != "" && parsed.Upload == 0 && parsed.Bonus == 0 {
 						e.enrichUserDataFromDetailsPage(ctx, cli, base+"/userdetails.php?id="+url.QueryEscape(parsed.UserID), headers, schema, site, parsed)
@@ -447,7 +578,9 @@ func (e *UserDataEngine) trySPAFallbackUserData(ctx context.Context, cli *http.C
 }
 
 func (e *UserDataEngine) enrichUserDataFromDetailsPage(ctx context.Context, cli *http.Client, detailURL string, headers map[string]string, schema string, site *ResolvedSite, dst *SiteUserData) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, detailURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, SiteRequestTimeout(site))
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, detailURL, nil)
 	if err != nil {
 		return
 	}
@@ -551,7 +684,12 @@ func buildUserDataRequest(site *ResolvedSite, schema string) (targetURL, method 
 		method = http.MethodPost
 		headers["x-api-key"] = firstNonEmpty(site.Runtime.APIKey, site.Runtime.Token)
 		delete(headers, "Cookie")
-	case "rousipro", "sunnypt", "hdarea", "piggo", "fluxtorrent", "colapt":
+	case "sunnypt":
+		targetURL = resolveSunnyPTAPIBase(site) + "/profile"
+		headers["Accept"] = "application/json"
+		headers["X-API-Key"] = strings.TrimSpace(site.Runtime.APIKey)
+		delete(headers, "Cookie")
+	case "rousipro", "hdarea", "piggo", "fluxtorrent", "colapt":
 		targetURL = apiBase + "/api/v1/profile"
 		if strings.HasSuffix(apiBase, "/api/v1") || strings.HasSuffix(apiBase, "/v1/api") {
 			targetURL = apiBase + "/profile"
@@ -586,8 +724,8 @@ func buildUserDataRequest(site *ResolvedSite, schema string) (targetURL, method 
 
 var (
 	reUserIDHref   = regexp.MustCompile(`userdetails\.php\?id=(\d+)`)
-	reUploadText   = regexp.MustCompile(`(?i)(?:上传量|上傳量|上传|上傳|Uploaded|UL)\]?\s*[:：]?\s*([\d,.]+\s*(?:TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
-	reDownloadText = regexp.MustCompile(`(?i)(?:下载量|下載量|下载|下載|Downloaded|DL)\]?\s*[:：]?\s*([\d,.]+\s*(?:TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
+	reUploadText   = regexp.MustCompile(`(?i)(?:上传量|上傳量|上传|上傳|Uploaded|UL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
+	reDownloadText = regexp.MustCompile(`(?i)(?:下载量|下載量|下载|下載|Downloaded|DL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
 	reRatioText    = regexp.MustCompile(`(?i)(?:分享率|比率|Ratio)\]?\s*[:：]?\s*(无限|無限|Inf|∞|[\d,.]+)`)
 	reSeedingText  = regexp.MustCompile(`(?i)(?:当前做种数|當前做種數|当前做种|當前做種|做种数|做種數|做种中|做種中|做种|做種|Torrents\s*seeding|Seeding|Active\s*Seed)\]?\s*[:：]?\s*([\d,]+)`)
 	reLeechingText = regexp.MustCompile(`(?i)(?:当前下载数|當前下載數|当前下载|當前下載|下载数|下載數|下载中|下載中|Torrents\s*leeching|Leeching)\]?\s*[:：]?\s*([\d,]+)`)
@@ -682,7 +820,12 @@ type htmlUserDataParser struct {
 func (p *htmlUserDataParser) Schema() string { return p.schemaName }
 
 func (p *htmlUserDataParser) ParseHTMLOrJSON(body []byte, site *ResolvedSite) (*SiteUserData, error) {
-	rawHTML := reScriptStyle.ReplaceAllString(string(body), " ")
+	siteEnc := ""
+	if site != nil {
+		siteEnc = site.Def.Encoding
+	}
+	decodedBody := decodeHTMLBytesToUTF8(body, "", siteEnc)
+	rawHTML := reScriptStyle.ReplaceAllString(string(decodedBody), " ")
 	userbarHTML := extractUserbarSection(rawHTML)
 	userbarPlain := ""
 	if userbarHTML != "" {
@@ -889,6 +1032,21 @@ func (p *jsonOrHTMLUserDataParser) ParseHTMLOrJSON(body []byte, site *ResolvedSi
 		return p.fallback.ParseHTMLOrJSON(body, site)
 	}
 
+	if apiErr := checkJSONUserDataEnvelope(p.schemaName, root); apiErr != nil {
+		out := &SiteUserData{
+			Schema:      p.schemaName,
+			SeedingInfo: [][]float64{},
+			ErrMsg:      apiErr.Error(),
+			AuthFailed:  apiErr.Auth,
+			UpdatedAt:   time.Now(),
+		}
+		if site != nil {
+			out.Domain = site.Def.Domain
+			out.SiteName = firstNonEmpty(site.Runtime.Name, site.Def.Name)
+		}
+		return out, apiErr
+	}
+
 	// 定位有效用户信息节点（兼容 {data: {...}}, {response: {...}}, {user: {...}}, 顶层）
 	node := root
 	for _, k := range []string{"data", "response", "user", "profile"} {
@@ -917,7 +1075,7 @@ func (p *jsonOrHTMLUserDataParser) ParseHTMLOrJSON(body []byte, site *ResolvedSi
 	out.UserID = jsonStr(node, "id", "uid", "user_id")
 	out.Username = jsonStr(node, "username", "name", "nick")
 	out.UserLevel = jsonStr(node, "level", "role", "group", "class", "user_level")
-	out.JoinAt = jsonStr(node, "createdDate", "created_at", "added", "join_at")
+	out.JoinAt = jsonStr(node, "createdDate", "created_at", "registered_at", "added", "join_at")
 	out.Upload = parseBytesOrNum(firstAny(countNode["uploaded"], countNode["upload"], node["uploaded"], node["upload"]))
 	out.Download = parseBytesOrNum(firstAny(countNode["downloaded"], countNode["download"], node["downloaded"], node["download"]))
 	out.Bonus = toFloat64(firstAny(countNode["bonus"], node["bonus"], node["seedbonus"], node["karma"]), 0)
@@ -928,7 +1086,8 @@ func (p *jsonOrHTMLUserDataParser) ParseHTMLOrJSON(body []byte, site *ResolvedSi
 	out.Seeding = jsonInt(firstAny(countNode["seeding"], node["seeding"], node["seeding_count"]))
 	out.Leeching = jsonInt(firstAny(countNode["leeching"], node["leeching"], node["leeching_count"]))
 	out.SeedingSize = parseBytesOrNum(firstAny(countNode["seedingSize"], countNode["seeding_size"], node["seeding_size"]))
-	out.MessageUnread = jsonInt(firstAny(node["unread"], node["message_unread"], node["notifications"]))
+	out.LeechingSize = parseBytesOrNum(firstAny(countNode["leechingSize"], countNode["leeching_size"], node["leeching_size"]))
+	out.MessageUnread = jsonInt(firstAny(node["unread"], node["unread_messages"], node["message_unread"], node["notifications"]))
 	return out, nil
 }
 
@@ -940,4 +1099,176 @@ func parseBytesOrNum(v any) int64 {
 		return n
 	}
 	return ParseFileSizeBytes(fmt.Sprintf("%v", v))
+}
+
+func isAuthFailedCode(code string) bool {
+	c := strings.ToLower(strings.TrimSpace(code))
+	switch c {
+	case "401", "403", "401001", "403001", "10001", "40100", "40300",
+		"unauthorized", "unauthenticated", "forbidden", "invalid_token", "token_expired":
+		return true
+	}
+	return false
+}
+
+func looksLikeAuthFailedMessage(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"unauthorized", "unauthenticated", "forbidden", "bad credentials",
+		"invalid credentials", "invalid token", "token expired", "invalid api",
+		"api key", "not logged in", "login required", "please login",
+		"未登录", "未授权", "鉴权失败", "鉴权失效", "认证失败", "凭证无效", "令牌失效", "令牌过期", "登录已过期", "cookie",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyUserDataPayloadKey(root map[string]any) bool {
+	for _, k := range []string{"data", "response", "user", "profile"} {
+		if sub, ok := root[k].(map[string]any); ok && len(sub) > 0 {
+			return true
+		}
+	}
+	for _, k := range []string{"username", "name", "nick", "id", "uid", "user_id", "uploaded", "upload", "downloaded", "download", "memberCount", "userstats"} {
+		if v, exists := root[k]; exists && v != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkJSONUserDataEnvelope 统一校验 MTorrent / SunnyPT / RousiPro / Gazelle / Unit3D 等 JSON 用户数据响应信封，
+// 在 HTTP 200 下拦截业务错误与鉴权失效，同时放行合法零数据新账号响应。
+func checkJSONUserDataEnvelope(schema string, root map[string]any) *SiteAPIError {
+	if len(root) == 0 {
+		return nil
+	}
+	extractMsg := func() string {
+		msg := truncateSafeMessage(jsonStr(root, "message", "msg", "error", "detail", "err_msg"), 160)
+		if msg == "" {
+			if errObj, ok := root["error"].(map[string]any); ok {
+				msg = truncateSafeMessage(jsonStr(errObj, "message", "msg", "detail"), 160)
+			}
+		}
+		return msg
+	}
+
+	// 1. 业务状态码字段：code / errno / errcode
+	for _, key := range []string{"code", "errno", "errcode"} {
+		rawCode, exists := root[key]
+		if !exists || rawCode == nil {
+			continue
+		}
+		codeStr := normalizeMTorrentRespCode(rawCode)
+		lowCode := strings.ToLower(codeStr)
+		if lowCode == "" || lowCode == "0" || lowCode == "200" || lowCode == "ok" || lowCode == "success" {
+			continue
+		}
+		msg := extractMsg()
+		return &SiteAPIError{
+			Schema: schema,
+			Code:   codeStr,
+			Msg:    msg,
+			Auth:   isAuthFailedCode(codeStr) || looksLikeAuthFailedMessage(msg),
+		}
+	}
+
+	// 2. status 字段（如 Gazelle {"status":"failure","error":"bad credentials"} 或数值状态码）
+	if rawStatus, exists := root["status"]; exists && rawStatus != nil {
+		switch st := rawStatus.(type) {
+		case bool:
+			if !st {
+				msg := extractMsg()
+				return &SiteAPIError{
+					Schema: schema,
+					Code:   "false",
+					Msg:    msg,
+					Auth:   looksLikeAuthFailedMessage(msg),
+				}
+			}
+		case string:
+			low := strings.ToLower(strings.TrimSpace(st))
+			switch low {
+			case "failure", "fail", "error", "err", "unauthorized", "unauthenticated", "forbidden":
+				msg := extractMsg()
+				return &SiteAPIError{
+					Schema: schema,
+					Code:   strings.TrimSpace(st),
+					Msg:    msg,
+					Auth:   isAuthFailedCode(low) || looksLikeAuthFailedMessage(msg),
+				}
+			}
+		case float64:
+			codeStr := normalizeMTorrentRespCode(st)
+			if codeStr != "" && codeStr != "0" && codeStr != "200" {
+				msg := extractMsg()
+				return &SiteAPIError{
+					Schema: schema,
+					Code:   codeStr,
+					Msg:    msg,
+					Auth:   isAuthFailedCode(codeStr) || looksLikeAuthFailedMessage(msg),
+				}
+			}
+		}
+	}
+
+	// 3. success / ok 布尔失败信封
+	for _, key := range []string{"success", "ok"} {
+		if b, ok := root[key].(bool); ok && !b {
+			msg := extractMsg()
+			return &SiteAPIError{
+				Schema: schema,
+				Code:   key + "=false",
+				Msg:    msg,
+				Auth:   looksLikeAuthFailedMessage(msg),
+			}
+		}
+	}
+
+	// 4. 顶层显式 error 字段（非空字符串或错误对象）
+	if rawErr, exists := root["error"]; exists && rawErr != nil {
+		switch ev := rawErr.(type) {
+		case string:
+			s := strings.TrimSpace(ev)
+			low := strings.ToLower(s)
+			if s != "" && low != "false" && low != "0" && low != "none" && low != "ok" {
+				msg := truncateSafeMessage(s, 160)
+				return &SiteAPIError{
+					Schema: schema,
+					Msg:    msg,
+					Auth:   looksLikeAuthFailedMessage(msg),
+				}
+			}
+		case map[string]any:
+			if len(ev) > 0 {
+				msg := extractMsg()
+				codeStr := normalizeMTorrentRespCode(ev["code"])
+				return &SiteAPIError{
+					Schema: schema,
+					Code:   codeStr,
+					Msg:    msg,
+					Auth:   isAuthFailedCode(codeStr) || looksLikeAuthFailedMessage(msg),
+				}
+			}
+		}
+	}
+
+	// 5. Laravel / Unit3D 风格无包裹鉴权报错（如 {"message":"Unauthenticated."} 且无任何用户字段）
+	if !hasAnyUserDataPayloadKey(root) {
+		msg := extractMsg()
+		if looksLikeAuthFailedMessage(msg) {
+			return &SiteAPIError{
+				Schema: schema,
+				Msg:    msg,
+				Auth:   true,
+			}
+		}
+	}
+	return nil
 }

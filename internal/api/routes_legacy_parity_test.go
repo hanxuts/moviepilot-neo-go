@@ -841,6 +841,8 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 
 	// ==================== 测试 6：站点图标缓存代理、资源自动拉取、优先级排序 & 订阅文件统计 ====================
 	t.Run("SiteIconResourcePrioritiesAndSubscribeFiles", func(t *testing.T) {
+		// 测试站点使用本地 httptest.NewServer (127.0.0.1)，显式通过私网白名单放行以验证正常抓取与缓存链路
+		t.Setenv("IMAGE_PROXY_ALLOWED_PRIVATE_RANGES", `["127.0.0.1/32"]`)
 		site1, err := database.UpsertSite(ctx, &db.SiteRow{
 			Name:     "AlphaPT",
 			Domain:   "alphapt.test",

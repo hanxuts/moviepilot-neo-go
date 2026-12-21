@@ -42,6 +42,7 @@ import {
   Upload,
   Users,
   Wifi,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react'
@@ -2767,6 +2768,49 @@ export function NeoWarpWidget({
         </div>
       )}
     </DashboardCard>
+  )
+}
+
+/* ==================== 7.5 云盘与 302 未启用合并引导条 ==================== */
+export function CloudWarpSetupBanner({ onDismiss }: { onDismiss: () => void }) {
+  return (
+    <section
+      aria-label="云盘与 302 直链引导"
+      data-testid="dashboard-cloud-warp-banner"
+      className="mp-card px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+    >
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <span className="h-8 w-8 rounded-[9px] bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
+          <Cloud className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-2">
+          <span className="text-[13px] font-semibold text-[var(--fg-primary)] shrink-0">
+            尚未连接网盘与 302 直链反代
+          </span>
+          <span className="text-xs text-[var(--fg-muted)] truncate">
+            接入 115 / 移动云盘并启用 302 加速，直连云端影音降低带宽占用
+          </span>
+        </div>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <Link
+          to="/cloud"
+          className="mp-touch-target inline-flex items-center gap-1 h-8 px-3 rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:brightness-110 text-xs font-medium whitespace-nowrap transition-[background-color,filter]"
+        >
+          <span>前往云盘 / 302 设置</span>
+          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+        <button
+          type="button"
+          onClick={onDismiss}
+          title="收起引导条"
+          aria-label="收起云盘与 302 引导条"
+          className="mp-touch-target h-7 w-7 rounded-[7px] inline-flex items-center justify-center text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </section>
   )
 }
 

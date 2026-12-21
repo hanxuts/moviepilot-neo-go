@@ -2248,8 +2248,15 @@ func (s *Server) handleSubscribeCalendar(w http.ResponseWriter, r *http.Request)
 	}
 	forceRefresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "1") ||
 		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
+	days := parseIntQuery(r, "days", chain.DefaultBroadcastCalendarDays)
+	if days <= 0 {
+		days = chain.DefaultBroadcastCalendarDays
+	}
+	if days > 30 {
+		days = 30
+	}
 	now := time.Now()
-	if isSuper && !forceRefresh {
+	if isSuper && !forceRefresh && days == chain.DefaultBroadcastCalendarDays {
 		s.subCalMu.RLock()
 		if s.subCalItems != nil && now.Before(s.subCalExpiresAt) {
 			cached := s.subCalItems
@@ -2264,7 +2271,7 @@ func (s *Server) handleSubscribeCalendar(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	// 电影订阅无需播出日历，仅对剧集/动漫返回未来 7 天真实分集排期（非超管仅含本人订阅）
+	// 电影订阅无需播出日历，仅对剧集/动漫返回未来 days 天真实分集排期（非超管仅含本人订阅）
 	tvList := make([]*chain.SubscribeRecord, 0, len(list))
 	for _, sub := range list {
 		if sub == nil || sub.Type == domain.MediaTypeMovie {
@@ -2274,13 +2281,6 @@ func (s *Server) handleSubscribeCalendar(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		tvList = append(tvList, sub)
-	}
-	days := parseIntQuery(r, "days", chain.DefaultBroadcastCalendarDays)
-	if days <= 0 {
-		days = chain.DefaultBroadcastCalendarDays
-	}
-	if days > 30 {
-		days = 30
 	}
 	out := make([]map[string]any, len(tvList))
 	if len(tvList) > 0 {
@@ -2699,14 +2699,53 @@ func (s *Server) handleSubscribeClearProgress(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "订阅不可用"})
 		return
 	}
+	// 先做无锁 RBAC 预检，避免未授权请求竞争 SubLock
+	preSub, err := s.getSubscribeLite(r.Context(), id)
+	if err != nil {
+		writeDetailError(w, http.StatusInternalServerError, "查询订阅失败")
+		return
+	}
+	if preSub == nil {
+		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "订阅不存在"})
+		return
+	}
+	if !s.canManageSubscribe(r, preSub) {
+		writeDetailError(w, http.StatusForbidden, "无权重置他人订阅进度")
+		return
+	}
+
+	unlock := func() {}
+	if s.deps.SubscribeChain != nil {
+		var lerr error
+		unlock, lerr = s.deps.SubscribeChain.AcquireSubscribeLock(r.Context(), id)
+		if lerr != nil {
+			writeDetailError(w, http.StatusInternalServerError, "获取订阅锁失败")
+			return
+		}
+	}
 	sub, err := s.getSubscribeLite(r.Context(), id)
-	if err != nil || sub == nil {
+	if err != nil {
+		unlock()
+		writeDetailError(w, http.StatusInternalServerError, "查询订阅失败")
+		return
+	}
+	if sub == nil {
+		unlock()
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "订阅不存在"})
 		return
 	}
 	if !s.canManageSubscribe(r, sub) {
+		unlock()
 		writeDetailError(w, http.StatusForbidden, "无权重置他人订阅进度")
 		return
+	}
+
+	// 保留特别季 S00 显式标记，防止清空 MissingEpisodes 后后续重算误归为第 1 季
+	if isExplicitSpecialSeasonRecord(sub) {
+		if sub.Note == nil {
+			sub.Note = make(map[string]any)
+		}
+		sub.Note["explicit_season_zero"] = true
 	}
 	sub.CompletedEpisodes = nil
 	sub.CompletedVariants = nil
@@ -2723,7 +2762,9 @@ func (s *Server) handleSubscribeClearProgress(w http.ResponseWriter, r *http.Req
 		delete(sub.Note, "main_completed_at")
 	}
 	sub.MissingEpisodes = rebuildSubscribeMissingMap(sub, nil)
-	if sub.TotalEpisode > 0 {
+	if sub.Type == domain.MediaTypeMovie {
+		sub.LackEpisode = 1
+	} else if sub.TotalEpisode > 0 {
 		start := sub.StartEpisode
 		if start <= 0 {
 			start = 1
@@ -2731,12 +2772,14 @@ func (s *Server) handleSubscribeClearProgress(w http.ResponseWriter, r *http.Req
 		if sub.TotalEpisode >= start {
 			sub.LackEpisode = sub.TotalEpisode - start + 1
 		} else {
-			sub.LackEpisode = sub.TotalEpisode
+			sub.LackEpisode = 0
 		}
 	} else {
 		sub.LackEpisode = 0
 	}
+	sub.LastUpdate = time.Now().Format("2006-01-02 15:04:05")
 	if err := s.saveSubscribeWithoutDecision(r.Context(), sub); err != nil {
+		unlock()
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeSubscribe).WarnContext(r.Context(), "清空订阅已完成进度失败",
 				"sub_id", id,
@@ -2753,6 +2796,8 @@ func (s *Server) handleSubscribeClearProgress(w http.ResponseWriter, r *http.Req
 		s.deps.SubscribeChain.ReleaseLeasesBySubscribeID(id)
 		s.deps.SubscribeChain.InvalidateRSSSeenForSubscribe(id)
 	}
+	// 落盘与释放租约后立即释放 SubLock，避免在视图装配或 HTTP 响应写回阶段阻塞并发入库/编辑
+	unlock()
 	if s.deps.Logs != nil {
 		s.deps.Logs.Logger(domain.ScopeSubscribe).InfoContext(r.Context(), "已清空订阅已完成进度",
 			"sub_id", id,
@@ -2768,7 +2813,7 @@ func (s *Server) handleSubscribeClearProgress(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "已清空订阅进度", Data: sub})
 }
 
-// handleSubscribeRecomputeProgress 重新基于本地媒体库与播出日历重算订阅缺集进度（对齐老 Neo recompute-progress）。
+// handleSubscribeRecomputeProgress 重新基于实时媒体库、元数据季集数与整理历史重算订阅缺集进度（对齐老 Neo recompute-progress）。
 func (s *Server) handleSubscribeRecomputeProgress(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 || s.deps.SubscribeRepo == nil || s.deps.SubscribeChain == nil {
@@ -2776,7 +2821,11 @@ func (s *Server) handleSubscribeRecomputeProgress(w http.ResponseWriter, r *http
 		return
 	}
 	sub, err := s.getSubscribeLite(r.Context(), id)
-	if err != nil || sub == nil {
+	if err != nil {
+		writeDetailError(w, http.StatusInternalServerError, "查询订阅失败")
+		return
+	}
+	if sub == nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "订阅不存在"})
 		return
 	}
@@ -2784,52 +2833,31 @@ func (s *Server) handleSubscribeRecomputeProgress(w http.ResponseWriter, r *http
 		writeDetailError(w, http.StatusForbidden, "无权重算他人订阅进度")
 		return
 	}
-	if sub.TotalEpisode <= 0 {
-		if maxEp := s.deps.SubscribeChain.ResolveSeasonEpisodeCount(r.Context(), sub); maxEp > 0 {
-			sub.TotalEpisode = maxEp
-		}
-	}
-	// 1. 优先从媒体服务器实时查询 / mediaserveritem 快照 / 近期整理历史恢复已完成集数
-	_, _ = s.deps.SubscribeChain.ApplyLibraryPresenceToSub(r.Context(), sub)
 
-	// 2. 补充从 transferhistory 中所有已成功整理且目标仍有效的历史记录恢复（不限 2h/48h 窗口）
-	if s.deps.DB != nil && sub.TMDBID > 0 {
-		if tfPres, qerr := s.deps.DB.QueryVerifiedTransferPresence(r.Context(), sub.Type, sub.TMDBID); qerr == nil && (tfPres.MovieExists || len(tfPres.SeasonEpisodes) > 0) {
-			_, _ = s.deps.SubscribeChain.ApplyPresenceResultToSub(r.Context(), sub, chain.LibraryPresence{
+	var extraFetcher chain.SubscribeTransferPresenceFetcher
+	if s.deps.DB != nil {
+		extraFetcher = func(ctx context.Context, target *chain.SubscribeRecord, basePresence chain.LibraryPresence) (chain.LibraryPresence, bool) {
+			if target == nil || target.TMDBID <= 0 {
+				return chain.LibraryPresence{}, false
+			}
+			queryFn := s.deps.DB.QueryVerifiedTransferPresence
+			if basePresence.LiveQueried {
+				// 媒体服务器实时在线时仅补充经磁盘物理实证的本地整理记录，避免已删云盘文件被旧整理历史复活
+				queryFn = s.deps.DB.QueryVerifiedLocalTransferPresence
+			}
+			tfPres, qerr := queryFn(ctx, target.Type, target.TMDBID)
+			if qerr != nil || (!tfPres.MovieExists && len(tfPres.SeasonEpisodes) == 0) {
+				return chain.LibraryPresence{}, false
+			}
+			return chain.LibraryPresence{
 				MovieExists:    tfPres.MovieExists,
 				SeasonEpisodes: tfPres.SeasonEpisodes,
-			})
+			}, true
 		}
 	}
 
-	// 3. 兜底对齐 MissingEpisodes 与 LackEpisode（包括仍为 0 集已完成的场景）
-	completedSet := make(map[int]bool, len(sub.CompletedEpisodes))
-	for _, ep := range sub.CompletedEpisodes {
-		if ep > 0 || sub.Type == domain.MediaTypeMovie {
-			completedSet[ep] = true
-		}
-	}
-	sub.MissingEpisodes = rebuildSubscribeMissingMap(sub, completedSet)
-	if sub.Type == domain.MediaTypeMovie {
-		if len(completedSet) > 0 {
-			sub.LackEpisode = 0
-		} else {
-			sub.LackEpisode = 1
-		}
-	} else if sub.TotalEpisode > 0 {
-		start := sub.StartEpisode
-		if start <= 0 {
-			start = 1
-		}
-		lack := 0
-		for ep := start; ep <= sub.TotalEpisode; ep++ {
-			if !completedSet[ep] {
-				lack++
-			}
-		}
-		sub.LackEpisode = lack
-	}
-	if err := s.saveSubscribeWithoutDecision(r.Context(), sub); err != nil {
+	updated, err := s.deps.SubscribeChain.RecomputeSubscribeProgress(r.Context(), id, extraFetcher)
+	if err != nil {
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeSubscribe).WarnContext(r.Context(), "重算订阅进度失败",
 				"sub_id", id,
@@ -2842,22 +2870,64 @@ func (s *Server) handleSubscribeRecomputeProgress(w http.ResponseWriter, r *http
 		writeDetailError(w, http.StatusInternalServerError, "重算订阅进度失败")
 		return
 	}
+	if updated == nil {
+		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "订阅不存在"})
+		return
+	}
 	if s.deps.Logs != nil {
 		s.deps.Logs.Logger(domain.ScopeSubscribe).InfoContext(r.Context(), "已重算订阅进度",
 			"sub_id", id,
-			"name", sub.Name,
-			"season", sub.Season,
-			"completed_count", len(sub.CompletedEpisodes),
-			"total_episode", sub.TotalEpisode,
-			"lack_episode", sub.LackEpisode,
+			"name", updated.Name,
+			"season", updated.Season,
+			"completed_count", len(updated.CompletedEpisodes),
+			"total_episode", updated.TotalEpisode,
+			"lack_episode", updated.LackEpisode,
 			"actor", actorFromContext(r.Context()),
 		)
 	}
-	s.deps.SubscribeChain.InvalidateRSSSeenForSubscribe(id)
 	s.invalidateSubscribeCalendarCache()
-	s.attachCompactDecision(r.Context(), sub)
-	s.enrichSubscribeViews([]*chain.SubscribeRecord{sub})
-	writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "订阅进度重算完成", Data: sub})
+	s.attachCompactDecision(r.Context(), updated)
+	s.enrichSubscribeViews([]*chain.SubscribeRecord{updated})
+
+	msg := "订阅进度重算完成"
+	if updated.Type == domain.MediaTypeMovie {
+		if len(updated.CompletedEpisodes) > 0 {
+			if updated.SkipLibraryCheck {
+				msg = "订阅进度重算完成（已完成）"
+			} else {
+				msg = "订阅进度重算完成（媒体库已存在）"
+			}
+		} else if updated.SkipLibraryCheck {
+			msg = "订阅进度重算完成（待补齐）"
+		} else {
+			msg = "订阅进度重算完成（尚未入库）"
+		}
+	} else if updated.TotalEpisode > 0 {
+		startEp := updated.StartEpisode
+		if startEp <= 0 {
+			startEp = 1
+		}
+		if startEp > updated.TotalEpisode {
+			msg = fmt.Sprintf("订阅进度重算完成（第 %d 集起追，超出当前总集数 %d，当前缺 0 集）", startEp, updated.TotalEpisode)
+		} else {
+			completed := max(0, updated.TotalEpisode-updated.LackEpisode)
+			if startEp > 1 {
+				msg = fmt.Sprintf("订阅进度重算完成（第 %d 集起追，已完成 %d / %d 集，缺 %d 集）", startEp, completed, updated.TotalEpisode, updated.LackEpisode)
+			} else {
+				msg = fmt.Sprintf("订阅进度重算完成（已完成 %d / %d 集，缺 %d 集）", completed, updated.TotalEpisode, updated.LackEpisode)
+			}
+		}
+	} else if len(updated.CompletedEpisodes) > 0 {
+		if updated.SkipLibraryCheck {
+			msg = fmt.Sprintf("订阅进度重算完成（已记录 %d 集）", len(updated.CompletedEpisodes))
+		} else {
+			msg = fmt.Sprintf("订阅进度重算完成（已入库 %d 集）", len(updated.CompletedEpisodes))
+		}
+	}
+	if updated.SkipLibraryCheck {
+		msg += "，已跳过媒体库检查"
+	}
+	writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: msg, Data: updated})
 }
 
 // handleSubscribeForceRelease 一键强制放行决策追踪卡中被拒的候选种。
@@ -2986,6 +3056,26 @@ func lookupCandidateIDInHistory(hist *chain.SubscribeDecisionHistory, title, enc
 	return ""
 }
 
+func isExplicitSpecialSeasonRecord(sub *chain.SubscribeRecord) bool {
+	if sub == nil || sub.Type != domain.MediaTypeTV || sub.Season != 0 {
+		return false
+	}
+	if sub.Note != nil {
+		if b, ok := sub.Note["explicit_season_zero"].(bool); ok && b {
+			return true
+		}
+		if b, ok := sub.Note["special_season"].(bool); ok && b {
+			return true
+		}
+	}
+	if sub.MissingEpisodes != nil {
+		if _, ok := sub.MissingEpisodes["0"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func rebuildSubscribeMissingMap(sub *chain.SubscribeRecord, completedSet map[int]bool) map[string][]int {
 	if sub == nil || sub.Type == domain.MediaTypeMovie || sub.TotalEpisode <= 0 {
 		return nil
@@ -3004,10 +3094,8 @@ func rebuildSubscribeMissingMap(sub *chain.SubscribeRecord, completedSet map[int
 		return nil
 	}
 	seasonKey := strconv.Itoa(max(sub.Season, 1))
-	if sub.Season == 0 && sub.Note != nil {
-		if b, _ := sub.Note["explicit_season_zero"].(bool); b {
-			seasonKey = "0"
-		}
+	if isExplicitSpecialSeasonRecord(sub) {
+		seasonKey = "0"
 	}
 	return map[string][]int{seasonKey: missing}
 }

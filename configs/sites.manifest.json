@@ -13,12 +13,12 @@
   },
   "files": {
     "sites.bundle.json": {
-      "size": 99813,
-      "sha256": "8b073874222be7aa3ca6fad7301cf02896394f790e5a17a6f2e79bb5f09a18b0"
+      "size": 99874,
+      "sha256": "847df10b8676a42be33b917dfb337a2d94d71aa360c765bf917ca309cfa52da2"
     },
     "sites.bundle.enc": {
-      "size": 10640,
-      "sha256": "7d7cbbd005b02443fb800cf76198b781c9afb8f0e7977f1dbd78326804924185"
+      "size": 10657,
+      "sha256": "693b48a59569c34382702662b41bbdb79bc08e4a78b7e6650087fafb1639ffab"
     }
   }
 }

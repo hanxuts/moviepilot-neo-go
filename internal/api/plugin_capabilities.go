@@ -25,9 +25,11 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
 	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
+	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/downloader"
+	"github.com/4Nest/moviepilot-neo-go/internal/indexer"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/mcp"
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
@@ -44,6 +46,7 @@ const pluginStorageStreamTTL = 5 * time.Minute
 
 // PluginCapabilitiesDeps 汇总阶段 A + 阶段 B 装配 pluginhost.Capabilities 所需的全部宿主组件。
 type PluginCapabilitiesDeps struct {
+	Config                 *config.Manager
 	DB                     *db.DB
 	Logs                   *logging.Manager
 	Bus                    domain.EventBus
@@ -58,6 +61,7 @@ type PluginCapabilitiesDeps struct {
 	MediaChain             *chain.MediaChain
 	TMDB                   *metadata.TMDBClient
 	Douban                 *metadata.DoubanClient
+	SiteRegistry           *indexer.BundleRegistry
 	TVDB                   *metadata.TVDBClient
 	Bangumi                *metadata.BangumiClient
 	DefaultMediaRoot       string
@@ -129,6 +133,12 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	caps.LibraryExists = &pluginLibraryExistsAdapter{
 		db: deps.DB,
 	}
+	caps.Library = &pluginLibraryAdapter{
+		db:         deps.DB,
+		ms:         deps.MediaServer,
+		cfg:        deps.Config,
+		signSecret: deps.StreamSignSecret,
+	}
 	caps.NetFetch = &pluginNetFetchAdapter{
 		proxyURLProvider: deps.ProxyURLProvider,
 		directClient:     deps.HTTPClient,
@@ -138,6 +148,7 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	}
 	caps.Sites = &pluginSiteAdapter{
 		db:               deps.DB,
+		siteRegistry:     deps.SiteRegistry,
 		proxyURLProvider: deps.ProxyURLProvider,
 	}
 	caps.MediaServerRefresh = &pluginMediaServerRefreshAdapter{
@@ -183,7 +194,7 @@ func (a *pluginDirectoryAdapter) ListDirectories(ctx context.Context) ([]plugins
 			}
 			for _, it := range arr {
 				m, ok := it.(map[string]any)
-				if !ok {
+				if !ok || !isDirectoryEntryEnabled(m) {
 					continue
 				}
 				dlStorage := strings.ToLower(strings.TrimSpace(firstNonEmptyMapStr(m, "storage", "download_storage")))
@@ -1708,11 +1719,47 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 	return items, hasMore, nil
 }
 
-// ==================== 6. 站点脱敏列表适配器（结构级杜绝 Cookie/UA/Token 泄露） ====================
+// ==================== 6. 站点脱敏列表适配器（结构级杜绝 Cookie/UA/Token/APIKey 泄露） ====================
+
+var (
+	fallbackSiteRegOnce sync.Once
+	fallbackSiteReg     *indexer.BundleRegistry
+)
+
+func defaultBuiltinSiteRegistry() *indexer.BundleRegistry {
+	fallbackSiteRegOnce.Do(func() {
+		if reg, err := indexer.NewBundleRegistry(""); err == nil {
+			fallbackSiteReg = reg
+		}
+	})
+	return fallbackSiteReg
+}
 
 type pluginSiteAdapter struct {
 	db               *db.DB
+	siteRegistry     *indexer.BundleRegistry
 	proxyURLProvider func(ctx context.Context) string
+}
+
+func (a *pluginSiteAdapter) lookupSiteDef(domain, rawURL string) (indexer.SiteDefinition, bool) {
+	reg := a.siteRegistry
+	if reg == nil {
+		reg = defaultBuiltinSiteRegistry()
+	}
+	if reg == nil {
+		return indexer.SiteDefinition{}, false
+	}
+	if d := strings.TrimSpace(domain); d != "" {
+		if def, ok := reg.MatchCatalogSite(d); ok {
+			return def, true
+		}
+	}
+	if u := strings.TrimSpace(rawURL); u != "" {
+		if def, ok := reg.MatchCatalogSite(u); ok {
+			return def, true
+		}
+	}
+	return indexer.SiteDefinition{}, false
 }
 
 func (a *pluginSiteAdapter) ListSites(ctx context.Context) ([]pluginsdk.SiteSummary, error) {
@@ -1725,13 +1772,27 @@ func (a *pluginSiteAdapter) ListSites(ctx context.Context) ([]pluginsdk.SiteSumm
 	}
 	out := make([]pluginsdk.SiteSummary, 0, len(rows))
 	for _, r := range rows {
+		var schema string
+		if def, ok := a.lookupSiteDef(r.Domain, r.URL); ok {
+			schema = strings.TrimSpace(def.Schema)
+		}
+		hasAPIKey := strings.TrimSpace(r.APIKey) != ""
+		if !hasAPIKey {
+			switch strings.ToLower(schema) {
+			case "mtorrent", "hddolby", "piggo", "unit3d", "rousipro", "hdarea", "fluxtorrent", "colapt", "gazelle":
+				hasAPIKey = strings.TrimSpace(r.Token) != ""
+			}
+		}
 		out = append(out, pluginsdk.SiteSummary{
-			ID:      r.ID,
-			Name:    r.Name,
-			Domain:  r.Domain,
-			Enabled: r.IsActive,
-			Public:  r.Public != 0,
-			RSS:     strings.TrimSpace(r.RSS) != "",
+			ID:        r.ID,
+			Name:      r.Name,
+			Domain:    r.Domain,
+			Enabled:   r.IsActive,
+			Public:    r.Public != 0,
+			RSS:       strings.TrimSpace(r.RSS) != "",
+			Schema:    schema,
+			HasAPIKey: hasAPIKey,
+			HasCookie: strings.TrimSpace(r.Cookie) != "",
 		})
 	}
 	return out, nil
@@ -1749,13 +1810,22 @@ func (a *pluginSiteAdapter) GetSiteFetchProfile(ctx context.Context, siteID int6
 	if row.Proxy != 0 && a.proxyURLProvider != nil {
 		proxyURL = strings.TrimSpace(a.proxyURLProvider(ctx))
 	}
+	var schema, apiURL string
+	if def, ok := a.lookupSiteDef(row.Domain, row.URL); ok {
+		schema = strings.TrimSpace(def.Schema)
+		apiURL = strings.TrimSpace(def.APIURL)
+	}
 	return &pluginhost.SiteFetchProfile{
 		ID:       row.ID,
 		Name:     row.Name,
 		Domain:   row.Domain,
 		URL:      row.URL,
+		APIURL:   apiURL,
+		Schema:   schema,
 		UA:       row.UA,
 		Cookie:   row.Cookie,
+		APIKey:   row.APIKey,
+		Token:    row.Token,
 		Proxy:    row.Proxy != 0,
 		ProxyURL: proxyURL,
 		Timeout:  row.Timeout,

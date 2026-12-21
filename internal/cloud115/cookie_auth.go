@@ -80,6 +80,20 @@ func isCookieAuthExpiredCode(code string, msg string) bool {
 	return false
 }
 
+// isCookieRateLimitCode 判定 115 Cookie/分享接口返回的业务错误码或文案是否属于限流/风控退避信号。
+func isCookieRateLimitCode(code string, msg string) bool {
+	c := strings.TrimSpace(code)
+	switch c {
+	case "405", "429", "40101012":
+		return true
+	}
+	lowMsg := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lowMsg, "too many requests") ||
+		strings.Contains(lowMsg, "访问上限") ||
+		strings.Contains(lowMsg, "限流") ||
+		strings.Contains(lowMsg, "频繁")
+}
+
 // sanitizeCookieAuthError 构造完全脱敏、简洁可读的 Cookie 失效原因，严禁包含任何凭据或路径。
 func sanitizeCookieAuthError(code string, msg string) string {
 	cleanMsg := strings.TrimSpace(msg)

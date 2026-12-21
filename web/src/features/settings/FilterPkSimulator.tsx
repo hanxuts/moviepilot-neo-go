@@ -1,9 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { FlaskConical, Swords } from 'lucide-react'
 import { Badge, Button, Input, Label, NumberInput, StatusDot, toast } from '@/design-system'
 import { api } from '@/lib/api/client'
-import { normalizeFilterTrace, type RawFilterDecision } from '@/features/search/normalizeSearch'
+import {
+  normalizeFilterTrace,
+  type RawFilterDecision,
+  type RawFilterTraceItem,
+} from '@/features/search/normalizeSearch'
 
 interface PkCandidateResult {
   title: string
@@ -14,27 +18,98 @@ interface PkCandidateResult {
   reasons: string[]
 }
 
+const DEFAULT_FALLBACK_RULE_GROUP = '默认 4K 洗版'
+
+function formatTraceEntryReason(trace: RawFilterTraceItem): string | null {
+  const layer = (trace.layer || trace.stage || '').trim().toUpperCase()
+  const label = (trace.label || trace.rule_name || trace.rule_id || '').trim()
+  const reason = (trace.reason || trace.matched_text || '').trim()
+  let text = ''
+  if (label && reason && !reason.includes(label)) {
+    text = `${label}：${reason}`
+  } else {
+    text = reason || label
+  }
+  if (!text) return null
+  return layer ? `[${layer}] ${text}` : text
+}
+
+/**
+ * 提取候选资源的 L1/L2/L3 判定理由：
+ * - L1 拦截时优先呈现 L1 拦截理由；
+ * - 命中 L3 加权项时展示逐项加减分明细；
+ * - 无 L3 加权项时完整保留并展示 L1/L2 traces 命中理由，避免结果卡退化为空白 `—`。
+ */
+export function buildPkCandidateReasons(
+  rawDecision: RawFilterDecision | undefined,
+  ft: ReturnType<typeof normalizeFilterTrace>,
+): string[] {
+  if (!ft) return []
+  if (ft.l1_reject_reasons?.length) {
+    return ft.l1_reject_reasons
+  }
+  const l3Reasons = (ft.score_breakdown || []).map(
+    s => `${s.label} (${s.delta >= 0 ? `+${s.delta}` : s.delta})`,
+  )
+  if (l3Reasons.length > 0) {
+    return l3Reasons
+  }
+  const rawTraces = Array.isArray(rawDecision?.traces) ? rawDecision.traces : []
+  const l1l2Traces = rawTraces.filter(t => {
+    const layer = (t.layer || t.stage || '').trim().toUpperCase()
+    return layer === 'L1' || layer === 'L2' || layer === ''
+  })
+  const preferredTraces = ft.passed
+    ? l1l2Traces.filter(t => (t.passed ?? t.matched ?? true) !== false)
+    : l1l2Traces.filter(t => (t.passed ?? t.matched ?? true) === false)
+  const sourceTraces = preferredTraces.length > 0 ? preferredTraces : l1l2Traces
+  const deduped: string[] = []
+  for (const trace of sourceTraces) {
+    const formatted = formatTraceEntryReason(trace)
+    if (formatted && !deduped.includes(formatted)) {
+      deduped.push(formatted)
+    }
+  }
+  if (deduped.length > 0) {
+    return deduped
+  }
+  if (ft.passed) {
+    return ft.l2_tier ? [`[L2] 命中档位：${ft.l2_tier}`] : ['通过 L1/L2 规则校验']
+  }
+  return ['未命中可用档位（L2）']
+}
+
 export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}) {
-  const [ruleGroup, setRuleGroup] = useState(ruleGroups?.[0] || '默认 4K 洗版')
+  const [ruleGroup, setRuleGroup] = useState(ruleGroups?.[0] || DEFAULT_FALLBACK_RULE_GROUP)
+  const userEditedRuleGroupRef = useRef(false)
   const [minDelta, setMinDelta] = useState(25)
   const [candA, setCandA] = useState('Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.P8.TrueHD.7.1.Atmos-FRDS')
   const [candB, setCandB] = useState('Dune.Part.Two.2024.2160p.WEB-DL.DV.P5.DDP5.1.H.265-NTb')
   const [pkResult, setPkResult] = useState<{ a: PkCandidateResult; b: PkCandidateResult; winner: string } | null>(null)
 
+  // 规则组列表异步水合完成后自动同步首个可用规则组（尊重用户手动编辑后的选择）
+  useEffect(() => {
+    if (!ruleGroups || ruleGroups.length === 0) return
+    if (userEditedRuleGroupRef.current) return
+    setRuleGroup(prev => (ruleGroups.includes(prev) ? prev : ruleGroups[0]))
+  }, [ruleGroups])
+
   const runPkMut = useMutation({
     mutationFn: async () => {
       const [resA, resB] = await Promise.all([
-        api.get<{ data?: { filter_trace?: RawFilterDecision; filter_decision?: RawFilterDecision; priority?: number; matched?: boolean } }>('system/ruletest', {
+        api.get<{ data?: { filter_trace?: RawFilterDecision; filter_decision?: RawFilterDecision; decision?: RawFilterDecision; priority?: number; matched?: boolean } }>('system/ruletest', {
           title: candA,
           rulegroup_name: ruleGroup,
         }),
-        api.get<{ data?: { filter_trace?: RawFilterDecision; filter_decision?: RawFilterDecision; priority?: number; matched?: boolean } }>('system/ruletest', {
+        api.get<{ data?: { filter_trace?: RawFilterDecision; filter_decision?: RawFilterDecision; decision?: RawFilterDecision; priority?: number; matched?: boolean } }>('system/ruletest', {
           title: candB,
           rulegroup_name: ruleGroup,
         }),
       ])
       const toItem = (title: string, res: any): PkCandidateResult => {
-        const ft = normalizeFilterTrace(res?.data?.filter_trace || res?.data?.filter_decision || res?.filter_decision)
+        const rawDecision: RawFilterDecision | undefined =
+          res?.data?.filter_trace || res?.data?.filter_decision || res?.data?.decision || res?.filter_decision
+        const ft = normalizeFilterTrace(rawDecision)
         if (ft) {
           return {
             title,
@@ -42,9 +117,7 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
             tier: ft.l2_tier || '未入档',
             score: ft.l3_score,
             encodedPriority: ft.encoded_priority,
-            reasons: ft.l1_reject_reasons?.length
-              ? ft.l1_reject_reasons
-              : (ft.score_breakdown || []).map(s => `${s.label} (${s.delta >= 0 ? `+${s.delta}` : s.delta})`),
+            reasons: buildPkCandidateReasons(rawDecision, ft),
           }
         }
         return {
@@ -90,14 +163,25 @@ export function FilterPkSimulator({ ruleGroups }: { ruleGroups?: string[] } = {}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="sm:col-span-2">
           <Label htmlFor="filter-pk-rule-group" className="mp-text-ui">规则组</Label>
-          <Input id="filter-pk-rule-group" value={ruleGroup} onChange={e => setRuleGroup(e.target.value)} className="h-8 text-xs" />
+          <Input
+            id="filter-pk-rule-group"
+            value={ruleGroup}
+            onChange={e => {
+              userEditedRuleGroupRef.current = true
+              setRuleGroup(e.target.value)
+            }}
+            className="h-8 text-xs"
+          />
           {ruleGroups && ruleGroups.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {ruleGroups.map(name => (
                 <button
                   key={name}
                   type="button"
-                  onClick={() => setRuleGroup(name)}
+                  onClick={() => {
+                    userEditedRuleGroupRef.current = true
+                    setRuleGroup(name)
+                  }}
                   className="px-2 py-0.5 rounded-md mp-text-ui bg-[var(--bg-surface)] text-[var(--fg-secondary)] hover:text-[var(--accent-text)] cursor-pointer"
                 >
                   {name}

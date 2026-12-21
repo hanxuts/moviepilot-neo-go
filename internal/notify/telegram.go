@@ -990,7 +990,7 @@ func (t *TelegramClient) sendLegacySegments(
 	hasImage := len(imageBytes) > 0 || isSafeHTTPURL(imageURL)
 	if hasImage {
 		photoSegs := SplitRichHTMLBalancedWithFirstLimit(legacyHTML, TelegramLegacyCaptionMaxChars, TelegramLegacyMaxChars)
-		if len(photoSegs) > 0 && len([]rune(photoSegs[0])) <= 1024 {
+		if len(photoSegs) > 0 && telegramUTF16Len(photoSegs[0]) <= 1024 {
 			var kb map[string]any
 			if len(photoSegs) == 1 && len(buttons) > 0 {
 				kb = BuildInlineKeyboard(buttons, allowExtended)

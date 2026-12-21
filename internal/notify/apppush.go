@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,14 +126,16 @@ func ValidateExternalURL(ctx context.Context, rawURL string, allowPrivate bool) 
 	return nil
 }
 
-// NewSSRFSafeHTTPClient 构造在建连阶段复检解析 IP（防 DNS Rebinding）的安全 HTTP 客户端。
+// NewSSRFSafeHTTPClient 构造在建连阶段复检解析 IP（防 DNS Rebinding）的直连安全 HTTP 客户端。
+// 显式将 Proxy 设为 nil，避免宿主机 HTTP_PROXY/HTTPS_PROXY 指向本机回环或私网代理时触发 DialContext 的 SSRF 自拦截；
+// 需走显式代理的链路应由调用方自行构造带 http.ProxyURL 与 CheckRedirect 外网校验的客户端。
 func NewSSRFSafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   16,
@@ -363,17 +366,96 @@ func (a *AppPushClient) sendPushPlus(ctx context.Context, msg domain.Notificatio
 		"content":  firstNonEmpty(msg.Text, msg.Title),
 		"template": tpl,
 	}
-	return a.doJSONPost(ctx, endpoint, payload, nil)
+	body, err := a.doJSONPostRaw(ctx, endpoint, payload, nil)
+	if err != nil {
+		return "", err
+	}
+	var ppResp struct {
+		Code json.RawMessage `json:"code"`
+		Msg  string          `json:"msg"`
+		Data any             `json:"data"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &ppResp); err != nil {
+			return "", fmt.Errorf("PushPlus 响应 JSON 解析失败: %w", err)
+		}
+		codeVal, ok := parsePushPlusBizCode(ppResp.Code)
+		if !ok {
+			return "", &HTTPStatusError{
+				Channel:    a.name,
+				StatusCode: http.StatusBadGateway,
+				Body:       "pushplus 响应缺少有效业务状态码",
+			}
+		}
+		if codeVal != 200 {
+			errMsg := strings.TrimSpace(ppResp.Msg)
+			if tok != "" {
+				errMsg = strings.ReplaceAll(errMsg, tok, "***REDACTED***")
+			}
+			statusCode := classifyPushPlusBizStatus(codeVal, errMsg)
+			return "", &HTTPStatusError{
+				Channel:    a.name,
+				StatusCode: statusCode,
+				Body:       fmt.Sprintf("pushplus code=%d %s", codeVal, errMsg),
+			}
+		}
+		if ppResp.Data != nil {
+			if s := strings.TrimSpace(fmt.Sprint(ppResp.Data)); s != "" && s != "<nil>" {
+				return s, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func parsePushPlusBizCode(raw json.RawMessage) (int, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false
+	}
+	trimmed = strings.Trim(trimmed, `"`)
+	n, err := strconv.Atoi(strings.TrimSpace(trimmed))
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func classifyPushPlusBizStatus(code int, msg string) int {
+	lowerMsg := strings.ToLower(msg)
+	if code == http.StatusTooManyRequests || code == 903 ||
+		strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "too many") ||
+		strings.Contains(msg, "频繁") || strings.Contains(msg, "频率") {
+		return http.StatusTooManyRequests
+	}
+	if (code >= 500 && code < 600) || code == 999 {
+		return http.StatusBadGateway
+	}
+	return http.StatusBadRequest
 }
 
 func (a *AppPushClient) doJSONPost(ctx context.Context, endpoint string, payload any, extraHeaders map[string]string) (string, error) {
+	body, err := a.doJSONPostRaw(ctx, endpoint, payload, extraHeaders)
+	if err != nil {
+		return "", err
+	}
+	var idResp struct {
+		ID any `json:"id"`
+	}
+	if json.Unmarshal(body, &idResp) == nil && idResp.ID != nil {
+		return fmt.Sprint(idResp.ID), nil
+	}
+	return "", nil
+}
+
+func (a *AppPushClient) doJSONPostRaw(ctx context.Context, endpoint string, payload any, extraHeaders map[string]string) ([]byte, error) {
 	rawReq, err := json.Marshal(payload)
 	if err != nil {
-		return "", errors.New("推送载荷序列化失败")
+		return nil, errors.New("推送载荷序列化失败")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return "", errors.New("构造推送请求失败")
+		return nil, errors.New("构造推送请求失败")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if len(extraHeaders) > 0 {
@@ -391,9 +473,9 @@ func (a *AppPushClient) doJSONPost(ctx context.Context, endpoint string, payload
 	resp, err := a.client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrSSRFBlocked) {
-			return "", err
+			return nil, err
 		}
-		return "", fmt.Errorf("推送通道 %s 网络请求失败", a.name)
+		return nil, fmt.Errorf("推送通道 %s 网络请求失败", a.name)
 	}
 	defer resp.Body.Close()
 
@@ -403,18 +485,12 @@ func (a *AppPushClient) doJSONPost(ctx context.Context, endpoint string, payload
 		if tok := strings.TrimSpace(a.cfg.TokenOrKey); tok != "" {
 			bodyStr = strings.ReplaceAll(bodyStr, tok, "***REDACTED***")
 		}
-		return "", &HTTPStatusError{
+		return nil, &HTTPStatusError{
 			Channel:    a.name,
 			StatusCode: resp.StatusCode,
 			Body:       bodyStr,
 			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
-	var idResp struct {
-		ID any `json:"id"`
-	}
-	if json.Unmarshal(body, &idResp) == nil && idResp.ID != nil {
-		return fmt.Sprint(idResp.ID), nil
-	}
-	return "", nil
+	return body, nil
 }

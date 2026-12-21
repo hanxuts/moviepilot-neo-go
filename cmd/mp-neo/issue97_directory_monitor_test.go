@@ -281,8 +281,9 @@ func TestIssue97_DirectoryMonitorStableWindowIdempotencyAndBoundaries(t *testing
 	}
 
 	// Step 3: 幂等去重与持久状态验证（源文件仍在，第 3 轮不得重复整理）
-	if state := loadDirectoryMonitorState(ctx, app.DB); len(state) != 1 {
-		t.Fatalf("应持久化 1 条已处理指纹，实际=%d", len(state))
+	stateStep3, errStep3 := loadDirectoryMonitorState(ctx, app.DB)
+	if errStep3 != nil || len(stateStep3) != 1 {
+		t.Fatalf("应持久化 1 条已处理指纹，实际=%d err=%v", len(stateStep3), errStep3)
 	}
 	var run3Outcome scheduler.JobOutcome
 	if err := runDirectoryMonitorWithOptions(ctx, tfDeps, nil, directoryMonitorOptions{
@@ -621,7 +622,10 @@ func TestIssue97_LegacySucceededTransferHistoryBackfillAndOverwriteRetrigger(t *
 	if out1.Changed {
 		t.Fatalf("存量已有成功历史不应重复整理: %+v", out1)
 	}
-	stateAfterBackfill := loadDirectoryMonitorState(ctx, app.DB)
+	stateAfterBackfill, errBackfill := loadDirectoryMonitorState(ctx, app.DB)
+	if errBackfill != nil {
+		t.Fatalf("加载目录监控状态失败: %v", errBackfill)
+	}
 	if _, ok := stateAfterBackfill[db.NormalizeTransferSrcKey(legacySrc)]; !ok {
 		t.Fatalf("存量文件应已自动补录指纹至 DirectoryMonitorProcessedState")
 	}
@@ -648,7 +652,10 @@ func TestIssue97_LegacySucceededTransferHistoryBackfillAndOverwriteRetrigger(t *
 	if count, _ := out2.Metrics["count"].(int); count != 1 {
 		t.Fatalf("覆盖更新后应重新入库 1 个文件，实际 count=%v", out2.Metrics["count"])
 	}
-	stateAfterUpdate := loadDirectoryMonitorState(ctx, app.DB)
+	stateAfterUpdate, errUpdate := loadDirectoryMonitorState(ctx, app.DB)
+	if errUpdate != nil {
+		t.Fatalf("加载目录监控状态失败: %v", errUpdate)
+	}
 	fpAfterUpdate, ok := stateAfterUpdate[db.NormalizeTransferSrcKey(legacySrc)]
 	if !ok || fpAfterUpdate.Size != int64(len("legacy-v2-upgraded-payload")) {
 		t.Fatalf("覆盖更新后应刷新指纹 Size=%d，实际=%+v ok=%v", len("legacy-v2-upgraded-payload"), fpAfterUpdate, ok)
@@ -683,7 +690,10 @@ func TestIssue97_ConcurrentStateMutationPreservesAllFingerprints(t *testing.T) {
 	}
 	wg.Wait()
 
-	finalState := loadDirectoryMonitorState(ctx, app.DB)
+	finalState, errFinal := loadDirectoryMonitorState(ctx, app.DB)
+	if errFinal != nil {
+		t.Fatalf("加载目录监控状态失败: %v", errFinal)
+	}
 	if len(finalState) != workers {
 		t.Fatalf("并发状态更新不应互相覆盖，期望 %d 条指纹，实际 %d 条", workers, len(finalState))
 	}

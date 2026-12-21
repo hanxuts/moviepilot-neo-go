@@ -140,8 +140,10 @@ func TestBug135_UnknownMediaSourceIDDoesNotFallbackToOtherVersion(t *testing.T) 
 		UpdatedAt:     time.Now(),
 	})
 
+	proxy.recordVerifiedEmbyToken("tok-bug135-verified")
+
 	// 1. 携带不存在的非空 MediaSourceId -> 不得命中 byItemFirst 串播 pick-B，必须回源上游
-	reqStale := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv?MediaSourceId=stale-source-id", nil)
+	reqStale := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv?MediaSourceId=stale-source-id&api_key=tok-bug135-verified", nil)
 	rwStale := httptest.NewRecorder()
 	proxy.ServeHTTP(rwStale, reqStale)
 	if rwStale.Code == http.StatusFound || strings.Contains(rwStale.Header().Get("Location"), "pick-B") || strings.Contains(rwStale.Header().Get("Location"), "pick-A") {
@@ -152,7 +154,7 @@ func TestBug135_UnknownMediaSourceIDDoesNotFallbackToOtherVersion(t *testing.T) 
 	}
 
 	// 2. 精确 MediaSourceId 正常命中
-	reqA := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv?MediaSourceId=source-a", nil)
+	reqA := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv?MediaSourceId=source-a&api_key=tok-bug135-verified", nil)
 	rwA := httptest.NewRecorder()
 	proxy.ServeHTTP(rwA, reqA)
 	if rwA.Code != http.StatusFound || !strings.Contains(rwA.Header().Get("Location"), "pick-A") {
@@ -160,7 +162,7 @@ func TestBug135_UnknownMediaSourceIDDoesNotFallbackToOtherVersion(t *testing.T) 
 	}
 
 	// 3. 空 MediaSourceId 允许回退默认版本
-	reqEmpty := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv", nil)
+	reqEmpty := httptest.NewRequest(http.MethodGet, "/emby/Videos/item-1/stream.mkv?api_key=tok-bug135-verified", nil)
 	rwEmpty := httptest.NewRecorder()
 	proxy.ServeHTTP(rwEmpty, reqEmpty)
 	if rwEmpty.Code != http.StatusFound {

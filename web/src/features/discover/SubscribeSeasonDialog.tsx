@@ -19,6 +19,7 @@ import {
   toast,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateSubscribeQueries } from '@/lib/api/queryInvalidation'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { stripHtmlToPlainText } from '@/lib/plainText'
 import type { EpisodeGroup, MediaItem, MediaSeason, SubscribeItem } from '@/lib/api/types'
@@ -499,7 +500,7 @@ export function SubscribeSeasonDialog({
         if (removed > 0) parts.push(`取消 ${removed} 季`)
         toast.success(`订阅已提交（${parts.join('，')}）`)
       }
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
       let editTarget: SubscribeItem | null = null
       if (added > 0 && openEditAfterAdd && onOpenEdit && firstCreated) {
         editTarget = await fetchCreatedSubscribeForEdit(firstCreated.id, firstCreated.fallback)

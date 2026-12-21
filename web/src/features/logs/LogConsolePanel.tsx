@@ -63,6 +63,7 @@ import {
   useSearchShortcut,
 } from '@/design-system'
 import { api, apiRequest } from '@/lib/api/client'
+import { LOGGING_SCOPES_QUERY_KEY } from '@/lib/api/queryInvalidation'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { createFetchSSE } from '@/lib/api/sse'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -520,9 +521,11 @@ export function LogConsolePanel({
   }, [scope, traceIdFilter, discardSseBatchQueue])
 
   const scopesQuery = useQuery({
-    queryKey: ['logging', 'scopes'],
+    queryKey: LOGGING_SCOPES_QUERY_KEY,
     queryFn: () => api.get<RawLogScopesPayload>('system/logging/scopes'),
+    staleTime: 15_000,
     refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   })
 
   const { scopes: mergedScopes, totalSize, totalQuotaMb, errorCount1h: globalUnreadErrCount } = useMemo(

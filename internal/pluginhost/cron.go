@@ -14,6 +14,8 @@ type cronSchedule struct {
 	dom     map[int]bool
 	months  map[int]bool
 	dow     map[int]bool
+	domWild bool
+	dowWild bool
 }
 
 func parseCronExpr(expr string) (*cronSchedule, error) {
@@ -50,15 +52,28 @@ func parseCronExpr(expr string) (*cronSchedule, error) {
 		dom:     domSet,
 		months:  monSet,
 		dow:     dowSet,
+		domWild: fields[2] == "*",
+		dowWild: fields[4] == "*",
 	}, nil
 }
 
 func (s *cronSchedule) Matches(t time.Time) bool {
-	return s.minutes[t.Minute()] &&
-		s.hours[t.Hour()] &&
-		s.dom[t.Day()] &&
-		s.months[int(t.Month())] &&
-		s.dow[int(t.Weekday())]
+	if !s.minutes[t.Minute()] || !s.hours[t.Hour()] || !s.months[int(t.Month())] {
+		return false
+	}
+	domMatch := s.dom[t.Day()]
+	dowMatch := s.dow[int(t.Weekday())]
+	switch {
+	case s.domWild && s.dowWild:
+		return true
+	case s.domWild:
+		return dowMatch
+	case s.dowWild:
+		return domMatch
+	default:
+		// 标准 Vixie Cron：dom 与 dow 均为非通配时采用逻辑或（||）语义
+		return domMatch || dowMatch
+	}
 }
 
 func parseCronField(raw string, minVal, maxVal int) (map[int]bool, error) {

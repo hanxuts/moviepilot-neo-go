@@ -79,6 +79,7 @@ const (
 	HookSubscribeIntercept = "subscribe.intercept"
 	HookMessageAction      = "message.action"
 	HookTransferRename     = "transfer.rename"
+	HookEpisodeRemap       = "episode.remap"
 	HookTMDBMetadata       = "metadata.tmdb"
 	HookMediaCorrection    = "media.correct"
 )
@@ -107,13 +108,13 @@ type PermissionRiskInfo struct {
 }
 
 var (
-	validPluginIDRe       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,63}$`)
-	validIdentifierRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	validExportActionRe   = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,64}$`)
-	validBinaryDepNameRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	validMCPToolNameRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
-	nonMCPCharRe          = regexp.MustCompile(`[^A-Za-z0-9_-]`)
-	knownStaticPermRisks  = []PermissionRiskInfo{
+	validPluginIDRe      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,63}$`)
+	validIdentifierRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	validExportActionRe  = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,64}$`)
+	validBinaryDepNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	validMCPToolNameRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
+	nonMCPCharRe         = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	knownStaticPermRisks = []PermissionRiskInfo{
 		{Permission: PermKVRead, Label: "读取插件私有键值", RiskLevel: RiskLevelLow, Description: "读取插件自身隔离命名空间内的键值数据。"},
 		{Permission: PermKVWrite, Label: "写入插件私有键值", RiskLevel: RiskLevelLow, Description: "写入或删除插件自身隔离命名空间内的键值数据。"},
 		{Permission: PermConfigRead, Label: "读取插件配置", RiskLevel: RiskLevelLow, Description: "读取当前插件自身的持久化配置项。"},
@@ -134,16 +135,17 @@ var (
 		{Permission: PermStorageWrite, Label: "写入媒体库附属文件", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可在已配置媒体库根目录内写入字幕、封面与 NFO（白名单扩展名且 ≤ 20MB）。"},
 		{Permission: PermMediaRecognize, Label: "调用媒体名称识别", RiskLevel: RiskLevelLow, Description: "调用宿主 NeoLex v2 媒体解析引擎识别文件名与路径。"},
 		{Permission: PermMetadataRead, Label: "查询元数据缓存", RiskLevel: RiskLevelLow, Description: "复用宿主 TMDB 缓存与代理查询影视元数据（不暴露 API Key）。"},
-		{Permission: PermSiteRead, Label: "读取站点脱敏列表", RiskLevel: RiskLevelLow, Description: "读取站点 ID、名称、域名与启用态（严禁包含 Cookie、UA、Token 或代理凭据）。"},
-		{Permission: PermSiteFetch, Label: "代表站点发起受控请求", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：允许宿主代为向已配置站点域名发起 HTTP 请求并自动注入站点 Cookie 与代理（凭据永不出宿主，严格限制同域与 SSRF 防护）。"},
+		{Permission: PermSiteRead, Label: "读取站点脱敏列表", RiskLevel: RiskLevelLow, Description: "读取站点 ID、名称、域名、协议架构、启用态与凭据配置布尔状态（严禁包含 Cookie、UA、API Key、Token 或代理凭据明文）。"},
+		{Permission: PermSiteFetch, Label: "代表站点发起受控请求", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：允许宿主代为向已配置站点域名或可信站点 API 发起 HTTP 请求并自动注入站点 Cookie/API Key 与代理（凭据永不出宿主，严格限制同源与 SSRF 防护）。"},
 		{Permission: PermUIESM, Label: "加载自定义前端界面", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：在插件页加载自定义前端代码（official/verified 走 Shadow DOM，community 走无同源权限 sandbox iframe）。"},
 	}
-	knownPerms      map[string]PermissionRiskInfo
-	knownHooks      = map[string]struct{}{
+	knownPerms map[string]PermissionRiskInfo
+	knownHooks = map[string]struct{}{
 		HookAuthIntercept:      {},
 		HookSubscribeIntercept: {},
 		HookMessageAction:      {},
 		HookTransferRename:     {},
+		HookEpisodeRemap:       {},
 		HookTMDBMetadata:       {},
 		HookMediaCorrection:    {},
 	}
@@ -387,7 +389,7 @@ func (m *Manifest) Normalize() {
 
 	m.UI.Mode = strings.ToLower(strings.TrimSpace(m.UI.Mode))
 	if m.UI.Mode == "" {
-		if strings.TrimSpace(m.UI.ESMEntry) != "" {
+		if strings.TrimSpace(m.UI.ESMEntry) != "" || strings.TrimSpace(m.UI.IframeEntry) != "" {
 			m.UI.Mode = RenderModeHybrid
 		} else {
 			m.UI.Mode = RenderModeJSONSchema
@@ -395,6 +397,10 @@ func (m *Manifest) Normalize() {
 	}
 	m.UI.ESMEntry = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(m.UI.ESMEntry)), "/")
 	m.UI.ESMCSS = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(m.UI.ESMCSS)), "/")
+	m.UI.IframeEntry = strings.TrimSpace(m.UI.IframeEntry)
+	if m.UI.IframeEntry != "" && !strings.HasPrefix(m.UI.IframeEntry, "/") && !strings.Contains(m.UI.IframeEntry, `\`) && !strings.Contains(m.UI.IframeEntry, "://") {
+		m.UI.IframeEntry = filepath.ToSlash(m.UI.IframeEntry)
+	}
 	m.UI.MountProtocol = strings.ToLower(strings.TrimSpace(m.UI.MountProtocol))
 
 	// HTTP 代理默认值
@@ -614,12 +620,28 @@ func (m *Manifest) Validate() error {
 
 // HasPermission 判断清单是否声明了指定权限。
 func (m *Manifest) HasPermission(perm string) bool {
+	target := strings.TrimSpace(perm)
+	if target == "" {
+		return false
+	}
 	for _, p := range m.Permissions {
-		if p == perm {
+		if strings.TrimSpace(p) == target {
 			return true
 		}
 	}
 	return false
+}
+
+// DeclaresCustomUI 判断清单是否声明了自定义前端界面（ESM 或沙箱 iframe），
+// 此类自定义前端代码加载受高危权限 ui:esm 门禁保护。
+func (m *Manifest) DeclaresCustomUI() bool {
+	if m == nil {
+		return false
+	}
+	if m.UI.Mode == RenderModeESM || m.UI.Mode == RenderModeHybrid {
+		return true
+	}
+	return strings.TrimSpace(m.UI.ESMEntry) != "" || strings.TrimSpace(m.UI.IframeEntry) != ""
 }
 
 // HasHook 判断清单是否声明了指定 Hook。

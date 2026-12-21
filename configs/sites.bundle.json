@@ -1026,8 +1026,8 @@
         }
       },
       "protocol": "sunny_apikey",
-      "base_url": "https://sunnypt.top",
-      "endpoint": "/api/v1/profile",
+      "base_url": "https://api.sunnypt.top",
+      "endpoint": "/api/v1/mp/profile",
       "domain": "sunnypt.top"
     },
     "tmpt": {
@@ -3389,7 +3389,8 @@
       "parser": "SunnyPT",
       "schema": "SunnyPT",
       "language": "zh",
-      "template": ""
+      "template": "",
+      "api_url": "https://api.sunnypt.top/api/v1/mp"
     },
     "t-baozi.cc": {
       "id": "baozi",

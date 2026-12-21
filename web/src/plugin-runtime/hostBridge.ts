@@ -158,6 +158,8 @@ export function createPluginLucideProxy<T extends Record<string, unknown>>(
 
 export interface MPPluginSDK {
   version: string
+  /** 标识宿主已原生支持按需去重挂载官方插件 ui/dist/style.css，供插件跳过老宿主内联样式兜底 */
+  supportsPluginCss: boolean
   React: typeof React
   ReactDOM: typeof ReactDOM
   ReactQuery: typeof ReactQuery
@@ -278,6 +280,7 @@ export function initHostPluginSDK(): MPPluginSDK {
 function buildSDK(): MPPluginSDK {
   return {
     version: '2.0.0',
+    supportsPluginCss: true,
     React,
     ReactDOM,
     ReactQuery,

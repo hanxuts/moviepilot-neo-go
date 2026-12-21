@@ -10,9 +10,18 @@ var (
 	reMultiSpace    = regexp.MustCompile(`\s{2,}`)
 	reAudioDTSColon = regexp.MustCompile(`(?i)\bDTS:X\b`)
 
+	illegalFilenameCharReplacer = strings.NewReplacer(
+		"?", " ",
+		"*", " ",
+		"<", " ",
+		">", " ",
+		"|", " ",
+		`"`, " ",
+	)
+
 	// singleSegmentRenameFields 定义必须清洗路径分隔符（`/`、`\`）的单段重命名上下文字段白名单。
 	singleSegmentRenameFields = map[string]struct{}{
-		"title": {}, "en_title": {}, "original_title": {}, "title_year": {},
+		"title": {}, "en_title": {}, "original_title": {}, "original_name": {}, "title_year": {},
 		"name": {}, "en_name": {}, "episode_title": {}, "part": {},
 		"customization": {}, "variant": {}, "releaseGroup": {}, "webSource": {},
 		"audioCodec": {}, "edition": {}, "wordRewrittenName": {}, "org_string": {},
@@ -52,12 +61,19 @@ func SanitizeIllegalColon(s string) string {
 	return strings.ReplaceAll(s, ":", "：")
 }
 
-// SanitizeSingleSegment 对单段文件名/目录名字段执行统一清洗（控制字符、`/` 与 `\` 转空格、冒号转全角、折叠多空格）。
+// SanitizeIllegalFilenameChars 清洗 Windows/SMB/云盘非法文件名字符：
+// 先将 `DTS:X` 规范为 `DTS-X` 并将半角冒号转为全角冒号 `：`，再将 `? * < > | "` 替换为空格并折叠连续空格。
+func SanitizeIllegalFilenameChars(s string) string {
+	cleaned := SanitizeIllegalColon(s)
+	cleaned = illegalFilenameCharReplacer.Replace(cleaned)
+	return strings.TrimSpace(reMultiSpace.ReplaceAllString(cleaned, " "))
+}
+
+// SanitizeSingleSegment 对单段文件名/目录名字段执行统一清洗（控制字符、`/` 与 `\` 转空格、冒号转全角、`? * < > | "` 转空格、折叠多空格）。
 func SanitizeSingleSegment(s string) string {
 	cleaned := SanitizeControlChars(s)
 	cleaned = strings.NewReplacer("/", " ", `\`, " ").Replace(cleaned)
-	cleaned = SanitizeIllegalColon(cleaned)
-	return strings.TrimSpace(reMultiSpace.ReplaceAllString(cleaned, " "))
+	return SanitizeIllegalFilenameChars(cleaned)
 }
 
 // SanitizeRenameField 按重命名上下文字段名执行对应口径的清洗。
@@ -65,14 +81,13 @@ func SanitizeRenameField(key, value string) string {
 	cleaned := SanitizeControlChars(value)
 	if _, isStrict := strictPathRenameFields[key]; isStrict {
 		cleaned = strings.NewReplacer("/", " ", `\`, " ", "..", "").Replace(cleaned)
-		return strings.TrimSpace(reMultiSpace.ReplaceAllString(cleaned, " "))
+		return SanitizeIllegalFilenameChars(cleaned)
 	}
 	if _, isSingle := singleSegmentRenameFields[key]; isSingle {
 		cleaned = strings.NewReplacer("/", " ", `\`, " ").Replace(cleaned)
-		cleaned = SanitizeIllegalColon(cleaned)
-		return strings.TrimSpace(reMultiSpace.ReplaceAllString(cleaned, " "))
+		return SanitizeIllegalFilenameChars(cleaned)
 	}
-	return SanitizeIllegalColon(cleaned)
+	return SanitizeIllegalFilenameChars(cleaned)
 }
 
 // SanitizeRenameDict 过滤 `_` 前缀内部键，并对重命名上下文中的字符串字段执行单段安全清洗，

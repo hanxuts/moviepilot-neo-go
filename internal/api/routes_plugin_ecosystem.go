@@ -29,6 +29,9 @@ func (s *Server) registerPluginEcosystemRoutes() {
 	// Stage B：115 5 分钟短时 Range 流代理端点（GET 自动涵盖 HEAD；仅校验 HMAC 短时令牌，115 Cookie 永不出宿主）
 	s.mux.HandleFunc("GET /api/v1/plugin/storage-stream", s.handlePluginStorageStream)
 
+	// 轻量只读媒体库社区沙箱安全封面代理端点（GET 自动涵盖 HEAD；仅校验 HMAC 短时令牌，无 Cookie / 无 allow-same-origin 沙箱可直接 <img src> 加载）
+	s.mux.HandleFunc("GET /api/v1/plugin/artwork", s.handlePluginArtwork)
+
 	// 沙箱 iframe 静态资产签名路径前缀（仅校验绑定单插件的 HMAC 资产令牌，支持 opaque origin 子资源加载）
 	s.mux.HandleFunc("GET /api/v1/plugin/assets-signed/{token}/{id}/{rest...}", s.handlePluginSignedAsset)
 	// 社区沙箱 iframe 官方零依赖 postMessage Bridge 客户端 SDK（公共只读脚本，同时兼容 /plugin-bridge.js 别名）
@@ -75,6 +78,7 @@ func (s *Server) handlePluginSignedAsset(w http.ResponseWriter, r *http.Request)
 		writeDetailError(w, http.StatusUnauthorized, "无效或已过期的插件资产令牌")
 		return
 	}
+	// 实时二次校验 ui:esm 权限，确保管理员撤销授权后尚未过期的短时资产令牌立即失效（Fail-Closed 403）
 	s.deps.PluginManager.ServeAsset(w, r, id, rest)
 }
 
@@ -151,9 +155,13 @@ func (s *Server) handlePluginProxy(w http.ResponseWriter, r *http.Request) {
 	restPath := strings.TrimLeft(r.PathValue("rest"), "/")
 	traceID := logging.TraceIDFromContext(r.Context())
 
-	// 1. 若携带短时签名 ?sig=，直接验签放行（用于 <img> 与浏览器直下）
+	// 1. 若携带短时签名 ?sig=，仅允许只读 GET/HEAD 验签放行（用于 <img>、iframe 资产与浏览器直下），禁止重放为写方法
 	if sig := strings.TrimSpace(r.URL.Query().Get("sig")); sig != "" {
-		actor, ok := s.deps.PluginManager.VerifyProxySignature(pluginID, restPath, sig)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeDetailError(w, http.StatusForbidden, "插件代理短时签名仅允许 GET/HEAD 只读请求，禁止用于写操作")
+			return
+		}
+		actor, ok := s.deps.PluginManager.VerifyProxySignatureWithQuery(r.Method, pluginID, restPath, r.URL.RawQuery, sig)
 		if !ok {
 			writeDetailError(w, http.StatusUnauthorized, "无效或已过期的插件代理签名")
 			return

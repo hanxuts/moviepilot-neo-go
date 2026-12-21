@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateSubscribeQueries } from '@/lib/api/queryInvalidation'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { stripHtmlToPlainText } from '@/lib/plainText'
 import type { MediaItem, SubscribeItem } from '@/lib/api/types'
@@ -210,7 +211,7 @@ export function useQuickMovieSubscribe() {
         )
         assertApiSuccess(res, '添加订阅失败')
         toast.success(`已添加订阅：${displayTitle}`)
-        void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+        void invalidateSubscribeQueries(queryClient)
         return true
       } catch (err) {
         toast.error(err instanceof Error ? err.message : '添加订阅失败')

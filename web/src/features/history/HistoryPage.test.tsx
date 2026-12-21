@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import HistoryPage from './HistoryPage'
+import { toast } from '@/design-system'
 import { api } from '@/lib/api/client'
 
 describe('HistoryPage 实时上传与秒传置顶记录行', () => {
@@ -572,6 +573,281 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
     expect(epBadge.className).toContain('tabular-nums')
     const timeCell = screen.getByTitle('2026-12-18 12:34:56')
     expect(timeCell.className).toContain('tabular-nums')
+
+    getSpy.mockRestore()
+  })
+
+  it('删除确认弹窗展示待删范围摘要，并在返回多条 warnings 时合并提示不丢弃', async () => {
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'history/transfer') {
+        return {
+          success: true,
+          data: {
+            list: [
+              {
+                id: 1581,
+                src: '/downloads/TV/Demo.S01E01.mkv',
+                src_storage: 'local',
+                dest: '/media/TV/Demo (2025)/Season 01/Demo - S01E01.mkv',
+                dest_storage: 'local',
+                mode: 'move',
+                type: '电视剧',
+                title: '范围摘要演示剧',
+                seasons: 'S01',
+                episodes: 'E01',
+                status: true,
+                date: '2026-12-20 09:00:00',
+              },
+            ],
+            total: 1,
+          },
+        }
+      }
+      return []
+    })
+    const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValue({
+      success: true,
+      data: {
+        id: 1581,
+        warnings: ['下载器[qb]种子仍含其他未删除正片文件，已保留做种任务', '本地保存目录不可访问已跳过删种'],
+      },
+    } as never)
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '')
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await screen.findAllByText('范围摘要演示剧')
+    const checkboxes = screen.getAllByRole('checkbox')
+    fireEvent.click(checkboxes[1])
+    fireEvent.click(screen.getByRole('button', { name: /删除/ }))
+
+    const scopeSummary = await screen.findByTestId('history-delete-scope-summary')
+    expect(within(scopeSummary).getByText(/历史记录（1 条）/)).toBeTruthy()
+    expect(within(scopeSummary).queryByText('源文件与关联种子')).toBeNull()
+    expect(within(scopeSummary).queryByText('媒体库文件')).toBeNull()
+
+    fireEvent.click(screen.getByRole('switch', { name: '同时删除源文件' }))
+    fireEvent.click(screen.getByRole('switch', { name: '同时删除媒体库文件' }))
+
+    expect(within(scopeSummary).getByText('源文件与关联种子')).toBeTruthy()
+    expect(within(scopeSummary).getByText('媒体库文件')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /彻底删除记录与全部文件/ }))
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith('history/transfer', {
+        params: {
+          id: 1581,
+          logid: 1581,
+          deletesrc: true,
+          deletedest: true,
+        },
+      })
+    })
+    await waitFor(() => {
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+    })
+    const warnMsg = String(warnSpy.mock.calls[0]?.[0] || '')
+    expect(warnMsg).toContain('共 2 条提示')
+    expect(warnMsg).toContain('仍含其他未删除正片文件')
+    expect(warnMsg).toContain('本地保存目录不可访问')
+
+    warnSpy.mockRestore()
+    deleteSpy.mockRestore()
+    getSpy.mockRestore()
+  })
+
+  it('本地跨盘移动与刮削阶段置顶活跃行展示实时进度、速率与阶段徽标', async () => {
+    const getSpy = vi.spyOn(api, 'get').mockImplementation((url: string) => {
+      if (url === 'transfer/queue') {
+        return Promise.resolve([
+          {
+            key: 'local-move-1',
+            title: '凡人修仙传',
+            type: '电视剧',
+            seasons: 'S01',
+            episodes: 'E205',
+            src: '/media/TV/Mortal.S01E205.mkv',
+            dest: 'TV/凡人修仙传/Season 01/凡人修仙传 - S01E205.mkv',
+            src_storage: 'local',
+            dest_storage: 'local',
+            mode: 'move',
+            state: 'moving',
+            stage_label: '正在跨盘移动',
+            uploaded_bytes: 1200 * 1024 * 1024,
+            total_bytes: 2400 * 1024 * 1024,
+            progress: 50.0,
+            speed_bps: 120 * 1024 * 1024,
+            eta_seconds: 10,
+          },
+          {
+            key: 'local-scrape-2',
+            title: '火旺',
+            type: '电视剧',
+            seasons: 'S01',
+            episodes: 'E05',
+            src: '/media/TV/HuoWang.S01E05.mkv',
+            dest: 'TV/火旺/Season 01/火旺 - S01E05.mkv',
+            src_storage: 'local',
+            dest_storage: 'local',
+            mode: 'move',
+            state: 'completing',
+            stage_label: '正在刮削元数据',
+            total_bytes: 1800 * 1024 * 1024,
+            progress: 100,
+          },
+        ]) as never
+      }
+      if (url === 'history/transfer') {
+        return Promise.resolve({ data: { list: [], total: 0 } }) as never
+      }
+      return Promise.resolve([]) as never
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const activeRows = await screen.findAllByTestId('history-active-transfer-row')
+    expect(activeRows.length).toBe(2)
+    expect(within(activeRows[0]).getByText('凡人修仙传')).toBeTruthy()
+    expect(within(activeRows[0]).getByText('正在跨盘移动')).toBeTruthy()
+    expect(within(activeRows[0]).getByText('50.0%')).toBeTruthy()
+    expect(within(activeRows[0]).getByText(/120\.0 MB\/s/)).toBeTruthy()
+    expect(within(activeRows[1]).getByText('火旺')).toBeTruthy()
+    expect(within(activeRows[1]).getAllByText('正在刮削元数据').length).toBeGreaterThanOrEqual(1)
+
+    getSpy.mockRestore()
+  })
+
+  it('LOOP10-06: 删除最后一页末条记录后自动将页码钳制回 totalPages，不停留在越界空页', async () => {
+    let items = Array.from({ length: 51 }, (_, idx) => ({
+      id: idx + 1,
+      title: `示例影片-${idx + 1}`,
+      type: '电影',
+      src: `/downloads/movie-${idx + 1}.mkv`,
+      src_storage: 'local',
+      dest: `/media/movie-${idx + 1}.mkv`,
+      dest_storage: 'local',
+      mode: 'move',
+      status: true,
+      date: '2026-12-20 10:00:00',
+    }))
+
+    const requestedPages: number[] = []
+    const getSpy = vi.spyOn(api, 'get').mockImplementation((async (url: string, params?: Record<string, any>) => {
+      if (url === 'transfer/queue') return []
+      if (url === 'history/transfer') {
+        const p = Number(params?.page || 1)
+        const c = Number(params?.count || 50)
+        requestedPages.push(p)
+        const start = (p - 1) * c
+        return {
+          data: {
+            list: items.slice(start, start + c),
+            total: items.length,
+          },
+        }
+      }
+      return []
+    }) as any)
+
+    const delSpy = vi.spyOn(api, 'delete').mockImplementation((async (url: string, opts?: any) => {
+      if (url === 'history/transfer') {
+        const targetId = Number(opts?.params?.id)
+        items = items.filter(it => it.id !== targetId)
+        return { success: true }
+      }
+      return { success: true }
+    }) as any)
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // 第 1 页加载后翻到第 2 页（仅 1 条：示例影片-51）
+    expect(await screen.findAllByText('示例影片-1')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: '下一页' })[0])
+    expect(await screen.findAllByText('示例影片-51')).toBeTruthy()
+
+    // 勾选第 2 页最后 1 条并点击批量删除确认
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 示例影片-51' }))
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /仅删除记录/ }))
+
+    // 自动回退到第 1 页并重新展示第 1 页记录，不显示 51 - 50 或空列表
+    await waitFor(() => {
+      expect(screen.getAllByText('示例影片-1').length).toBeGreaterThanOrEqual(1)
+    })
+    expect(screen.queryByText(/51\s*-\s*50/)).toBeNull()
+    expect(requestedPages[requestedPages.length - 1]).toBe(1)
+
+    getSpy.mockRestore()
+    delSpy.mockRestore()
+  })
+
+  it('LOOP10-07: 首屏挂载 300ms 内翻到第 2 页不会被初始空搜索防抖定时器踢回第 1 页', async () => {
+    const items = Array.from({ length: 60 }, (_, idx) => ({
+      id: idx + 1,
+      title: `示例剧集-${idx + 1}`,
+      type: '电视剧',
+      src: `/downloads/ep-${idx + 1}.mkv`,
+      src_storage: 'local',
+      dest: `/media/ep-${idx + 1}.mkv`,
+      dest_storage: 'local',
+      mode: 'move',
+      status: true,
+      date: '2026-12-20 10:00:00',
+    }))
+    const requestedPages: number[] = []
+    const getSpy = vi.spyOn(api, 'get').mockImplementation((async (url: string, params?: Record<string, any>) => {
+      if (url === 'transfer/queue') return []
+      if (url === 'history/transfer') {
+        const p = Number(params?.page || 1)
+        const c = Number(params?.count || 50)
+        requestedPages.push(p)
+        const start = (p - 1) * c
+        return { data: { list: items.slice(start, start + c), total: items.length } }
+      }
+      return []
+    }) as any)
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // 挂载后立刻翻到第 2 页（处于 300ms 防抖窗口内）
+    expect(await screen.findAllByText('示例剧集-1')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: '下一页' })[0])
+    expect(await screen.findAllByText('示例剧集-51')).toBeTruthy()
+
+    // 等待超过 300ms 防抖窗口，页码必须依然停留在第 2 页而不回弹第 1 页
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(screen.getAllByText('示例剧集-51').length).toBeGreaterThanOrEqual(1)
+    expect(requestedPages).toEqual([1, 2])
 
     getSpy.mockRestore()
   })

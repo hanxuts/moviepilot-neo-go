@@ -308,11 +308,11 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// mcpRESTGuardMiddleware 硬性隔离规则：任何携 mpm_ 个人 MCP 令牌访问非 /api/v1/mcp 路径的普通 REST 请求一律 403！
+// mcpRESTGuardMiddleware 硬性隔离规则：任何携 mpm_ 个人 MCP 令牌访问非 /api/v1/mcp 路径的普通 REST 请求（含根路径别名 /openapi.json）一律 403！
 func (s *Server) mcpRESTGuardMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if !strings.HasPrefix(path, "/api/v1/mcp") && strings.HasPrefix(path, "/api/") {
+		if !strings.HasPrefix(path, "/api/v1/mcp") && (strings.HasPrefix(path, "/api/") || path == "/openapi.json") {
 			candidates := []string{
 				extractBearerToken(r),
 				r.Header.Get("X-API-KEY"),
@@ -393,6 +393,7 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request, req
 
 // RequireUser 要求已通过认证的活跃用户（JWT 或全局 API_TOKEN）。
 func (s *Server) RequireUser(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelUserOrAPIKey)
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, status, msg := s.authenticateRequest(w, r, false, false)
 		if status != 0 {
@@ -408,6 +409,7 @@ func (s *Server) RequireUser(next http.HandlerFunc) http.HandlerFunc {
 
 // RequireInteractiveUser 要求交互式活跃用户 JWT 会话（允许非管理员普通活跃用户操作本人资产，但严禁全局 API_TOKEN 越权）。
 func (s *Server) RequireInteractiveUser(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelInteractiveUserOnly)
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, status, msg := s.authenticateRequest(w, r, false, true)
 		if status != 0 {
@@ -423,6 +425,7 @@ func (s *Server) RequireInteractiveUser(next http.HandlerFunc) http.HandlerFunc 
 
 // RequireAdmin 要求管理员权限（JWT 或全局 API_TOKEN）。
 func (s *Server) RequireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelAdminOrAPIKey)
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, status, msg := s.authenticateRequest(w, r, true, false)
 		if status != 0 {
@@ -438,6 +441,7 @@ func (s *Server) RequireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 // RequireInteractiveAdmin 要求交互式管理员 JWT 会话（严禁 API_TOKEN 越权修改密码/MFA/系统敏感配置）。
 func (s *Server) RequireInteractiveAdmin(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelInteractiveAdminOnly)
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, status, msg := s.authenticateRequest(w, r, true, true)
 		if status != 0 {
@@ -453,12 +457,14 @@ func (s *Server) RequireInteractiveAdmin(next http.HandlerFunc) http.HandlerFunc
 
 // RequireResourceUser 供登录用户浏览器直出资源（如媒体服海报代理）使用：支持 Bearer JWT 或 MoviePilot resource Cookie。
 func (s *Server) RequireResourceUser(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelResourceUser)
 	return s.requireResource(next, false)
 }
 
 // RequireResourceAdmin 专供日志查询/Fetch-SSE/诊断下载/资源端点使用：
 // 同时支持 Authorization: Bearer <jwt>（Fetch-SSE 推荐）与 MoviePilot resource Cookie（浏览器直下）。
 func (s *Server) RequireResourceAdmin(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelResourceAdmin)
 	return s.requireResource(next, true)
 }
 
@@ -505,6 +511,7 @@ func (s *Server) requireResource(next http.HandlerFunc, requireAdmin bool) http.
 
 // RequireAPITokenQuery 专供 /dashboard/*2 端点使用（?token=xxx 校验全局 API_TOKEN）。
 func (s *Server) RequireAPITokenQuery(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelAPITokenQuery)
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimSpace(r.URL.Query().Get("token"))
 		if !s.deps.Auth.VerifyAPIToken(tok) {

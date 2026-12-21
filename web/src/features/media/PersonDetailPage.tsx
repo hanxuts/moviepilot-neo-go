@@ -273,7 +273,9 @@ export default function PersonDetailPage() {
               {person.name || decodeURIComponent(id)}
             </h1>
             {person.known_for_department && (
-              <Badge tone="accent">{formatDepartmentLabel(person.known_for_department)}</Badge>
+              <Badge tone="accent" className="text-xs">
+                {formatDepartmentLabel(person.known_for_department)}
+              </Badge>
             )}
           </div>
 
@@ -299,7 +301,7 @@ export default function PersonDetailPage() {
               {aliases.slice(0, 8).map(alias => (
                 <span
                   key={alias}
-                  className="inline-flex items-center h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-secondary)]"
+                  className="inline-flex items-center h-6 px-2 rounded-[6px] bg-[var(--tile-bg)] text-xs text-[var(--fg-secondary)]"
                 >
                   {alias}
                 </span>

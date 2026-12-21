@@ -531,12 +531,117 @@ func (d *DB) Close() error {
 	return errors.Join(errs...)
 }
 
-// Rebind 将 SQL 中的 ? 占位符按方言转换（PostgreSQL 转为 $1, $2...；SQLite 原样返回），自动跳过单引号字面量。
+// Rebind 将 SQL 中的 ? 占位符按方言转换（PostgreSQL 转为 $1, $2...；SQLite 原样返回），
+// 自动跳过单引号字符串、双引号标识符、SQL 行/块注释、PG 美元符字面量及 JSONB 操作符（?/?|/?&）。
 func (d *DB) Rebind(query string) string {
 	return RebindForDialect(d.Dialect, query)
 }
 
+type rebindTokenKind uint8
+
+const (
+	rebindTokOther rebindTokenKind = iota
+	rebindTokOperandEnd
+)
+
+var rebindSQLKeywords = map[string]struct{}{
+	"ALL": {}, "AND": {}, "ANY": {}, "AS": {}, "AT": {},
+	"BETWEEN": {}, "BY": {},
+	"CASE": {}, "COLLATE": {}, "CROSS": {}, "CURRENT": {},
+	"DEFAULT": {}, "DELETE": {}, "DISTINCT": {}, "DO": {},
+	"ELSE": {}, "ESCAPE": {}, "EXCEPT": {}, "EXISTS": {},
+	"FETCH": {}, "FILTER": {}, "FIRST": {}, "FOLLOWING": {}, "FOR": {}, "FROM": {}, "FULL": {},
+	"GLOB": {}, "GROUP": {}, "GROUPS": {},
+	"HAVING": {},
+	"ILIKE": {}, "IN": {}, "INNER": {}, "INSERT": {}, "INTERSECT": {}, "INTERVAL": {}, "INTO": {}, "IS": {},
+	"JOIN": {},
+	"LEFT": {}, "LIKE": {}, "LIMIT": {},
+	"MATCH": {},
+	"NATURAL": {}, "NEXT": {}, "NOT": {},
+	"OF": {}, "OFFSET": {}, "ON": {}, "ONLY": {}, "OR": {}, "ORDER": {}, "OUTER": {}, "OVER": {},
+	"PARTITION": {}, "PRECEDING": {},
+	"RANGE": {}, "RECURSIVE": {}, "REGEXP": {}, "RETURNING": {}, "RIGHT": {}, "ROW": {}, "ROWS": {},
+	"SELECT": {}, "SET": {}, "SIMILAR": {}, "SOME": {},
+	"THEN": {}, "TIME": {}, "TO": {}, "TOP": {},
+	"UNION": {}, "UPDATE": {}, "USING": {},
+	"VALUES": {},
+	"WHEN": {}, "WHERE": {}, "WINDOW": {}, "WITH": {}, "WITHIN": {},
+	"ZONE": {},
+}
+
+func isRebindIdentStart(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80
+}
+
+func isRebindIdentCont(ch byte) bool {
+	return isRebindIdentStart(ch) || (ch >= '0' && ch <= '9')
+}
+
+func isRebindSpace(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v'
+}
+
+// matchDollarQuoteTag 检查 query[pos:] 是否以合法 PostgreSQL 美元符定界标签（$$ 或 $tag$）开头。
+func matchDollarQuoteTag(query string, pos int) (string, bool) {
+	if pos >= len(query) || query[pos] != '$' {
+		return "", false
+	}
+	if pos+1 < len(query) && query[pos+1] == '$' {
+		return "$$", true
+	}
+	if pos+1 >= len(query) || !isRebindIdentStart(query[pos+1]) {
+		return "", false
+	}
+	j := pos + 2
+	for j < len(query) && isRebindIdentCont(query[j]) {
+		j++
+	}
+	if j < len(query) && query[j] == '$' {
+		return query[pos : j+1], true
+	}
+	return "", false
+}
+
+// nextNonSpaceIsOperandStart 向前跳过空白与 SQL 注释，判断下一个有意义词元是否可作为二元操作符（如 JSONB ?）的右操作数起点。
+func nextNonSpaceIsOperandStart(query string, pos int) bool {
+	i := pos
+	for i < len(query) {
+		ch := query[i]
+		if isRebindSpace(ch) {
+			i++
+			continue
+		}
+		if ch == '-' && i+1 < len(query) && query[i+1] == '-' {
+			i += 2
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(query) && query[i+1] == '*' {
+			depth := 1
+			i += 2
+			for i < len(query) && depth > 0 {
+				if query[i] == '/' && i+1 < len(query) && query[i+1] == '*' {
+					depth++
+					i += 2
+				} else if query[i] == '*' && i+1 < len(query) && query[i+1] == '/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			continue
+		}
+		return ch == '\'' || ch == '"' || ch == '(' || ch == '$' || ch == '?' ||
+			isRebindIdentStart(ch) || (ch >= '0' && ch <= '9')
+	}
+	return false
+}
+
 // RebindForDialect 纯函数版方言占位符重绑（便于单测与无句柄场景调用）。
+// 采用词法状态机精准跳过单引号字面量、双引号标识符、行/块注释、PG 美元符字面量与 JSONB ?/?|/?& 操作符。
 func RebindForDialect(dialect Dialect, query string) string {
 	if dialect != DialectPostgres {
 		return query
@@ -544,26 +649,235 @@ func RebindForDialect(dialect Dialect, query string) string {
 	var b strings.Builder
 	b.Grow(len(query) + 16)
 	argIdx := 1
-	inQuote := false
-	for i := 0; i < len(query); i++ {
-		ch := query[i]
-		if ch == '\'' {
-			b.WriteByte(ch)
-			if inQuote && i+1 < len(query) && query[i+1] == '\'' {
-				b.WriteByte('\'')
+	lastTok := rebindTokOther
+	justSawTypeCast := false
+
+	writeSingleQuoted := func(start int, escapeBackslash bool) int {
+		b.WriteByte('\'')
+		i := start + 1
+		for i < len(query) {
+			c := query[i]
+			b.WriteByte(c)
+			if escapeBackslash && c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
 				i++
 				continue
 			}
-			inQuote = !inQuote
+			if c == '\'' {
+				if i+1 < len(query) && query[i+1] == '\'' {
+					i++
+					b.WriteByte('\'')
+					i++
+					continue
+				}
+				return i + 1
+			}
+			i++
+		}
+		return i
+	}
+
+	for i := 0; i < len(query); {
+		ch := query[i]
+
+		// 1. 空白字符不改变前驱词元状态
+		if isRebindSpace(ch) {
+			b.WriteByte(ch)
+			i++
 			continue
 		}
-		if ch == '?' && !inQuote {
+
+		// 2. 单行注释 -- ... \n
+		if ch == '-' && i+1 < len(query) && query[i+1] == '-' {
+			start := i
+			i += 2
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+			if i < len(query) && query[i] == '\n' {
+				i++
+			}
+			b.WriteString(query[start:i])
+			continue
+		}
+
+		// 3. 块注释 /* ... */（支持 PostgreSQL 嵌套块注释）
+		if ch == '/' && i+1 < len(query) && query[i+1] == '*' {
+			start := i
+			depth := 1
+			i += 2
+			for i < len(query) && depth > 0 {
+				if query[i] == '/' && i+1 < len(query) && query[i+1] == '*' {
+					depth++
+					i += 2
+				} else if query[i] == '*' && i+1 < len(query) && query[i+1] == '/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			b.WriteString(query[start:i])
+			continue
+		}
+
+		// 4. 单引号字符串字面量 '...'
+		if ch == '\'' {
+			i = writeSingleQuoted(i, false)
+			lastTok = rebindTokOperandEnd
+			justSawTypeCast = false
+			continue
+		}
+
+		// 5. 双引号标识符 "..."（含 "" 转义）
+		if ch == '"' {
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '"' {
+					if i+1 < len(query) && query[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			b.WriteString(query[start:i])
+			lastTok = rebindTokOperandEnd
+			justSawTypeCast = false
+			continue
+		}
+
+		// 6. PostgreSQL Dollar-quoted 字符串 $$...$$ / $tag$...$tag$
+		if ch == '$' {
+			if tag, ok := matchDollarQuoteTag(query, i); ok {
+				b.WriteString(tag)
+				i += len(tag)
+				if endRel := strings.Index(query[i:], tag); endRel >= 0 {
+					b.WriteString(query[i : i+endRel+len(tag)])
+					i += endRel + len(tag)
+				} else {
+					b.WriteString(query[i:])
+					i = len(query)
+				}
+				lastTok = rebindTokOperandEnd
+				justSawTypeCast = false
+				continue
+			}
+			// 已是 $1/$2 风格位置参数，原样保留并视为操作数结尾
+			if i+1 < len(query) && query[i+1] >= '0' && query[i+1] <= '9' {
+				start := i
+				i++
+				for i < len(query) && query[i] >= '0' && query[i] <= '9' {
+					i++
+				}
+				b.WriteString(query[start:i])
+				lastTok = rebindTokOperandEnd
+				justSawTypeCast = false
+				continue
+			}
+			b.WriteByte(ch)
+			i++
+			lastTok = rebindTokOther
+			justSawTypeCast = false
+			continue
+		}
+
+		// 7. 显式转义的 \? 字面问号操作符
+		if ch == '\\' && i+1 < len(query) && query[i+1] == '?' {
+			b.WriteByte('?')
+			i += 2
+			lastTok = rebindTokOther
+			justSawTypeCast = false
+			continue
+		}
+
+		// 8. 问号：区分 PG JSONB 操作符（?| / ?& / 二元 ?）与 SQL 绑定占位符
+		if ch == '?' {
+			if i+1 < len(query) && (query[i+1] == '|' || query[i+1] == '&') {
+				b.WriteString(query[i : i+2])
+				i += 2
+				lastTok = rebindTokOther
+				justSawTypeCast = false
+				continue
+			}
+			if lastTok == rebindTokOperandEnd && nextNonSpaceIsOperandStart(query, i+1) {
+				b.WriteByte('?')
+				i++
+				lastTok = rebindTokOther
+				justSawTypeCast = false
+				continue
+			}
 			b.WriteByte('$')
 			b.WriteString(strconv.Itoa(argIdx))
 			argIdx++
+			i++
+			lastTok = rebindTokOperandEnd
+			justSawTypeCast = false
 			continue
 		}
+
+		// 9. PostgreSQL 类型转换操作符 ::
+		if ch == ':' && i+1 < len(query) && query[i+1] == ':' {
+			b.WriteString("::")
+			i += 2
+			lastTok = rebindTokOther
+			justSawTypeCast = true
+			continue
+		}
+
+		// 10. 标识符 / SQL 关键字（含 PG E'...' 逃逸字符串前缀）
+		if isRebindIdentStart(ch) {
+			start := i
+			i++
+			for i < len(query) && (isRebindIdentCont(query[i]) || query[i] == '$') {
+				i++
+			}
+			word := query[start:i]
+			if len(word) == 1 && (word[0] == 'E' || word[0] == 'e') && i < len(query) && query[i] == '\'' {
+				b.WriteString(word)
+				i = writeSingleQuoted(i, true)
+				lastTok = rebindTokOperandEnd
+				justSawTypeCast = false
+				continue
+			}
+			b.WriteString(word)
+			if justSawTypeCast {
+				lastTok = rebindTokOperandEnd
+			} else if _, isKW := rebindSQLKeywords[strings.ToUpper(word)]; isKW {
+				lastTok = rebindTokOther
+			} else {
+				lastTok = rebindTokOperandEnd
+			}
+			justSawTypeCast = false
+			continue
+		}
+
+		// 11. 数字字面量
+		if ch >= '0' && ch <= '9' {
+			start := i
+			i++
+			for i < len(query) && ((query[i] >= '0' && query[i] <= '9') || query[i] == '.') {
+				i++
+			}
+			b.WriteString(query[start:i])
+			lastTok = rebindTokOperandEnd
+			justSawTypeCast = false
+			continue
+		}
+
+		// 12. 其它单字符标点与操作符
 		b.WriteByte(ch)
+		if ch == ')' || ch == ']' {
+			lastTok = rebindTokOperandEnd
+		} else {
+			lastTok = rebindTokOther
+		}
+		justSawTypeCast = false
+		i++
 	}
 	return b.String()
 }

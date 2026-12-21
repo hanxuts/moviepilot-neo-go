@@ -501,7 +501,7 @@ func scanCombinedTokens(s string) uint64 {
 				bits |= ftP7Hint
 			}
 		case 'g':
-			if equalsLowerASCII(tok, "gb") {
+			if equalsLowerASCII(tok, "gb") && isSubtitleGBToken(s, start, end) {
 				bits |= ftGB
 			}
 		case 'h':
@@ -617,4 +617,205 @@ func scanCombinedTokens(s string) uint64 {
 		}
 	}
 	return bits
+}
+
+func isGBSeparator(b byte) bool {
+	return b == ' ' || b == '.' || b == '_' || b == '-' || b == '/' || b == '&' || b == '+' || b == '|' || b == ','
+}
+
+func isSubtitleGBPairToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	switch toLowerASCIIByte(tok[0]) {
+	case 'a':
+		return equalsLowerASCII(tok, "ass")
+	case 'b':
+		return equalsLowerASCII(tok, "big5")
+	case 'c':
+		return equalsLowerASCII(tok, "chs") || equalsLowerASCII(tok, "cht") || equalsLowerASCII(tok, "cn")
+	case 'g':
+		return equalsLowerASCII(tok, "gbk")
+	case 'j':
+		return equalsLowerASCII(tok, "jp") || equalsLowerASCII(tok, "jpn") || equalsLowerASCII(tok, "jap") ||
+			equalsLowerASCII(tok, "jpsc") || equalsLowerASCII(tok, "jptc")
+	case 'p':
+		return equalsLowerASCII(tok, "pgs")
+	case 's':
+		return equalsLowerASCII(tok, "sc") || equalsLowerASCII(tok, "srt") || equalsLowerASCII(tok, "sup") ||
+			equalsLowerASCII(tok, "sub") || equalsLowerASCII(tok, "subs")
+	case 't':
+		return equalsLowerASCII(tok, "tc")
+	case 'u':
+		return equalsLowerASCII(tok, "utf8")
+	default:
+		return false
+	}
+}
+
+func isGBRegionOrMediaToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	switch toLowerASCIIByte(tok[0]) {
+	case 'a':
+		return equalsLowerASCII(tok, "au")
+	case 'b':
+		return equalsLowerASCII(tok, "bluray") || equalsLowerASCII(tok, "blu") || equalsLowerASCII(tok, "bdrip")
+	case 'c':
+		return equalsLowerASCII(tok, "ca")
+	case 'd':
+		return equalsLowerASCII(tok, "de") || equalsLowerASCII(tok, "dvd") || equalsLowerASCII(tok, "dvdrip")
+	case 'e':
+		return equalsLowerASCII(tok, "eu") || equalsLowerASCII(tok, "en") || equalsLowerASCII(tok, "eng")
+	case 'f':
+		return equalsLowerASCII(tok, "fr")
+	case 'r':
+		return equalsLowerASCII(tok, "remux")
+	case 'u':
+		return equalsLowerASCII(tok, "uk") || equalsLowerASCII(tok, "us") || equalsLowerASCII(tok, "usa") || equalsLowerASCII(tok, "uhd")
+	case 'w':
+		return equalsLowerASCII(tok, "web") || equalsLowerASCII(tok, "webdl") || equalsLowerASCII(tok, "webrip")
+	default:
+		return false
+	}
+}
+
+func isCNSubRuneBytes(b0, b1, b2 byte) bool {
+	switch b0 {
+	case 0xE4:
+		// 中(E4B8AD)
+		return b1 == 0xB8 && b2 == 0xAD
+	case 0xE5:
+		// 内(E58685) 內(E585A7) 双(E58F8C) 字(E5AD97) 封(E5B081) 嵌(E5B58C)
+		return (b1 == 0x86 && b2 == 0x85) || (b1 == 0x85 && b2 == 0xA7) ||
+			(b1 == 0x8F && b2 == 0x8C) || (b1 == 0xAD && b2 == 0x97) ||
+			(b1 == 0xB0 && b2 == 0x81) || (b1 == 0xB5 && b2 == 0x8C)
+	case 0xE6:
+		// 汉(E6B189) 漢(E6BCA2)
+		return (b1 == 0xB1 && b2 == 0x89) || (b1 == 0xBC && b2 == 0xA2)
+	case 0xE7:
+		// 简(E7AE80) 簡(E7B0A1) 繁(E7B981)
+		return (b1 == 0xAE && b2 == 0x80) || (b1 == 0xB0 && b2 == 0xA1) || (b1 == 0xB9 && b2 == 0x81)
+	case 0xE9:
+		// 雙(E99B99)
+		return b1 == 0x9B && b2 == 0x99
+	default:
+		return false
+	}
+}
+
+func isInsideSubtitleBrackets(s string, start, end int) bool {
+	// 向左查找最近的未闭合 '[' 或 '【'
+	openKind := 0 // 1: '[', 2: '【'
+	for i := start - 1; i >= 0; i-- {
+		switch s[i] {
+		case ']':
+			return false
+		case '[':
+			openKind = 1
+		case 0x91:
+			if i >= 2 && s[i-2] == 0xE3 && s[i-1] == 0x80 {
+				return false // '】'
+			}
+		case 0x90:
+			if i >= 2 && s[i-2] == 0xE3 && s[i-1] == 0x80 {
+				openKind = 2 // '【'
+			}
+		}
+		if openKind != 0 {
+			break
+		}
+	}
+	if openKind == 0 {
+		return false
+	}
+	// 向右查找匹配的 ']' 或 '】'
+	for i := end; i < len(s); i++ {
+		if openKind == 1 {
+			if s[i] == '[' {
+				return false
+			}
+			if s[i] == ']' {
+				return true
+			}
+		} else {
+			if s[i] == 0xE3 && i+2 < len(s) && s[i+1] == 0x80 {
+				if s[i+2] == 0x90 {
+					return false // '【'
+				}
+				if s[i+2] == 0x91 {
+					return true // '】'
+				}
+			}
+		}
+	}
+	return false
+}
+
+// isSubtitleGBToken 仅在简体中文字幕语境下确认独立词元 GB（如 [GB]、【GB】、GB/BIG5、GB_JP、简繁/GB），
+// 严格排除文件体积（4 GB）、英语语言码（en-GB）以及英国发行地区码（.GB.BluRay.REMUX）。
+func isSubtitleGBToken(s string, start, end int) bool {
+	// 1. 排除体积单位：跳过空格后前一位为数字（如 "4 GB" / "12.5 GB"）
+	ws := start - 1
+	for ws >= 0 && s[ws] == ' ' {
+		ws--
+	}
+	if ws >= 0 && s[ws] >= '0' && s[ws] <= '9' {
+		return false
+	}
+
+	// 提取左右紧邻的 ASCII 词元（仅跨单个分隔符）
+	var prevTok, nextTok string
+	if start >= 2 && isGBSeparator(s[start-1]) && isASCIIAlphaNumFilter(s[start-2]) {
+		pe := start - 1
+		ps := pe - 1
+		for ps > 0 && isASCIIAlphaNumFilter(s[ps-1]) {
+			ps--
+		}
+		prevTok = s[ps:pe]
+	}
+	if end+1 < len(s) && isGBSeparator(s[end]) && isASCIIAlphaNumFilter(s[end+1]) {
+		ns := end + 1
+		ne := ns + 1
+		for ne < len(s) && isASCIIAlphaNumFilter(s[ne]) {
+			ne++
+		}
+		nextTok = s[ns:ne]
+	}
+
+	// 2. 排除英语地区码（en-GB / en_GB / en.GB / eng-GB）
+	if equalsLowerASCII(prevTok, "en") || equalsLowerASCII(prevTok, "eng") {
+		return false
+	}
+
+	// 3. 与常见字幕/双语编码紧邻搭配（如 GB/BIG5, GB_JP, CHS.GB, GB.ASS）
+	if isSubtitleGBPairToken(prevTok) || isSubtitleGBPairToken(nextTok) {
+		return true
+	}
+
+	// 4. 与中文字幕修饰字紧邻（如 简繁/GB, 简体GB, GB内嵌, GB字幕）
+	pIdx := start
+	if pIdx > 0 && isGBSeparator(s[pIdx-1]) {
+		pIdx--
+	}
+	if pIdx >= 3 && isCNSubRuneBytes(s[pIdx-3], s[pIdx-2], s[pIdx-1]) {
+		return true
+	}
+	nIdx := end
+	if nIdx < len(s) && isGBSeparator(s[nIdx]) {
+		nIdx++
+	}
+	if nIdx+2 < len(s) && isCNSubRuneBytes(s[nIdx], s[nIdx+1], s[nIdx+2]) {
+		return true
+	}
+
+	// 5. 位于方括号/六角括号字幕标签内（如 [GB], 【GB】, [GB_MP4], [1080p GB]），排除括号内地区/介质上下文
+	if isInsideSubtitleBrackets(s, start, end) {
+		if isGBRegionOrMediaToken(prevTok) || isGBRegionOrMediaToken(nextTok) {
+			return false
+		}
+		return true
+	}
+	return false
 }

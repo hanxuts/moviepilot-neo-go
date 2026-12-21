@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, CheckCheck, RefreshCw, SlidersHorizontal, Sparkles, XCircle } from 'lucide-react'
 import {
@@ -46,11 +46,7 @@ export interface RecommendShelfConfig {
   moreHref: string
 }
 
-interface ExtraRecommendSource {
-  name?: string
-  api_path?: string
-  type?: string
-}
+export const INITIAL_EAGER_RECOMMEND_SHELVES = 3
 
 function buildBrowseHref(apipath: string, title: string): string {
   const sep = apipath.includes('?') ? '&' : '?'
@@ -211,14 +207,6 @@ function writeLocalEnableConfig(cfg: Record<string, boolean>) {
   }
 }
 
-function mapExtraCategory(rawType?: string): Exclude<RecommendTabKey, 'all'> {
-  const t = (rawType || '').trim().toLowerCase()
-  if (t.includes('电影') || t === 'movie') return 'movie'
-  if (t.includes('电视') || t.includes('剧') || t === 'tv') return 'tv'
-  if (t.includes('动漫') || t.includes('动画') || t === 'anime') return 'anime'
-  return 'rank'
-}
-
 function isTvMedia(media: ExtendedMediaItem, fallbackType?: string): boolean {
   const raw = String(media.type || fallbackType || '').toLowerCase()
   return raw === 'tv' || raw.includes('电视') || raw.includes('剧') || raw.includes('动漫')
@@ -247,48 +235,7 @@ export default function RecommendPage() {
   const { openEditAfterAdd } = useOpenEditAfterAddSubscribe()
   const { quickSubscribeMovie } = useQuickMovieSubscribe()
 
-  // 拉取插件/扩展推荐源（若后端无扩展源则平滑回退内置 15 榜单）
-  const extraSourcesQ = useQuery({
-    queryKey: ['recommend', 'extra-sources'],
-    queryFn: async () => {
-      try {
-        const res = await api.get<ExtraRecommendSource[] | { data?: ExtraRecommendSource[] }>('recommend/source')
-        const list = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
-        return list.filter(s => Boolean(s?.api_path && s?.name))
-      } catch {
-        return []
-      }
-    },
-    staleTime: 10 * 60_000,
-    retry: false,
-  })
-
-  const allShelves = useMemo<RecommendShelfConfig[]>(() => {
-    const base = [...RECOMMEND_SHELVES]
-    const extras = extraSourcesQ.data || []
-    for (const src of extras) {
-      if (!src.api_path || !src.name) continue
-      if (base.some(item => item.apipath === src.api_path)) continue
-      const cat = mapExtraCategory(src.type)
-      base.push(
-        makeShelf(
-          `extra_${src.api_path}`,
-          src.name,
-          src.api_path,
-          src.api_path.includes('douban')
-            ? 'douban'
-            : src.api_path.includes('bangumi')
-              ? 'bangumi'
-              : src.api_path.includes('anilist')
-                ? 'anilist'
-                : 'tmdb',
-          cat,
-          cat === 'movie' ? '电影' : cat === 'tv' || cat === 'anime' ? '电视剧' : undefined,
-        ),
-      )
-    }
-    return base
-  }, [extraSourcesQ.data])
+  const allShelves = RECOMMEND_SHELVES
 
   // 从服务端 `/user/config/Recommend` 同步跨设备权威配置
   const remoteConfigQ = useQuery({
@@ -332,27 +279,129 @@ export default function RecommendPage() {
     [allShelves, activeTab, enableConfig],
   )
 
-  const shelfQueries = useQueries({
-    queries: visibleShelves.map(shelf => ({
-      queryKey: ['recommend', 'shelf', shelf.id, shelf.apipath],
-      queryFn: async () => {
-        try {
-          const res = await api.get<ExtendedMediaItem[] | { data?: ExtendedMediaItem[] }>(shelf.apipath)
-          return Array.isArray(res) ? res : res?.data || []
-        } catch (err) {
-          if (shelf.fallbackApiPath) {
-            const fallbackRes = await api.get<ExtendedMediaItem[] | { data?: ExtendedMediaItem[] }>(
-              shelf.fallbackApiPath,
-            )
-            return Array.isArray(fallbackRes) ? fallbackRes : fallbackRes?.data || []
+  // 首屏视口优先：仅前 INITIAL_EAGER_RECOMMEND_SHELVES 轨立即加载，其余榜单滚入视口前 240px 时由 IntersectionObserver 按需激活
+  const [activatedShelfIds, setActivatedShelfIds] = useState<Set<string>>(
+    () => new Set(RECOMMEND_SHELVES.slice(0, INITIAL_EAGER_RECOMMEND_SHELVES).map(s => s.id)),
+  )
+  const shelfNodesRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const shelfObserverRef = useRef<IntersectionObserver | null>(null)
+
+  const effectiveActivatedIds = useMemo(() => {
+    const next = new Set(activatedShelfIds)
+    for (const shelf of visibleShelves.slice(0, INITIAL_EAGER_RECOMMEND_SHELVES)) {
+      next.add(shelf.id)
+    }
+    return next
+  }, [activatedShelfIds, visibleShelves])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.IntersectionObserver !== 'function') return
+    const observer = new window.IntersectionObserver(
+      entries => {
+        const newlyVisible: string[] = []
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const shelfId = (entry.target as HTMLElement).dataset.shelfId
+          if (shelfId) {
+            newlyVisible.push(shelfId)
+            observer.unobserve(entry.target)
           }
-          throw err
+        }
+        if (newlyVisible.length > 0) {
+          setActivatedShelfIds(prev => {
+            let changed = false
+            const next = new Set(prev)
+            for (const id of newlyVisible) {
+              if (!next.has(id)) {
+                next.add(id)
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
         }
       },
-      staleTime: 5 * 60_000,
-      retry: false,
-    })),
+      { rootMargin: '240px 0px' },
+    )
+    shelfObserverRef.current = observer
+    for (const [id, el] of shelfNodesRef.current.entries()) {
+      if (!effectiveActivatedIds.has(id)) {
+        observer.observe(el)
+      }
+    }
+    return () => {
+      observer.disconnect()
+      if (shelfObserverRef.current === observer) {
+        shelfObserverRef.current = null
+      }
+    }
+  }, [visibleShelves, effectiveActivatedIds])
+
+  const bindShelfNode = useCallback(
+    (shelfId: string, isActivated: boolean) => (el: HTMLDivElement | null) => {
+      const prevEl = shelfNodesRef.current.get(shelfId)
+      if (prevEl && prevEl !== el) {
+        shelfObserverRef.current?.unobserve(prevEl)
+        shelfNodesRef.current.delete(shelfId)
+      }
+      if (el) {
+        shelfNodesRef.current.set(shelfId, el)
+        if (!isActivated) {
+          shelfObserverRef.current?.observe(el)
+        }
+      }
+    },
+    [],
+  )
+
+  const shelfQueries = useQueries({
+    queries: visibleShelves.map(shelf => {
+      const isActivated = effectiveActivatedIds.has(shelf.id)
+      return {
+        queryKey: ['recommend', 'shelf', shelf.id, shelf.apipath],
+        enabled: isActivated,
+        queryFn: async () => {
+          try {
+            const res = await api.get<ExtendedMediaItem[] | { data?: ExtendedMediaItem[] }>(shelf.apipath)
+            return Array.isArray(res) ? res : res?.data || []
+          } catch (err) {
+            if (shelf.fallbackApiPath) {
+              const fallbackRes = await api.get<ExtendedMediaItem[] | { data?: ExtendedMediaItem[] }>(
+                shelf.fallbackApiPath,
+              )
+              return Array.isArray(fallbackRes) ? fallbackRes : fallbackRes?.data || []
+            }
+            throw err
+          }
+        },
+        staleTime: 5 * 60_000,
+        retry: false,
+      }
+    }),
   })
+
+  // 降级兜底：当运行环境不支持 IntersectionObserver 时，按批（每次最多 3 路）在上一批完成后顺序激活剩余榜单，
+  // 既避免首屏 15 路并发风暴，也防止不支持 IO 时后续榜单永久停留在骨架态。
+  const hasIO = typeof window !== 'undefined' && typeof window.IntersectionObserver === 'function'
+  const activeBatchSettled = visibleShelves.every((shelf, idx) => {
+    if (!effectiveActivatedIds.has(shelf.id)) return true
+    const q = shelfQueries[idx]
+    return Boolean(q) && !q.isLoading && !q.isFetching
+  })
+
+  useEffect(() => {
+    if (hasIO) return
+    if (!activeBatchSettled) return
+    const nextBatch = visibleShelves
+      .filter(shelf => !effectiveActivatedIds.has(shelf.id))
+      .slice(0, INITIAL_EAGER_RECOMMEND_SHELVES)
+    if (nextBatch.length === 0) return
+    setActivatedShelfIds(prev => {
+      const next = new Set(prev)
+      for (const s of nextBatch) next.add(s.id)
+      return next
+    })
+  }, [hasIO, activeBatchSettled, visibleShelves, effectiveActivatedIds])
 
   const openConfigDialog = () => {
     setDraftConfig(mergeWithDefaults(enableConfig, allShelves))
@@ -412,16 +461,24 @@ export default function RecommendPage() {
     setConfigOpen(next)
   }
 
+  const activatedPairs = visibleShelves
+    .map((shelf, idx) => ({ shelf, q: shelfQueries[idx], activated: effectiveActivatedIds.has(shelf.id) }))
+    .filter(entry => entry.activated)
+
   const allLoadedError =
-    visibleShelves.length > 0 &&
-    shelfQueries.every(q => !q.isLoading && q.isError)
-  const firstShelfError = shelfQueries.find(q => q.isError)?.error
-  const anyShelfFetching = shelfQueries.some(q => q.isFetching)
+    activatedPairs.length > 0 &&
+    activatedPairs.every(({ q }) => Boolean(q) && !q.isLoading && q.isError)
+  const firstShelfError = activatedPairs.find(({ q }) => q?.isError)?.q?.error
+  const anyShelfFetching = activatedPairs.some(({ q }) => q?.isFetching)
 
   const allLoadedEmpty =
     visibleShelves.length > 0 &&
     !allLoadedError &&
-    shelfQueries.every(q => !q.isLoading && !q.isError && (!q.data || q.data.length === 0))
+    visibleShelves.every((shelf, idx) => {
+      if (!effectiveActivatedIds.has(shelf.id)) return false
+      const q = shelfQueries[idx]
+      return Boolean(q) && !q.isLoading && !q.isError && (!q.data || q.data.length === 0)
+    })
 
   return (
     <div className="space-y-6">
@@ -450,7 +507,7 @@ export default function RecommendPage() {
         <EmptyState
           icon={<Sparkles className="h-8 w-8" />}
           title="当前分类下没有启用的推荐榜单"
-          description="可在右上角「自定义内容」中重新勾选榜单，或直接恢复全部默认推荐。"
+          description="可在「自定义内容」中重新勾选榜单，或直接恢复全部默认推荐。"
           action={
             <Button variant="secondary" size="sm" onClick={handleResetAll} loading={savingConfig}>
               恢复全部推荐榜单
@@ -477,8 +534,9 @@ export default function RecommendPage() {
       ) : (
         <div className="space-y-6">
           {visibleShelves.map((shelf, index) => {
+            const isActivated = effectiveActivatedIds.has(shelf.id)
             const q = shelfQueries[index]
-            if (q?.isError && (!q.data || q.data.length === 0)) {
+            if (isActivated && q?.isError && (!q.data || q.data.length === 0)) {
               const errMsg =
                 q.error instanceof Error && q.error.message.trim()
                   ? q.error.message.trim()
@@ -510,34 +568,39 @@ export default function RecommendPage() {
               )
             }
             return (
-              <MediaRail
+              <div
                 key={shelf.id}
-                title={shelf.title}
-                moreHref={shelf.moreHref}
-                items={q?.data || []}
-                loading={Boolean(q?.isLoading)}
-                fallbackSource={shelf.source}
-                fallbackType={shelf.mediaType}
-                subscribedKeys={subscribedKeys}
-                onSubscribe={media => {
-                  const matched = findMatchingSubscribe(media, subscribesQ.data)
-                  if (matched) {
-                    setSubTarget(null)
-                    setSeasonSubTarget(null)
-                    setEditingSub(matched)
-                  } else if (isTvMedia(media, shelf.mediaType)) {
-                    setEditingSub(null)
-                    setSubTarget(null)
-                    setSeasonSubTarget(media)
-                  } else if (openEditAfterAdd) {
-                    setEditingSub(null)
-                    setSeasonSubTarget(null)
-                    setSubTarget(media)
-                  } else {
-                    void quickSubscribeMovie(media)
-                  }
-                }}
-              />
+                data-shelf-id={shelf.id}
+                ref={bindShelfNode(shelf.id, isActivated)}
+              >
+                <MediaRail
+                  title={shelf.title}
+                  moreHref={shelf.moreHref}
+                  items={isActivated ? q?.data || [] : []}
+                  loading={!isActivated || Boolean(q?.isLoading)}
+                  fallbackSource={shelf.source}
+                  fallbackType={shelf.mediaType}
+                  subscribedKeys={subscribedKeys}
+                  onSubscribe={media => {
+                    const matched = findMatchingSubscribe(media, subscribesQ.data)
+                    if (matched) {
+                      setSubTarget(null)
+                      setSeasonSubTarget(null)
+                      setEditingSub(matched)
+                    } else if (isTvMedia(media, shelf.mediaType)) {
+                      setEditingSub(null)
+                      setSubTarget(null)
+                      setSeasonSubTarget(media)
+                    } else if (openEditAfterAdd) {
+                      setEditingSub(null)
+                      setSeasonSubTarget(null)
+                      setSubTarget(media)
+                    } else {
+                      void quickSubscribeMovie(media)
+                    }
+                  }}
+                />
+              </div>
             )
           })}
         </div>

@@ -723,6 +723,7 @@ func TestWave2A_NegativeCacheWithDoubanWAFAndAmplificationLimit(t *testing.T) {
 		defer tmdbSrv.Close()
 
 		tmdb := NewTMDBClient(TMDBConfig{APIKeyOrToken: "0123456789abcdef0123456789abcdef", BaseURL: tmdbSrv.URL, HTTPClient: tmdbSrv.Client()})
+		tmdb.default429Backoff = 10 * time.Millisecond
 		agg := NewAggregator(AggregatorConfig{TMDB: tmdb})
 
 		q := ScrapeQuery{
@@ -734,10 +735,11 @@ func TestWave2A_NegativeCacheWithDoubanWAFAndAmplificationLimit(t *testing.T) {
 			RecognizeMode: true,
 		}
 		if _, err := agg.Scrape(ctx, q); err == nil {
-			t.Fatalf("TMDB 429 时首次识别应返回错误")
+			t.Fatalf("TMDB 持续 429 时首次识别应返回错误")
 		}
-		if tmdbHits.Load() != 1 {
-			t.Fatalf("遭遇 429 限流应立即熔断禁止继续回退放大，期望 1 次请求，实际=%d", tmdbHits.Load())
+		// 客户端层最多执行 1 次初始请求 + 2 次退避重试（共 3 次）；耗尽后立即终止后续回退词扇出不放大请求
+		if tmdbHits.Load() != 1+tmdb429MaxRetries {
+			t.Fatalf("遭遇持续 429 限流应在有界退避重试耗尽后禁止继续回退放大，期望 %d 次请求，实际=%d", 1+tmdb429MaxRetries, tmdbHits.Load())
 		}
 
 		// 解除限流后立即重试，不得命中负缓存

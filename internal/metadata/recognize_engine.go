@@ -969,7 +969,15 @@ func isFatalTMDBSearchErr(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	return strings.Contains(low, "429") || strings.Contains(low, "401") || strings.Contains(low, "403") || strings.Contains(low, "canceled") || strings.Contains(low, "deadline")
+	return strings.Contains(low, "401") || strings.Contains(low, "403") || strings.Contains(low, "canceled") || strings.Contains(low, "deadline")
+}
+
+func isTMDBRateLimitErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "429") || strings.Contains(low, "too many")
 }
 
 func (a *Aggregator) resolveBestTMDBCandidateWithMeta(ctx context.Context, q ScrapeQuery) (*DiscoverItem, string, error) {
@@ -1249,6 +1257,15 @@ func (a *Aggregator) resolveBestTMDBCandidateWithMeta(ctx context.Context, q Scr
 		if ctx.Err() != nil || isFatalTMDBSearchErr(err) {
 			aborted = true
 			return
+		}
+		if isTMDBRateLimitErr(err) {
+			// 客户端已对瞬态 429 执行有界 Retry-After 退避重试；若仍持续限流：
+			// - 候选池尚空时停止本轮后续回退词扇出以防放大限流（绝不写负缓存或触发永久熔断）；
+			// - 候选池已有有效候选时仅记作瞬态错误，保护已召回候选继续完成识别。
+			if len(pool) == 0 && !anySearchSuccess {
+				aborted = true
+				return
+			}
 		}
 		transportErrs++
 		if q.RecognizeMode && transportErrs >= 2 {

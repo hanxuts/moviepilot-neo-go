@@ -89,11 +89,11 @@ func TestTMDBGetJSONRetryOnTransientErrorAndNoAPIKeyLeak(t *testing.T) {
 		}
 	})
 
-	t.Run("4xx错误不重试且尊重ctx取消", func(t *testing.T) {
+	t.Run("非429的4xx错误不重试且尊重ctx取消", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
-			w.WriteHeader(http.StatusTooManyRequests)
+			w.WriteHeader(http.StatusUnauthorized)
 		}))
 		defer srv.Close()
 
@@ -104,11 +104,11 @@ func TestTMDBGetJSONRetryOnTransientErrorAndNoAPIKeyLeak(t *testing.T) {
 		})
 		var out map[string]any
 		err := cli.getJSON(context.Background(), "/movie/157336", nil, &out)
-		if err == nil || !strings.Contains(err.Error(), "429") {
-			t.Fatalf("期望返回 429 错误，实际=%v", err)
+		if err == nil || !strings.Contains(err.Error(), "401") {
+			t.Fatalf("期望返回 401 错误，实际=%v", err)
 		}
 		if hits.Load() != 1 {
-			t.Fatalf("4xx 绝不应重试，期望请求 1 次，实际=%d", hits.Load())
+			t.Fatalf("非 429 的 4xx 绝不应重试，期望请求 1 次，实际=%d", hits.Load())
 		}
 
 		cctx, cancel := context.WithCancel(context.Background())

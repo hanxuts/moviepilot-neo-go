@@ -245,6 +245,9 @@ var heavyExtraKeys = []string{
 	"recommendations",
 	"episode_groups",
 	"certification",
+	"logo_path",
+	"thumb_path",
+	"detail_enriched",
 }
 
 func pruneHeavyMediaExtra(extra map[string]any) {
@@ -397,6 +400,9 @@ func cloneTMDBDetailResult(src *TMDBDetailResult) *TMDBDetailResult {
 		Certification:   src.Certification,
 		Posters:         append([]TMDBImageAsset(nil), src.Posters...),
 		Backdrops:       append([]TMDBImageAsset(nil), src.Backdrops...),
+		Logos:           append([]TMDBImageAsset(nil), src.Logos...),
+		LogoPath:        src.LogoPath,
+		ThumbPath:       src.ThumbPath,
 		EpisodeGroups:   append([]TMDBEpisodeGroup(nil), src.EpisodeGroups...),
 		Calendar:        cloneEpisodeAirInfos(src.Calendar),
 	}

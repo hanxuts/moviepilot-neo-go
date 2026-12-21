@@ -47,6 +47,8 @@ export interface InstalledPlugin {
   esm_css?: string | string[]
   iframe_entry?: string
   mount_protocol?: string
+  ui_esm_authorized?: boolean
+  ui_esm_blocked?: boolean
   assets_version?: string
   trust_level: PluginTrustLevel
   grant_status: PluginGrantStatus
@@ -336,6 +338,19 @@ export function isPluginPendingGrant(plugin: Pick<InstalledPlugin, 'grant_status
   )
 }
 
+/**
+ * 判断后端是否已明确确认该插件声明并获授高危权限 `ui:esm`（Fail-Closed）。
+ */
+export function isPluginUIESMAuthorized(
+  plugin?: Pick<InstalledPlugin, 'ui_esm_authorized' | 'permissions' | 'granted_permissions'> | null,
+): boolean {
+  if (!plugin) return false
+  if (typeof plugin.ui_esm_authorized === 'boolean') {
+    return plugin.ui_esm_authorized
+  }
+  return plugin.permissions.includes('ui:esm') && plugin.granted_permissions.includes('ui:esm')
+}
+
 export function describePermission(
   permission: string,
   extra?: Partial<PluginPermissionDescriptor>,
@@ -424,11 +439,12 @@ export function normalizeInstalledPlugin(raw: Record<string, unknown>): Installe
   const uiObj = raw.ui && typeof raw.ui === 'object' ? (raw.ui as Record<string, unknown>) : undefined
   const esmEntry = String(raw.esm_entry || raw.esm_url || uiObj?.esm_entry || '').trim() || undefined
   const rawCss = raw.esm_css ?? uiObj?.esm_css
+  const parsedCssList = Array.isArray(rawCss) ? asStringArray(rawCss) : []
   const esmCss =
     typeof rawCss === 'string'
       ? rawCss.trim() || undefined
-      : Array.isArray(rawCss)
-        ? asStringArray(rawCss)
+      : parsedCssList.length > 0
+        ? parsedCssList
         : undefined
   const iframeEntry = String(raw.iframe_entry || uiObj?.iframe_entry || '').trim() || undefined
   const mountProtocol = String(raw.mount_protocol || uiObj?.mount_protocol || '').trim() || undefined
@@ -477,6 +493,13 @@ export function normalizeInstalledPlugin(raw: Record<string, unknown>): Installe
       ? (raw.referenced_workflows as PluginWorkflowReference[])
       : undefined
 
+  const uiEsmDeclared = permissions.includes('ui:esm')
+  const uiEsmGranted = grantedPermissions.includes('ui:esm')
+  const uiEsmAuthorized =
+    typeof raw.ui_esm_authorized === 'boolean' ? raw.ui_esm_authorized : uiEsmDeclared && uiEsmGranted
+  const uiEsmBlocked =
+    typeof raw.ui_esm_blocked === 'boolean' ? raw.ui_esm_blocked : !uiEsmAuthorized && Boolean(esmEntry || iframeEntry)
+
   return {
     id,
     name,
@@ -496,6 +519,8 @@ export function normalizeInstalledPlugin(raw: Record<string, unknown>): Installe
     esm_css: esmCss,
     iframe_entry: iframeEntry,
     mount_protocol: mountProtocol,
+    ui_esm_authorized: uiEsmAuthorized,
+    ui_esm_blocked: uiEsmBlocked,
     assets_version: assetsVersion,
     trust_level: normalizeTrustLevel(raw.trust_level, id),
     grant_status: grantStatus,

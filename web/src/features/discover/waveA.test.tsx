@@ -995,7 +995,7 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(await screen.findByText('已识别存量配置')).toBeInTheDocument()
     const proxyInput = screen.getByLabelText('HTTP / SOCKS 代理地址') as HTMLInputElement
     expect(proxyInput.value).toBe('http://10.0.0.2:7890')
-    expect(screen.getByText(/已接入 5 个站点/)).toBeInTheDocument()
+    expect(screen.queryByText('索引站点状态')).toBeNull()
     expect(screen.getByText('tk******88')).toBeInTheDocument()
 
     // 切到 Step 2 验证下载器与目录已有徽标

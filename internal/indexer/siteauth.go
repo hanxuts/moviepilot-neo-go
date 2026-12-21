@@ -930,7 +930,10 @@ func (m *SiteAuthManager) defaultVerifyRemote(ctx context.Context, siteKey strin
 		}
 		// 部分 NexusPHP 站点（如观众站）已将 torrentrss.php 切换为 rsskey，不再接受 passkey 参数（返回 403 missing rsskey）。
 		// 若本地已配置同域名站点的有效登录态 Cookie，则执行真实 GET /userdetails.php?id={uid} 核验账号归属，避免误杀合法用户。
-		if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && m.siteCookieLookup != nil {
+		// 纯 API Key / Token 协议（如 sunny_apikey / mteam_apikey）严禁回退发送网页 Cookie。
+		isAPIOnlyProtocol := spec.Protocol == "sunny_apikey" || spec.Protocol == "mteam_apikey" ||
+			spec.Protocol == "rousipro_token" || spec.Protocol == "api_key_verify" || spec.Protocol == "bearer_token_verify"
+		if !isAPIOnlyProtocol && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && m.siteCookieLookup != nil {
 			if okCookie, cookieMsg := m.verifyBySiteCookie(ctx, siteKey, base, spec, params); okCookie {
 				return DiagOK, cookieMsg
 			}
@@ -1050,7 +1053,11 @@ func buildAuthHTTPRequest(ctx context.Context, siteKey, baseURL string, spec Aut
 		req.Header.Set("x-api-key", lookupAuthParam(siteKey, params, "apikey"))
 	case "rousipro_token", "bearer_token_verify":
 		req.Header.Set("Authorization", "Bearer "+firstNonEmpty(lookupAuthParam(siteKey, params, "token"), lookupAuthParam(siteKey, params, "apikey")))
-	case "sunny_apikey", "api_key_verify":
+	case "sunny_apikey":
+		ak := lookupAuthParam(siteKey, params, "apikey")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-API-Key", ak)
+	case "api_key_verify":
 		ak := lookupAuthParam(siteKey, params, "apikey")
 		req.Header.Set("X-API-Key", ak)
 		req.Header.Set("Authorization", "Bearer "+ak)
@@ -1118,16 +1125,35 @@ func classifyAuthHTTPResponse(status int, body string, protocol string, endpoint
 		return DiagInvalidCredentials, "站点未返回合法 RSS 校验响应"
 	}
 
+	if protocol == "sunny_apikey" {
+		if authFailed, envErr := checkSunnyPTEnvelope([]byte(body)); envErr != nil {
+			if authFailed {
+				return DiagInvalidCredentials, envErr.Error()
+			}
+			if strings.Contains(envErr.Error(), "429") || strings.Contains(envErr.Error(), "500") || strings.Contains(envErr.Error(), "503") {
+				return DiagSiteMaintenance, envErr.Error()
+			}
+			return DiagInvalidCredentials, envErr.Error()
+		}
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(body)), &env) != nil || len(env.Data) == 0 {
+			return DiagInvalidCredentials, "站点认证接口未返回有效用户数据"
+		}
+		return DiagOK, "站点用户认证核验通过"
+	}
+
 	if strings.HasPrefix(strings.TrimSpace(body), "{") {
 		var payload map[string]any
 		if json.Unmarshal([]byte(body), &payload) == nil {
 			if codeVal, exists := payload["code"]; exists {
 				codeStr := fmt.Sprintf("%v", codeVal)
 				if codeStr != "0" && codeStr != "200" && !strings.EqualFold(codeStr, "success") {
-					if codeStr == "401" || codeStr == "403" {
+					if codeStr == "401" || codeStr == "403" || strings.HasPrefix(codeStr, "401") || strings.HasPrefix(codeStr, "403") {
 						return DiagInvalidCredentials, "站点接口返回未授权"
 					}
-					if codeStr == "429" || strings.HasPrefix(codeStr, "5") {
+					if codeStr == "429" || strings.HasPrefix(codeStr, "429") || strings.HasPrefix(codeStr, "5") {
 						return DiagSiteMaintenance, "站点接口暂时繁忙或维护"
 					}
 					return DiagRequirementNotMet, fmt.Sprintf("站点认证未通过（业务码 %s）", codeStr)

@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -45,12 +46,52 @@ type ProxySignResult struct {
 }
 
 type proxySignClaims struct {
-	PluginID string `json:"p"`
-	Path     string `json:"path"`
-	Actor    string `json:"a"`
-	Role     string `json:"r"`
-	Super    bool   `json:"s,omitempty"`
-	Exp      int64  `json:"exp"`
+	PluginID  string `json:"p"`
+	Path      string `json:"path"`
+	QueryHash string `json:"qh"`
+	Method    string `json:"m"`
+	Actor     string `json:"a"`
+	Role      string `json:"r"`
+	Super     bool   `json:"s,omitempty"`
+	Exp       int64  `json:"exp"`
+}
+
+func splitProxyPathAndQuery(rest string) (pathPart string, rawQuery string) {
+	if idx := strings.IndexByte(rest, '?'); idx >= 0 {
+		return rest[:idx], rest[idx+1:]
+	}
+	return rest, ""
+}
+
+// canonicalizeProxyQuery 规范化插件代理查询参数（剔除 sig，校验百分号编码，按键名与多值稳定排序）。
+func canonicalizeProxyQuery(rawQuery string) (string, error) {
+	rawQuery = strings.TrimSpace(rawQuery)
+	if rawQuery == "" {
+		return "", nil
+	}
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", fmt.Errorf("代理查询参数格式无效: %w", err)
+	}
+	vals.Del("sig")
+	for k := range vals {
+		sort.Strings(vals[k])
+	}
+	return vals.Encode(), nil
+}
+
+func hashCanonicalProxyQuery(canonicalQuery string) string {
+	sum := sha256.Sum256([]byte(canonicalQuery))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func normalizeProxySignMethod(method string) string {
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == http.MethodHead {
+		// HEAD 与 GET 同属只读安全方法，兼容浏览器/下载器探测只读签名资源
+		return http.MethodGet
+	}
+	return m
 }
 
 type assetSignClaims struct {
@@ -83,7 +124,8 @@ func (m *Manager) ResolveProxyMinRole(pluginID, restPath string) (minRole string
 	if mp == nil {
 		return "admin", false, fmt.Errorf("未找到插件: %s", pluginID)
 	}
-	normPath, pErr := normalizeProxyRestPath(restPath)
+	pathPart, _ := splitProxyPathAndQuery(restPath)
+	normPath, pErr := normalizeProxyRestPath(pathPart)
 	if pErr != nil {
 		return "admin", false, pErr
 	}
@@ -121,10 +163,16 @@ func (m *Manager) SignProxyURL(pluginID, restPath string, actor ProxyActor, ttl 
 	if !manifest.HTTPProxy.Enabled {
 		return ProxySignResult{}, fmt.Errorf("插件 %s 未启用 HTTP 透明代理", manifest.ID)
 	}
-	normPath, err := normalizeProxyRestPath(restPath)
+	pathPart, rawQuery := splitProxyPathAndQuery(restPath)
+	normPath, err := normalizeProxyRestPath(pathPart)
 	if err != nil {
 		return ProxySignResult{}, err
 	}
+	canonicalQuery, err := canonicalizeProxyQuery(rawQuery)
+	if err != nil {
+		return ProxySignResult{}, err
+	}
+	queryHash := hashCanonicalProxyQuery(canonicalQuery)
 	if ttl <= 0 {
 		ttl = DefaultProxySignTTL
 	}
@@ -140,24 +188,32 @@ func (m *Manager) SignProxyURL(pluginID, restPath string, actor ProxyActor, ttl 
 		}
 	}
 	exp := time.Now().Add(ttl).Unix()
+	signedMethod := http.MethodGet
 	claims := proxySignClaims{
-		PluginID: manifest.ID,
-		Path:     normPath,
-		Actor:    actor.Username,
-		Role:     role,
-		Super:    actor.IsSuperuser,
-		Exp:      exp,
+		PluginID:  manifest.ID,
+		Path:      normPath,
+		QueryHash: queryHash,
+		Method:    signedMethod,
+		Actor:     actor.Username,
+		Role:      role,
+		Super:     actor.IsSuperuser,
+		Exp:       exp,
 	}
 	payloadRaw, err := json.Marshal(claims)
 	if err != nil {
 		return ProxySignResult{}, err
 	}
 	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadRaw)
-	mac := computeProxyHMAC(m.proxySignKey, payloadB64)
+	mac := computeProxyHMAC(m.proxySignKey, signedMethod+":"+payloadB64+":"+queryHash)
 	sig := payloadB64 + "." + mac
 
 	relTrimmed := strings.TrimPrefix(normPath, "/")
-	signedURL := fmt.Sprintf("/api/v1/plugin/proxy/%s/%s?sig=%s", url.PathEscape(manifest.ID), relTrimmed, url.QueryEscape(sig))
+	var signedURL string
+	if canonicalQuery != "" {
+		signedURL = fmt.Sprintf("/api/v1/plugin/proxy/%s/%s?%s&sig=%s", url.PathEscape(manifest.ID), relTrimmed, canonicalQuery, url.QueryEscape(sig))
+	} else {
+		signedURL = fmt.Sprintf("/api/v1/plugin/proxy/%s/%s?sig=%s", url.PathEscape(manifest.ID), relTrimmed, url.QueryEscape(sig))
+	}
 	return ProxySignResult{
 		Sig:       sig,
 		URL:       signedURL,
@@ -165,17 +221,55 @@ func (m *Manager) SignProxyURL(pluginID, restPath string, actor ProxyActor, ttl 
 	}, nil
 }
 
-// VerifyProxySignature 校验 ?sig= 短时令牌是否合法、未过期且精确匹配 pluginID 与 restPath。
-func (m *Manager) VerifyProxySignature(pluginID, restPath, sig string) (ProxyActor, bool) {
+// VerifyProxySignature 校验 ?sig= 短时令牌是否合法、未过期且精确匹配 HTTP Method、pluginID、restPath 与其内嵌查询参数。
+func (m *Manager) VerifyProxySignature(method, pluginID, restPath, sig string) (ProxyActor, bool) {
+	pathPart, rawQuery := splitProxyPathAndQuery(restPath)
+	return m.VerifyProxySignatureWithQuery(method, pluginID, pathPart, rawQuery, sig)
+}
+
+// VerifyProxySignatureWithQuery 校验 ?sig= 短时令牌是否合法、未过期且精确匹配 HTTP Method、pluginID、restPath 与规范化业务查询参数（排除 sig）。
+func (m *Manager) VerifyProxySignatureWithQuery(method, pluginID, restPath, rawQuery, sig string) (ProxyActor, bool) {
 	sig = strings.TrimSpace(sig)
 	if sig == "" {
 		return ProxyActor{}, false
 	}
+	reqMethod := normalizeProxySignMethod(method)
+	if reqMethod != http.MethodGet {
+		return ProxyActor{}, false
+	}
+	pathPart, embeddedQuery := splitProxyPathAndQuery(restPath)
+	effectiveQuery := rawQuery
+	if embeddedQuery != "" {
+		if strings.TrimSpace(rawQuery) == "" {
+			effectiveQuery = embeddedQuery
+		} else {
+			cEmb, err1 := canonicalizeProxyQuery(embeddedQuery)
+			cRaw, err2 := canonicalizeProxyQuery(rawQuery)
+			if err1 != nil || err2 != nil || cEmb != cRaw {
+				return ProxyActor{}, false
+			}
+		}
+	}
+	if trimmed := strings.TrimSpace(effectiveQuery); trimmed != "" {
+		rawVals, pErr := url.ParseQuery(trimmed)
+		if pErr != nil {
+			return ProxyActor{}, false
+		}
+		if len(rawVals["sig"]) > 1 {
+			return ProxyActor{}, false
+		}
+	}
+	canonicalQuery, err := canonicalizeProxyQuery(effectiveQuery)
+	if err != nil {
+		return ProxyActor{}, false
+	}
+	actualQueryHash := hashCanonicalProxyQuery(canonicalQuery)
+
 	parts := strings.Split(sig, ".")
 	if len(parts) != 2 {
 		return ProxyActor{}, false
 	}
-	expectedMAC := computeProxyHMAC(m.proxySignKey, parts[0])
+	expectedMAC := computeProxyHMAC(m.proxySignKey, reqMethod+":"+parts[0]+":"+actualQueryHash)
 	if !hmac.Equal([]byte(expectedMAC), []byte(parts[1])) {
 		return ProxyActor{}, false
 	}
@@ -190,6 +284,12 @@ func (m *Manager) VerifyProxySignature(pluginID, restPath, sig string) (ProxyAct
 	if time.Now().Unix() > claims.Exp {
 		return ProxyActor{}, false
 	}
+	if normalizeProxySignMethod(claims.Method) != reqMethod {
+		return ProxyActor{}, false
+	}
+	if claims.QueryHash == "" || !hmac.Equal([]byte(claims.QueryHash), []byte(actualQueryHash)) {
+		return ProxyActor{}, false
+	}
 	mp := m.findPlugin(pluginID)
 	canonicalID := strings.TrimSpace(pluginID)
 	if mp != nil {
@@ -198,7 +298,7 @@ func (m *Manager) VerifyProxySignature(pluginID, restPath, sig string) (ProxyAct
 	if claims.PluginID != canonicalID {
 		return ProxyActor{}, false
 	}
-	normPath, err := normalizeProxyRestPath(restPath)
+	normPath, err := normalizeProxyRestPath(pathPart)
 	if err != nil || claims.Path != normPath {
 		return ProxyActor{}, false
 	}
@@ -217,6 +317,9 @@ func (m *Manager) SignAssetToken(pluginID string, ttl time.Duration) (string, er
 	mp := m.findPlugin(pluginID)
 	if mp == nil {
 		return "", fmt.Errorf("未找到插件: %s", pluginID)
+	}
+	if !m.hasUIESMAccess(mp) {
+		return "", fmt.Errorf("插件 %s 未声明或未获授权 %s 权限，拒绝签发前端资产令牌", mp.getManifest().ID, pluginsdk.PermUIESM)
 	}
 	if ttl <= 0 {
 		ttl = DefaultAssetSignTTL
@@ -374,6 +477,30 @@ func (m *Manager) ServeProxy(w http.ResponseWriter, r *http.Request, pluginID, r
 			role = "admin"
 		} else {
 			role = "user"
+		}
+	}
+
+	// 若请求携带 ?sig= 短时签名，在代理入口防御性复核查询参数绑定与方法约束，防止绕过上层直接调用 ServeProxy 时篡改 query
+	if r.URL != nil && r.URL.RawQuery != "" {
+		parsedQuery, qErr := url.ParseQuery(r.URL.RawQuery)
+		if qErr != nil {
+			if strings.Contains(r.URL.RawQuery, "sig=") {
+				writeBridgeJSON(w, http.StatusUnauthorized, pluginsdk.APIResponse{Success: false, Message: "无效的插件代理签名查询参数"})
+				return
+			}
+		} else if sigVals, hasSig := parsedQuery["sig"]; hasSig {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: "插件代理短时签名仅允许 GET/HEAD 只读请求"})
+				return
+			}
+			if len(sigVals) != 1 {
+				writeBridgeJSON(w, http.StatusUnauthorized, pluginsdk.APIResponse{Success: false, Message: "无效或已过期的插件代理签名"})
+				return
+			}
+			if _, ok := m.VerifyProxySignatureWithQuery(r.Method, pluginID, normPath, r.URL.RawQuery, sigVals[0]); !ok {
+				writeBridgeJSON(w, http.StatusUnauthorized, pluginsdk.APIResponse{Success: false, Message: "无效或已过期的插件代理签名"})
+				return
+			}
 		}
 	}
 

@@ -444,12 +444,12 @@ export default function PluginsPage() {
                             title={displayName}
                             className="text-sm font-semibold text-[var(--fg-primary)] min-w-0 truncate leading-snug"
                           >
-                            {/* 原生链接覆盖整卡（after 伪元素铺满），支持右键 / 中键新标签页打开详情 */}
+                            {/* 原生链接覆盖整卡（before 伪元素铺满），支持右键 / 中键新标签页打开详情，且保留 mp-touch-target 触控热区 */}
                             <Link
                               to={detailPath}
-                              className="outline-none after:absolute after:inset-0 after:rounded-[inherit] after:content-['']"
+                              className="mp-touch-target !static inline-flex items-center min-h-[24px] leading-6 max-w-full outline-none before:absolute before:inset-0 before:rounded-[inherit] before:content-['']"
                             >
-                              {displayName}
+                              <span className="truncate">{displayName}</span>
                             </Link>
                           </h2>
                           {plugin.version && (
@@ -469,6 +469,7 @@ export default function PluginsPage() {
                         aria-label={`切换 ${displayName} 启用状态`}
                         checked={isActive}
                         disabled={togglingId === plugin.id}
+                        className="mp-touch-target h-6 sm:h-5"
                         onCheckedChange={() => toggleMut.mutate(plugin)}
                       />
                       <DropdownMenu>

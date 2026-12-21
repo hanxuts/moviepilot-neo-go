@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -603,10 +602,7 @@ func (r *RTorrentClient) ListTorrents(ctx context.Context, filter ListFilter) ([
 
 		var progress float64
 		if totalSize > 0 {
-			progress = math.Round(float64(completed)/float64(totalSize)*10000.0) / 100.0
-			if progress > 100 {
-				progress = 100
-			}
+			progress = progressBytesToPercent(completed, totalSize)
 		}
 
 		isPaused := state == 0
@@ -1062,6 +1058,38 @@ func (r *RTorrentClient) SetTorrentTags(ctx context.Context, hashes []string, ta
 	return nil
 }
 
+// RemoveTorrentTags 安全移除 rTorrent 种子 d.custom1 中的目标标签（先读后过滤，读失败 Fail-Closed 不覆盖）。
+func (r *RTorrentClient) RemoveTorrentTags(ctx context.Context, hashes []string, tags []string) error {
+	clean := normalizeHashes(hashes)
+	rmTags := NormalizeTags(tags)
+	if len(clean) == 0 || len(rmTags) == 0 {
+		return nil
+	}
+	rmSet := make(map[string]struct{}, len(rmTags))
+	for _, tg := range rmTags {
+		rmSet[strings.ToLower(tg)] = struct{}{}
+	}
+	for _, h := range clean {
+		rpcHash := toRTorrentRPCHash(h)
+		val, err := r.callXMLRPC(ctx, "d.custom1", rpcHash)
+		if err != nil {
+			return fmt.Errorf("rtorrent 移除标签前读取现有标签失败(%s): %w", h, err)
+		}
+		cur := xmlrpcToString(val)
+		if dec, uerr := url.QueryUnescape(cur); uerr == nil {
+			cur = dec
+		}
+		kept, removed := filterOutTags(NormalizeTags([]string{cur}), rmSet)
+		if !removed {
+			continue
+		}
+		if _, err := r.callXMLRPC(ctx, "d.custom1.set", rpcHash, strings.Join(kept, ",")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SetTorrentCategory rTorrent 使用 custom1 统一承载标签/分类，追加写入 custom1。
 func (r *RTorrentClient) SetTorrentCategory(ctx context.Context, hashes []string, category string) error {
 	cat := strings.TrimSpace(category)
@@ -1126,7 +1154,7 @@ func (r *RTorrentClient) GetTorrentFiles(ctx context.Context, hash string) ([]To
 		total := xmlrpcToInt64(cols[3])
 		var pct float64
 		if total > 0 {
-			pct = math.Round(float64(comp)/float64(total)*10000.0) / 100.0
+			pct = progressBytesToPercent(comp, total)
 		}
 		prio := int(xmlrpcToInt64(cols[4]))
 		out = append(out, TorrentFile{

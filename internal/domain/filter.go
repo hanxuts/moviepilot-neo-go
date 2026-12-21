@@ -156,6 +156,8 @@ func EncodePriority(tierCount, tierIdx, l3Score int) int {
 }
 
 // DecodePriority 将整数优先级还原为 (tierIdx, l3Score)。
+// 注意：若 encoded 的档位秩大于 tierCount（说明 encoded 是在更多档位或串联多规则组下编码），
+// 保留负值 tierIdx（不再静默截断为 0），以便上游明确识别档位空间失配，避免提前永久归档或反向洗版。
 func DecodePriority(encoded, tierCount int) (tierIdx int, l3Score int) {
 	if tierCount < 1 {
 		tierCount = 1
@@ -163,9 +165,6 @@ func DecodePriority(encoded, tierCount int) (tierIdx int, l3Score int) {
 	tierRank := encoded / priorityTierStride
 	rem := encoded % priorityTierStride
 	tierIdx = tierCount - tierRank
-	if tierIdx < 0 {
-		tierIdx = 0
-	}
 	if tierIdx >= tierCount {
 		tierIdx = tierCount - 1
 	}
@@ -173,20 +172,67 @@ func DecodePriority(encoded, tierCount int) (tierIdx int, l3Score int) {
 	return tierIdx, l3Score
 }
 
+// DecodePriorityChecked 在解码整数优先级的同时校验 tierRank 是否落在 [1, tierCount] 合法区间内。
+func DecodePriorityChecked(encoded, tierCount int) (tierIdx int, l3Score int, valid bool) {
+	if tierCount < 1 {
+		tierCount = 1
+	}
+	if encoded <= 0 {
+		return tierCount - 1, -priorityScoreBias, false
+	}
+	tierRank := encoded / priorityTierStride
+	rem := encoded % priorityTierStride
+	l3Score = rem - priorityScoreBias
+	if tierRank < 1 || tierRank > tierCount {
+		return tierCount - tierRank, l3Score, false
+	}
+	return tierCount - tierRank, l3Score, true
+}
+
 // ShouldUpgrade 对比候选决策与已入库编码优先级，依据「跨高档必洗版 / 同档分差 >= UpgradeMinDelta」裁决。
 func ShouldUpgrade(candidate FilterDecision, existingEncoded int, upgradeMinDelta int) bool {
+	return ShouldUpgradeWithTierCount(candidate, existingEncoded, 0, upgradeMinDelta)
+}
+
+// ShouldUpgradeWithTierCount 在已知历史记录编码时总档位数（existingTierCount）的前提下执行洗版裁决，
+// 防止多规则组串联或规则组档位增删后错用单组/新组 TierCount 解码导致反向洗版或误判。
+func ShouldUpgradeWithTierCount(candidate FilterDecision, existingEncoded, existingTierCount, upgradeMinDelta int) bool {
 	if !candidate.Passed {
 		return false
 	}
 	if existingEncoded <= 0 {
 		return true
 	}
-	oldTier, oldScore := DecodePriority(existingEncoded, candidate.TierCount)
-	if candidate.TierIndex < oldTier {
+	candTierCount := candidate.TierCount
+	if candTierCount < 1 {
+		candTierCount = 1
+	}
+	candTierIdx := candidate.TierIndex
+	if candTierIdx < 0 {
+		candTierIdx = 0
+	} else if candTierIdx >= candTierCount {
+		candTierIdx = candTierCount - 1
+	}
+
+	decodeTierCount := candTierCount
+	if existingTierCount > 0 {
+		decodeTierCount = existingTierCount
+	}
+	oldTier, oldScore, valid := DecodePriorityChecked(existingEncoded, decodeTierCount)
+	if !valid {
+		// existingEncoded 超出 decodeTierCount 上界（oldTier < 0）：旧记录来自更大档位空间，保守禁止反向洗版；
+		if oldTier < 0 {
+			return false
+		}
+		// 兼容历史/老测试中 0 < existingEncoded < priorityTierStride（tierRank == 0）的存量基线值：
+		// 将其视作最低档位 (decodeTierCount-1) 与对应 L3 分值参与比较。
+		oldTier = decodeTierCount - 1
+	}
+	if candTierIdx < oldTier {
 		// TierIndex 越小档位越高
 		return true
 	}
-	if candidate.TierIndex > oldTier {
+	if candTierIdx > oldTier {
 		return false
 	}
 	if upgradeMinDelta < 1 {

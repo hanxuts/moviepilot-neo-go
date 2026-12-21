@@ -3,7 +3,9 @@ package api
 import (
 	"crypto/subtle"
 	"encoding/base64"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -226,24 +228,85 @@ func (s *Server) handleOTPDisable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, APIResponse{Success: true})
 }
 
-func resolveRPIDAndOrigin(r *http.Request) (rpID, origin string) {
-	origin = strings.TrimSpace(r.Header.Get("Origin"))
-	host := strings.TrimSpace(r.Host)
-	if idx := strings.LastIndex(host, ":"); idx > 0 {
-		host = host[:idx]
+func extractHostWithoutPort(rawHost string) string {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return ""
 	}
-	rpID = strings.Trim(host, "[]")
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		return strings.ToLower(strings.Trim(parsedHost, "[]"))
+	}
+	return strings.ToLower(strings.Trim(h, "[]"))
+}
+
+func formatHostForOrigin(rawHost string) string {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return "localhost"
+	}
+	// 裸 IPv6（无端口且无方括号）补上方括号，构造合法 URL 源
+	if !strings.HasPrefix(h, "[") && strings.Count(h, ":") >= 2 {
+		if ip := net.ParseIP(h); ip != nil {
+			return "[" + h + "]"
+		}
+	}
+	return h
+}
+
+func (s *Server) resolveRPIDAndOrigin(r *http.Request) (rpID, origin string) {
+	reqHost := strings.TrimSpace(r.Host)
+	rpID = extractHostWithoutPort(reqHost)
 	if rpID == "" {
 		rpID = "localhost"
 	}
-	if origin == "" {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			scheme = "https"
-		}
-		origin = scheme + "://" + r.Host
+
+	reqScheme := "http"
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		reqScheme = "https"
 	}
-	return rpID, origin
+	fallbackOrigin := reqScheme + "://" + formatHostForOrigin(reqHost)
+
+	rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+	if rawOrigin == "" {
+		return rpID, fallbackOrigin
+	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return rpID, fallbackOrigin
+	}
+	originScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if originScheme != "http" && originScheme != "https" {
+		return rpID, fallbackOrigin
+	}
+	normOrigin := originScheme + "://" + u.Host
+
+	// 校验入站 Origin 主机名必须与当前服务 r.Host / X-Forwarded-Host 一致（WebAuthn RP ID 绑定至主机名，
+	// 兼容反代端口映射及本地测试端口）或显式命中 CORS_ALLOW_ORIGINS 可信白名单，
+	// 严禁轻信攻击者伪造的跨站 Origin 写入挑战事务。
+	trusted := false
+	origHost := extractHostWithoutPort(u.Host)
+	if origHost != "" && origHost == rpID {
+		trusted = true
+	}
+	if !trusted {
+		if fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
+			first := strings.TrimSpace(strings.Split(fwdHost, ",")[0])
+			if fHost := extractHostWithoutPort(first); origHost != "" && origHost == fHost {
+				trusted = true
+			}
+		}
+	}
+	if !trusted && s != nil && s.isAllowedCORSOrigin(r, normOrigin) {
+		trusted = true
+	}
+	if !trusted {
+		return rpID, fallbackOrigin
+	}
+	return rpID, normOrigin
+}
+
+func resolveRPIDAndOrigin(r *http.Request) (rpID, origin string) {
+	return (*Server)(nil).resolveRPIDAndOrigin(r)
 }
 
 func (s *Server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +325,7 @@ func (s *Server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePasskeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := PrincipalFromContext(ctx)
-	rpID, origin := resolveRPIDAndOrigin(r)
+	rpID, origin := s.resolveRPIDAndOrigin(r)
 	ch := s.deps.Auth.PasskeyChallenges.Issue("register", p.User.ID, p.User.Name, rpID, origin)
 
 	existing, _ := s.deps.DB.ListPassKeysByUserID(ctx, p.User.ID)
@@ -401,7 +464,8 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handlePasskeyAuthStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	rpID, origin := resolveRPIDAndOrigin(r)
+	clientIP := clientIPFromRequest(r)
+	rpID, origin := s.resolveRPIDAndOrigin(r)
 	var req struct {
 		Username string `json:"username,omitempty"`
 	}
@@ -411,8 +475,26 @@ func (s *Server) handlePasskeyAuthStart(w http.ResponseWriter, r *http.Request) 
 	if targetName == "" {
 		targetName = s.deps.Config.Bootstrap.Superuser
 	}
+	if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+		if allowed, retry := s.deps.Auth.RateLimiter.Check("mfa_passkey_start", clientIP, targetName); !allowed {
+			if s.deps.Logs != nil {
+				s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "Passkey 发起认证被限流拦截",
+					"username", targetName,
+					"client_ip", clientIP,
+					"reason", "rate_limited",
+					"retry_after", retry,
+				)
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeDetailError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+		// 匿名挑战签发入口按请求计数，阻断针对有效用户名的无限刷挑战与内存放大攻击
+		s.deps.Auth.RateLimiter.RecordFailure("mfa_passkey_start", clientIP, targetName)
+	}
+
 	user, err := s.deps.DB.GetUserByName(ctx, targetName)
-	if err != nil || user == nil {
+	if err != nil || user == nil || !user.IsActive {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "未找到可用通行密钥"})
 		return
 	}
@@ -602,6 +684,7 @@ func (s *Server) handlePasskeyAuthFinish(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.deps.Auth.RateLimiter.RecordSuccess("mfa_passkey", user.Name)
+	s.deps.Auth.RateLimiter.RecordSuccess("mfa_passkey_start", user.Name)
 
 	isAdmin := s.deps.Auth.IsCanonicalAdmin(user)
 	level := s.deps.Auth.CurrentAuthLevel(ctx)
@@ -639,6 +722,23 @@ func (s *Server) handlePasskeyAuthFinish(w http.ResponseWriter, r *http.Request)
 func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := PrincipalFromContext(ctx)
+	clientIP := clientIPFromRequest(r)
+	if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+		if allowed, retry := s.deps.Auth.RateLimiter.Check("mfa_passkey_delete", clientIP, p.User.Name); !allowed {
+			if s.deps.Logs != nil {
+				s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "删除 Passkey 设备被防爆破限流拦截",
+					"username", p.User.Name,
+					"client_ip", clientIP,
+					"reason", "rate_limited",
+					"retry_after", retry,
+				)
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeDetailError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+	}
+
 	var req struct {
 		PasskeyID int64  `json:"passkey_id"`
 		ID        int64  `json:"id"`
@@ -653,16 +753,22 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 		pkID = req.ID
 	}
 	if !auth.VerifyPassword(req.Password, p.User.HashedPassword) {
+		if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+			s.deps.Auth.RateLimiter.RecordFailure("mfa_passkey_delete", clientIP, p.User.Name)
+		}
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "删除 Passkey 设备失败：当前密码错误",
 				"username", p.User.Name,
 				"passkey_id", pkID,
-				"client_ip", clientIPFromRequest(r),
+				"client_ip", clientIP,
 				"reason", "invalid_password",
 			)
 		}
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "密码错误"})
 		return
+	}
+	if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+		s.deps.Auth.RateLimiter.RecordSuccess("mfa_passkey_delete", p.User.Name)
 	}
 	deleted, err := s.deps.DB.DeletePassKeyByID(ctx, pkID, p.User.ID)
 	if err != nil {

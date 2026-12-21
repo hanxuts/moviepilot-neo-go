@@ -24,6 +24,7 @@ import {
   FileText,
   FileVideo,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -79,6 +80,67 @@ import { useUIStore } from '@/stores/uiStore'
 import { FileInfoDrawer } from './FileInfoDrawer'
 import { ReorganizeDialog } from './ReorganizeDialog'
 import { ScrapeDialog } from './ScrapeDialog'
+import { StoragePathPickerDialog } from './StoragePathPickerDialog'
+
+interface StorageMoveItemResult {
+  name?: string
+  path?: string
+  fileid?: string
+  status: 'moved' | 'skipped' | 'failed' | 'conflict' | string
+  reason?: string
+  new_path?: string
+}
+
+interface StorageMoveResponse {
+  success?: boolean
+  message?: string
+  detail?: string
+  storage?: string
+  target_path?: string
+  total?: number
+  succeeded?: number
+  skipped?: number
+  failed?: number
+  conflicts?: string[]
+  results?: StorageMoveItemResult[]
+}
+
+interface MoveConflictState {
+  items: FileItem[]
+  storage: string
+  targetPath: string
+  targetFileId: string
+  message: string
+  conflicts: string[]
+}
+
+interface MoveResultModalState {
+  storage: string
+  targetPath: string
+  total: number
+  succeeded: number
+  skipped: number
+  failed: number
+  message: string
+  results: StorageMoveItemResult[]
+}
+
+function isCloudRecycleBinStorage(storageKey: string): boolean {
+  const s = (storageKey || '').trim().toLowerCase()
+  return s === 'u115' || s === 'u139'
+}
+
+function extractApiErrorStatusAndPayload(err: unknown): { status?: number; message: string; payload?: unknown } {
+  if (err && typeof err === 'object') {
+    const obj = err as { status?: number; message?: string; payload?: unknown }
+    return {
+      status: typeof obj.status === 'number' ? obj.status : undefined,
+      message: typeof obj.message === 'string' && obj.message ? obj.message : '操作失败',
+      payload: obj.payload,
+    }
+  }
+  return { message: err instanceof Error ? err.message : '操作失败' }
+}
 
 interface StorageOption {
   type: string
@@ -140,6 +202,43 @@ function parseDefaultPathsMap(raw: unknown): Record<string, string> {
     }
   }
   return out
+}
+
+function normalizeDirectoryPath(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim().replace(/\\/g, '/')
+  if (!trimmed) return ''
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const clean = withSlash.length > 1 ? withSlash.replace(/\/+$/, '') || '/' : '/'
+  return clean === '/' ? '' : clean
+}
+
+/**
+ * 从「目录设置（Directories）」中提取首个本地媒体根路径（优先 library_path，其次 download_path），
+ * 用于本地存储未配置默认打开目录时自动定位，避免每次落入宿主根目录 `/`。
+ */
+function resolveFirstLocalMediaDirectory(raw: unknown): string {
+  const payload = unwrapSettingPayload(raw)
+  if (!Array.isArray(payload)) return ''
+  let firstDownloadPath = ''
+  for (const item of payload) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const dlStorage = typeof rec.storage === 'string' && rec.storage.trim() ? rec.storage.trim().toLowerCase() : 'local'
+    const libStorage =
+      typeof rec.library_storage === 'string' && rec.library_storage.trim()
+        ? rec.library_storage.trim().toLowerCase()
+        : dlStorage
+    if (libStorage === 'local') {
+      const libPath = normalizeDirectoryPath(rec.library_path)
+      if (libPath) return libPath
+    }
+    if (!firstDownloadPath && dlStorage === 'local') {
+      const dlPath = normalizeDirectoryPath(rec.download_path)
+      if (dlPath) firstDownloadPath = dlPath
+    }
+  }
+  return firstDownloadPath
 }
 
 function extractQuickDirectories(raw: unknown, currentStorage: string): QuickDirectoryEntry[] {
@@ -362,6 +461,8 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
     () => initialQuery.path || loadDefaultPath(initialQuery.storage || 'local') || '/',
   )
   const explicitQueryPathRef = useRef<boolean>(Boolean(initialQuery.path))
+  const userNavigatedRef = useRef<boolean>(false)
+  const localFallbackAppliedRef = useRef<boolean>(false)
   const lastAppliedQueryRef = useRef<string>(querySearch)
   const [currentFileId, setCurrentFileId] = useState<string>('')
   const pathFileIdMapRef = useRef<Record<string, string>>({})
@@ -419,6 +520,8 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   })
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({ '/': true })
   const [treeCache, setTreeCache] = useState<Record<string, TreeNodeState>>({})
+  const inFlightDirRequestsRef = useRef<Map<string, Promise<FileItem[]>>>(new Map())
+  const inFlightTreeNodesRef = useRef<Set<string>>(new Set())
   const treeContainerRef = useRef<HTMLDivElement | null>(null)
   const draggingTreeRef = useRef<{ startX: number; startW: number; pointerId: number } | null>(null)
   const breadcrumbScrollRef = useRef<HTMLDivElement | null>(null)
@@ -434,15 +537,24 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [newDirName, setNewDirName] = useState('')
 
-  // 重命名弹窗（含自动识别推荐名与目录内文件递归自动重命名）
+  // 重命名弹窗（含自动识别推荐名、同名冲突内联提示与目录内文件递归自动重命名）
   const [renameTarget, setRenameTarget] = useState<FileItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renameRecursive, setRenameRecursive] = useState(false)
+  const [renameError, setRenameError] = useState('')
   const [autoNaming, setAutoNaming] = useState(false)
 
   useEffect(() => {
     setRenameRecursive(false)
+    setRenameError('')
   }, [renameTarget])
+
+  // 移动弹窗（目录选择 + 同名冲突决策 + 逐项结果明细）
+  const [moveTargets, setMoveTargets] = useState<FileItem[]>([])
+  const [movePickerOpen, setMovePickerOpen] = useState(false)
+  const [moveRunning, setMoveRunning] = useState(false)
+  const [moveConflict, setMoveConflict] = useState<MoveConflictState | null>(null)
+  const [moveResultModal, setMoveResultModal] = useState<MoveResultModalState | null>(null)
 
   // 删除确认、实时进度、可中止与逐项结果汇总弹窗
   const [deleteTargets, setDeleteTargets] = useState<FileItem[]>([])
@@ -530,19 +642,34 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
     staleTime: 60_000,
   })
 
+  const firstLocalMediaDir = useMemo(() => resolveFirstLocalMediaDirectory(directoriesQ.data), [directoriesQ.data])
+
   useEffect(() => {
     if (!defaultPathsQ.data) return
     setRemoteDefaultPaths(defaultPathsQ.data)
     const remoteForCurrent = defaultPathsQ.data[storage]
     if (remoteForCurrent) {
+      const hadLocalDefault = Boolean(loadDefaultPath(storage))
       saveDefaultPath(storage, remoteForCurrent)
       setDefaultPathDraft(remoteForCurrent)
-      if (!remoteDefaultAppliedRef.current && !explicitQueryPathRef.current && currentPath === '/' && !loadDefaultPath(storage)) {
+      if (!remoteDefaultAppliedRef.current && !explicitQueryPathRef.current && !userNavigatedRef.current && currentPath === '/' && !hadLocalDefault) {
         setCurrentPath(remoteForCurrent)
       }
     }
     remoteDefaultAppliedRef.current = true
   }, [defaultPathsQ.data, storage, currentPath])
+
+  // 本地存储未配置默认打开目录时，若「目录设置」已有本地媒体/下载目录，首次自动定位首个本地根路径（面包屑仍可随时回退 `/`）
+  useEffect(() => {
+    if (storage !== 'local') return
+    if (explicitQueryPathRef.current || userNavigatedRef.current || localFallbackAppliedRef.current) return
+    if (currentPath !== '/') return
+    if (!defaultPathsQ.isFetched) return
+    if (loadDefaultPath('local') || defaultPathsQ.data?.local) return
+    if (!firstLocalMediaDir) return
+    localFallbackAppliedRef.current = true
+    setCurrentPath(firstLocalMediaDir)
+  }, [storage, currentPath, defaultPathsQ.isFetched, defaultPathsQ.data, firstLocalMediaDir])
 
   const persistDefaultPathRemote = async (targetStorageKey: string, nextPath: string) => {
     const trimmed = nextPath.trim()
@@ -589,36 +716,85 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
 
   const currentStorageMeta = storageOptions.find(s => s.type === storage) || storageOptions[0]
 
-  const fetchDirList = useCallback(async (st: string, path: string, fileid?: string): Promise<FileItem[]> => {
-    const resolvedFileId = (fileid ?? pathFileIdMapRef.current[`${st}:${path}`] ?? '').trim()
-    const payload: Record<string, unknown> = {
-      storage: st,
-      type: 'dir',
-      name: path.split('/').filter(Boolean).pop() || '/',
-      path,
-    }
-    if (resolvedFileId) {
-      payload.fileid = resolvedFileId
-    }
-    const res = await api.post<FileItem[] | { success?: boolean; message?: string; data?: FileItem[] }>(
-      'storage/list',
-      payload,
-    )
-    if (res && !Array.isArray(res) && res.success === false) {
-      throw new Error(res.message || '读取目录列表失败')
-    }
-    const items = Array.isArray(res) ? res : res?.data || []
-    for (const item of items) {
-      if (item.type === 'dir' && item.path && item.fileid) {
-        pathFileIdMapRef.current[`${st}:${item.path}`] = String(item.fileid)
+  const fetchDirList = useCallback(
+    async (st: string, path: string, fileid?: string, force = false): Promise<FileItem[]> => {
+      const dedupKey = `${st}:${path}`
+      if (!force) {
+        const pending = inFlightDirRequestsRef.current.get(dedupKey)
+        if (pending) return pending
       }
-    }
-    return items
-  }, [])
+      const resolvedFileId = (fileid ?? pathFileIdMapRef.current[`${st}:${path}`] ?? '').trim()
+      const payload: Record<string, unknown> = {
+        storage: st,
+        type: 'dir',
+        name: path.split('/').filter(Boolean).pop() || '/',
+        path,
+      }
+      if (resolvedFileId) {
+        payload.fileid = resolvedFileId
+      }
+      const reqPromise = (async () => {
+        const res = await api.post<FileItem[] | { success?: boolean; message?: string; data?: FileItem[] }>(
+          'storage/list',
+          payload,
+        )
+        if (res && !Array.isArray(res) && res.success === false) {
+          throw new Error(res.message || '读取目录列表失败')
+        }
+        const items = Array.isArray(res) ? res : res?.data || []
+        for (const item of items) {
+          if (item.type === 'dir' && item.path && item.fileid) {
+            pathFileIdMapRef.current[`${st}:${item.path}`] = String(item.fileid)
+          }
+        }
+        return items
+      })()
+      inFlightDirRequestsRef.current.set(dedupKey, reqPromise)
+      try {
+        return await reqPromise
+      } finally {
+        if (inFlightDirRequestsRef.current.get(dedupKey) === reqPromise) {
+          inFlightDirRequestsRef.current.delete(dedupKey)
+        }
+      }
+    },
+    [],
+  )
+
+  // 首次进入且未显式指定路径或本地默认路径时：
+  // 1. 等待远端默认路径/目录设置首次落定；
+  // 2. 若即将由 effect 自动重定向到远端默认路径或首个本地媒体目录，也在该过渡帧暂缓，避免抢跑发一次 `/` 再瞬切子目录导致 `/` 双发。
+  const hasLocalStoredDefault = Boolean(loadDefaultPath(storage))
+  const pendingRemoteRedirect =
+    !remoteDefaultAppliedRef.current &&
+    !explicitQueryPathRef.current &&
+    !userNavigatedRef.current &&
+    currentPath === '/' &&
+    !hasLocalStoredDefault &&
+    Boolean(defaultPathsQ.data?.[storage])
+  const pendingLocalFallbackRedirect =
+    storage === 'local' &&
+    !explicitQueryPathRef.current &&
+    !userNavigatedRef.current &&
+    !localFallbackAppliedRef.current &&
+    currentPath === '/' &&
+    defaultPathsQ.isFetched &&
+    !hasLocalStoredDefault &&
+    !defaultPathsQ.data?.local &&
+    Boolean(firstLocalMediaDir)
+  const waitingInitialPathResolve =
+    (!explicitQueryPathRef.current &&
+      !userNavigatedRef.current &&
+      currentPath === '/' &&
+      !hasLocalStoredDefault &&
+      (!defaultPathsQ.isFetched || (storage === 'local' && !directoriesQ.isFetched))) ||
+    pendingRemoteRedirect ||
+    pendingLocalFallbackRedirect
 
   const listQ = useQuery({
     queryKey: ['storage', 'list', storage, currentPath, currentFileId],
     queryFn: () => fetchDirList(storage, currentPath, currentFileId || undefined),
+    enabled: !waitingInitialPathResolve,
     placeholderData: keepPreviousData,
     staleTime: 15_000,
   })
@@ -643,34 +819,52 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
     }))
   }, [listQ.data, listQ.isPlaceholderData, storage, currentPath])
 
-  // 首次打开目录树时加载根目录子节点
+  // 目录树节点加载：用同步 Ref 护栏（inFlightTreeNodesRef + inFlightDirRequestsRef）阻断同帧并发重复请求
   const loadTreeNode = useCallback(
-    async (path: string, fileid?: string) => {
+    async (path: string, fileid?: string, force = false) => {
       const key = `${storage}:${path}`
-      setTreeCache(prev => {
-        if (prev[key]?.loading) return prev
-        return { ...prev, [key]: { dirs: prev[key]?.dirs || [], loaded: Boolean(prev[key]?.loaded), loading: true } }
-      })
+      if (!force && inFlightTreeNodesRef.current.has(key)) return
+      inFlightTreeNodesRef.current.add(key)
+      setTreeCache(prev => ({
+        ...prev,
+        [key]: { dirs: prev[key]?.dirs || [], loaded: Boolean(prev[key]?.loaded), loading: true },
+      }))
       try {
-        const items = await fetchDirList(storage, path, fileid)
+        const items = await fetchDirList(storage, path, fileid, force)
         const dirs = items.filter(i => i.type === 'dir').sort((a, b) => a.name.localeCompare(b.name))
         setTreeCache(prev => ({ ...prev, [key]: { dirs, loaded: true, loading: false } }))
       } catch {
         setTreeCache(prev => ({ ...prev, [key]: { dirs: [], loaded: true, loading: false } }))
+      } finally {
+        inFlightTreeNodesRef.current.delete(key)
       }
     },
     [storage, fetchDirList],
   )
 
   useEffect(() => {
-    if (treeOpen && !treeCache[`${storage}:/`]?.loaded && !treeCache[`${storage}:/`]?.loading) {
-      void loadTreeNode('/')
-    }
-  }, [treeOpen, storage, treeCache, loadTreeNode])
+    if (waitingInitialPathResolve) return
+    if (!treeOpen) return
+    const rootKey = `${storage}:/`
+    if (treeCache[rootKey]?.loaded || treeCache[rootKey]?.loading || inFlightTreeNodesRef.current.has(rootKey)) return
+    // 当前右侧正在拉取根目录 `/` 时，直接复用 listQ 的结果写入 treeCache，不重复发 tree 请求
+    if (currentPath === '/' && (listQ.isFetching || Boolean(listQ.data && !listQ.isPlaceholderData))) return
+    void loadTreeNode('/')
+  }, [
+    waitingInitialPathResolve,
+    treeOpen,
+    storage,
+    currentPath,
+    listQ.isFetching,
+    listQ.data,
+    listQ.isPlaceholderData,
+    treeCache,
+    loadTreeNode,
+  ])
 
   // 当右侧导航进入深层子目录时，自动展开并按需加载左侧目录树的全部祖先路径，确保左右高亮同步
   useEffect(() => {
-    if (!treeOpen) return
+    if (waitingInitialPathResolve || !treeOpen) return
     const parts = currentPath.split('/').filter(Boolean)
     if (parts.length === 0) return
     const ancestors: string[] = ['/']
@@ -691,12 +885,13 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
       return changed ? next : prev
     })
     for (const p of ancestors.slice(0, -1)) {
-      const state = treeCache[`${storage}:${p}`]
-      if (!state?.loaded && !state?.loading) {
+      const nodeKey = `${storage}:${p}`
+      const state = treeCache[nodeKey]
+      if (!state?.loaded && !state?.loading && !inFlightTreeNodesRef.current.has(nodeKey)) {
         void loadTreeNode(p)
       }
     }
-  }, [treeOpen, storage, currentPath, treeCache, loadTreeNode])
+  }, [waitingInitialPathResolve, treeOpen, storage, currentPath, treeCache, loadTreeNode])
 
   // 持久化目录树开关与宽度
   useEffect(() => {
@@ -762,6 +957,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   }, [currentPath, editingPath])
 
   const navigateTo = (path: string, fileid?: string) => {
+    userNavigatedRef.current = true
     const normalized = path.trim() || '/'
     const resolvedId =
       normalized === '/'
@@ -778,9 +974,11 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   }
 
   const switchStorage = (nextStorage: string) => {
+    userNavigatedRef.current = false
     setStorage(nextStorage)
-    const defPath = remoteDefaultPaths[nextStorage] || loadDefaultPath(nextStorage) || '/'
-    setDefaultPathDraft(remoteDefaultPaths[nextStorage] || loadDefaultPath(nextStorage))
+    const configuredDefault = remoteDefaultPaths[nextStorage] || loadDefaultPath(nextStorage)
+    const defPath = configuredDefault || (nextStorage === 'local' ? firstLocalMediaDir : '') || '/'
+    setDefaultPathDraft(configuredDefault)
     setCurrentPath(defPath)
     setCurrentFileId('')
     setSelectedPaths({})
@@ -899,20 +1097,134 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
     onSuccess: ({ res, target }) => {
       const errMsg = getApiFailureMessage(res, '重命名失败')
       if (errMsg) {
+        setRenameError(errMsg)
         toast.error(errMsg)
         return
       }
       toast.success('重命名成功')
       setRenameTarget(null)
       setRenameDraft('')
+      setRenameError('')
       if (target.path) {
         const targetStorage = (target.storage || storage || 'local').toLowerCase()
         syncTreeCacheAfterPathsMutated(targetStorage, [target.path])
       }
       void queryClient.invalidateQueries({ queryKey: ['storage', 'list', storage, currentPath] })
     },
-    onError: err => toast.error(err instanceof Error ? err.message : '重命名失败'),
+    onError: err => {
+      const { status, message } = extractApiErrorStatusAndPayload(err)
+      const displayMsg = status === 409 ? message || '目标目录已存在同名文件或文件夹，请更换名称' : message || '重命名失败'
+      setRenameError(displayMsg)
+      toast.error(displayMsg)
+    },
   })
+
+  const openMoveDialog = (targets: FileItem[]) => {
+    if (targets.length === 0) return
+    setMoveTargets(targets)
+    setMoveConflict(null)
+    setMovePickerOpen(true)
+  }
+
+  const executeMove = async (
+    items: FileItem[],
+    destPath: string,
+    destFileId: string | undefined,
+    onConflict: 'error' | 'skip',
+  ) => {
+    if (moveRunning || items.length === 0) return
+    const targetStorage = (items[0]?.storage || storage || 'local').toLowerCase()
+    setMoveRunning(true)
+    try {
+      const res = await api.post<StorageMoveResponse>('storage/move', {
+        storage: targetStorage,
+        items: items.map(it => ({
+          storage: it.storage || targetStorage,
+          path: it.path,
+          fileid: it.fileid || '',
+          type: it.type,
+          name: it.name,
+        })),
+        target_path: destPath,
+        target_fileid: destFileId || '',
+        on_conflict: onConflict,
+      })
+      if (!mountedRef.current) return
+      const results = Array.isArray(res?.results) ? res.results : []
+      const succeeded = typeof res?.succeeded === 'number' ? res.succeeded : res?.success === false ? 0 : items.length
+      const skipped = typeof res?.skipped === 'number' ? res.skipped : 0
+      const failed = typeof res?.failed === 'number' ? res.failed : res?.success === false ? items.length : 0
+      const total = typeof res?.total === 'number' ? res.total : items.length
+      const summaryMsg = res?.message || (failed === 0 ? '移动成功' : '移动失败')
+
+      setMoveConflict(null)
+      setMoveTargets([])
+      setSelectedPaths({})
+
+      const mutatedPaths: string[] = []
+      for (const it of items) {
+        if (it.path) mutatedPaths.push(it.path)
+      }
+      if (destPath) mutatedPaths.push(destPath)
+      syncTreeCacheAfterPathsMutated(targetStorage, mutatedPaths)
+      void queryClient.invalidateQueries({ queryKey: ['storage', 'list', targetStorage, currentPath] })
+      if (destPath && destPath !== currentPath) {
+        void queryClient.invalidateQueries({ queryKey: ['storage', 'list', targetStorage, destPath] })
+      }
+
+      if (items.length === 1 && skipped === 0 && failed === 0) {
+        toast.success(`已移动到 ${destPath}`)
+        return
+      }
+      if (failed === 0 && skipped === 0) {
+        toast.success(summaryMsg)
+      } else if (failed > 0) {
+        toast.error(summaryMsg)
+      } else {
+        toast.info(summaryMsg)
+      }
+      setMoveResultModal({
+        storage: targetStorage,
+        targetPath: destPath,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        message: summaryMsg,
+        results,
+      })
+    } catch (err) {
+      if (!mountedRef.current) return
+      const { status, message, payload } = extractApiErrorStatusAndPayload(err)
+      if (status === 409) {
+        const body = (payload && typeof payload === 'object' ? payload : {}) as StorageMoveResponse
+        const conflictsFromBody = Array.isArray(body.conflicts)
+          ? body.conflicts.filter((c): c is string => typeof c === 'string' && c.length > 0)
+          : []
+        const conflictsFromResults = Array.isArray(body.results)
+          ? body.results
+              .filter(r => r.status === 'conflict' || r.status === 'skipped')
+              .map(r => r.name || r.path || '')
+              .filter(Boolean)
+          : []
+        const conflictNames = conflictsFromBody.length > 0 ? conflictsFromBody : conflictsFromResults
+        setMoveConflict({
+          items,
+          storage: targetStorage,
+          targetPath: destPath,
+          targetFileId: destFileId || '',
+          message: body.message || body.detail || message || '目标目录已存在同名项',
+          conflicts: conflictNames,
+        })
+        return
+      }
+      toast.error(message || '移动失败')
+    } finally {
+      if (mountedRef.current) {
+        setMoveRunning(false)
+      }
+    }
+  }
 
   const canSubmitRename =
     Boolean(renameTarget) &&
@@ -1051,6 +1363,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
       void queryClient.invalidateQueries({ queryKey: ['storage', 'list', storage, currentPath] })
     }
 
+    const isCloudDelete = isCloudRecycleBinStorage(items[0]?.storage || storage || 'local')
     const showSummary = items.length > 1 || failCount > 0 || cancelledCount > 0
     if (showSummary) {
       setDeleteOutcomes(outcomes)
@@ -1063,12 +1376,12 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             : firstError || '删除失败',
         )
       } else {
-        toast.success(`已删除 ${okCount} 项`)
+        toast.success(isCloudDelete ? `已移入回收站 ${okCount} 项` : `已删除 ${okCount} 项`)
       }
       return
     }
 
-    toast.success(`已删除 ${okCount} 项`)
+    toast.success(isCloudDelete ? `已移入回收站 ${okCount} 项` : `已删除 ${okCount} 项`)
     setDeleteTargets([])
     setDeleteProgress(null)
     setDeleteOutcomes(null)
@@ -1702,6 +2015,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       <Wand2 className="h-3 w-3" />
                       批量整理
                     </Button>
+                    <Button size="xs" variant="secondary" disabled={moveRunning} onClick={() => openMoveDialog(selectedArray)}>
+                      <FolderInput className="h-3 w-3" />
+                      移动
+                    </Button>
                     <span className="mx-0.5 h-4 w-px bg-[var(--mp-hairline)]" aria-hidden="true" />
                     <Button size="xs" variant="danger" onClick={() => openDeleteDialog(selectedArray)}>
                       <Trash2 className="h-3 w-3" />
@@ -1822,7 +2139,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                   <span>目录结构</span>
                   <button
                     type="button"
-                    onClick={() => void loadTreeNode('/')}
+                    onClick={() => void loadTreeNode('/', undefined, true)}
                     title="刷新目录树"
                     aria-label="刷新目录树"
                     className="mp-touch-target h-6 w-6 rounded-md inline-flex items-center justify-center hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] cursor-pointer"
@@ -1965,7 +2282,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 {sortBy === 'time' &&
                   (sortAsc ? <ArrowUp className="h-3 w-3 shrink-0" /> : <ArrowDown className="h-3 w-3 shrink-0" />)}
               </button>
-              <div className="w-[124px] text-right shrink-0">操作</div>
+              <div className="w-[152px] text-right shrink-0">操作</div>
             </div>
 
             {/* 文件列表内容舞台（桌面端独立滚动，移动端走主页面滚动流避免双层滚动） */}
@@ -2161,10 +2478,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                           {compactTime}
                         </div>
 
-                        {/* 桌面行右操作：手动整理 / 识别媒体 / 重命名 + 「更多」菜单（含原地刮削与删除） */}
+                        {/* 桌面行右操作：手动整理 / 识别媒体 / 重命名 / 移动 + 「更多」菜单（含原地刮削与删除） */}
                         <div
                           className={cn(
-                            'hidden sm:flex w-[124px] items-center justify-end gap-0.5 shrink-0 opacity-100 [@media(hover:hover)]:opacity-65 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100 transition-opacity duration-150',
+                            'hidden sm:flex w-[152px] items-center justify-end gap-0.5 shrink-0 opacity-100 [@media(hover:hover)]:opacity-65 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100 transition-opacity duration-150',
                             infoActive && '[@media(hover:hover)]:opacity-100',
                           )}
                         >
@@ -2198,6 +2515,15 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                             aria-label={`重命名 ${item.name}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            onClick={() => openMoveDialog([item])}
+                            title={privacyMode ? '移动到' : `移动 ${item.name}`}
+                            aria-label={`移动 ${item.name}`}
+                          >
+                            <FolderInput className="h-3.5 w-3.5" />
                           </Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
@@ -2249,6 +2575,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                               >
                                 <Pencil />
                                 重命名
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => openMoveDialog([item])}>
+                                <FolderInput />
+                                移动到…
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               {renderActionItems(secondaryActions)}
@@ -2319,6 +2649,16 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             >
               <Wand2 className="h-3.5 w-3.5" />
               整理
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-10 px-2.5"
+              disabled={selectedArray.length === 0 || moveRunning}
+              onClick={() => openMoveDialog(selectedArray)}
+            >
+              <FolderInput className="h-3.5 w-3.5" />
+              移动
             </Button>
             <span className="mx-1 h-5 w-px bg-[var(--border-hairline)] shrink-0" aria-hidden="true" />
             <Button
@@ -2403,7 +2743,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 id={`${idPrefix}-rename-draft`}
                 autoFocus
                 value={renameDraft}
-                onChange={e => setRenameDraft(e.target.value)}
+                onChange={e => {
+                  setRenameDraft(e.target.value)
+                  if (renameError) setRenameError('')
+                }}
                 className="mp-privacy"
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
@@ -2412,6 +2755,15 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                   }
                 }}
               />
+              {renameError && (
+                <div
+                  role="alert"
+                  className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--status-err)]/30 bg-[var(--status-err-soft)] px-3 py-2 text-xs text-[var(--status-err)]"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0 break-words">{renameError}</span>
+                </div>
+              )}
             </div>
             {renameTarget?.type === 'dir' && (
               <label
@@ -2465,11 +2817,17 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
         </DialogContent>
       </Dialog>
 
-      {/* 永久删除二次确认 / 实时进度 / 可中止 / 逐项汇总弹窗 */}
+      {/* 删除二次确认（区分网盘移入回收站 vs 本地永久删除）/ 实时进度 / 可中止 / 逐项汇总弹窗 */}
       {(() => {
         const dirCount = deleteTargets.filter(t => t.type === 'dir').length
         const targetStorageKey = (deleteTargets[0]?.storage || storage || 'local').toLowerCase()
-        const storageLabel = targetStorageKey === 'u115' ? '115 网盘' : currentStorageMeta.name
+        const isCloudRecycle = isCloudRecycleBinStorage(targetStorageKey)
+        const storageLabel =
+          targetStorageKey === 'u115'
+            ? '115 网盘'
+            : targetStorageKey === 'u139'
+              ? '中国移动云盘'
+              : currentStorageMeta.name
         const previewPaths = deleteTargets
           .slice(0, 3)
           .map(t => t.path)
@@ -2481,8 +2839,11 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
           deleteProgress && deleteProgress.total > 0
             ? Math.round((deleteProgress.done / deleteProgress.total) * 100)
             : 0
-        const confirmBtnLabel =
-          deleteTargets.length === 1
+        const confirmBtnLabel = isCloudRecycle
+          ? deleteTargets.length === 1
+            ? '移入回收站'
+            : `移入回收站 (${deleteTargets.length} 项)`
+          : deleteTargets.length === 1
             ? dirCount > 0
               ? '确认删除目录'
               : '确认删除'
@@ -2497,7 +2858,12 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               <DialogHeader className="flex items-start gap-3">
                 <span
                   aria-hidden="true"
-                  className="mt-0.5 h-8 w-8 shrink-0 rounded-full bg-[var(--status-err-soft)] text-[var(--status-err)] flex items-center justify-center"
+                  className={cn(
+                    'mt-0.5 h-8 w-8 shrink-0 rounded-full flex items-center justify-center',
+                    isCloudRecycle
+                      ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                      : 'bg-[var(--status-err-soft)] text-[var(--status-err)]',
+                  )}
                 >
                   <AlertTriangle className="h-4 w-4" />
                 </span>
@@ -2506,11 +2872,19 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     {deleteOutcomes ? (
                       '删除任务结果'
                     ) : deleteRunning ? (
-                      '正在永久删除…'
+                      isCloudRecycle ? '正在移入回收站…' : '正在永久删除…'
                     ) : deleteTargets.length === 1 ? (
-                      <>
-                        永久删除「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
-                      </>
+                      isCloudRecycle ? (
+                        <>
+                          移入回收站「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
+                        </>
+                      ) : (
+                        <>
+                          永久删除「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
+                        </>
+                      )
+                    ) : isCloudRecycle ? (
+                      `将所选 ${deleteTargets.length} 项移入回收站？`
                     ) : (
                       `永久删除所选 ${deleteTargets.length} 项？`
                     )}
@@ -2519,10 +2893,14 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     {deleteOutcomes
                       ? `来自「${storageLabel}」的删除任务已结束，请核对以下逐项结果。`
                       : deleteRunning
-                        ? `正在从「${storageLabel}」逐项删除，可随时停止剩余任务。`
-                        : dirCount > 0
-                          ? `将从「${storageLabel}」永久删除所选内容（含文件夹及子项），无法恢复。`
-                          : `将从「${storageLabel}」直接永久删除所选内容，无法恢复。`}
+                        ? isCloudRecycle
+                          ? `正在将「${storageLabel}」条目逐项移入回收站，可随时停止剩余任务。`
+                          : `正在从「${storageLabel}」逐项删除，可随时停止剩余任务。`
+                        : isCloudRecycle
+                          ? `将把所选内容从「${storageLabel}」移入网盘回收站（可在网盘回收站恢复）。`
+                          : dirCount > 0
+                            ? `将从「${storageLabel}」永久删除所选内容（含文件夹及子项），无法恢复。`
+                            : `将从「${storageLabel}」直接永久删除所选内容，无法恢复。`}
                   </DialogDescription>
                 </div>
               </DialogHeader>
@@ -2598,7 +2976,9 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                                 )}
                               >
                                 {entry.status === 'ok'
-                                  ? '已永久删除'
+                                  ? isCloudRecycle
+                                    ? '已移入网盘回收站'
+                                    : '已永久删除'
                                   : entry.message || (entry.status === 'fail' ? '删除失败' : '已手动停止')}
                               </div>
                             </div>
@@ -2607,11 +2987,21 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       </div>
                     </div>
                   ) : (
-                    <div className="mp-well px-3 py-2 text-xs text-[var(--fg-secondary)] break-all">
-                      <span className="font-mono text-[var(--fg-primary)] mp-privacy">{previewPaths}</span>
-                      {deleteTargets.length > 3 ? (
-                        <span className="tabular-nums">{` 等 ${deleteTargets.length} 项`}</span>
-                      ) : null}
+                    <div className="space-y-2">
+                      {dirCount > 0 && (
+                        <div className="flex items-start gap-2 rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-3 py-2 text-xs text-[var(--status-warn)]">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            所选包含 <strong>{dirCount}</strong> 个文件夹，将连同其全部子项一并{isCloudRecycle ? '移入网盘回收站' : '永久删除'}。
+                          </span>
+                        </div>
+                      )}
+                      <div className="mp-well px-3 py-2 text-xs text-[var(--fg-secondary)] break-all">
+                        <span className="font-mono text-[var(--fg-primary)] mp-privacy">{previewPaths}</span>
+                        {deleteTargets.length > 3 ? (
+                          <span className="tabular-nums">{` 等 ${deleteTargets.length} 项`}</span>
+                        ) : null}
+                      </div>
                     </div>
                   )}
                 </DialogBody>
@@ -2901,6 +3291,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
           setRenameTarget(it)
           setRenameDraft(it.name)
         }}
+        onMove={it => {
+          setInfoTarget(null)
+          openMoveDialog([it])
+        }}
         onDownload={it => void handleDownloadFile(it)}
         onDelete={it => {
           setInfoTarget(null)
@@ -3017,6 +3411,235 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               ))}
             </div>
           </DialogBody>
+        </DialogContent>
+      </Dialog>
+
+      {/* 移动目标目录选择弹窗（单元素 storageOptions 锁定当前存储，严禁跨存储选择） */}
+      {(() => {
+        const moveStorageKey = (moveTargets[0]?.storage || storage || 'local').toLowerCase()
+        const moveStorageLabel =
+          storageOptions.find(s => s.type === moveStorageKey)?.name ||
+          (moveStorageKey === 'u115' ? '115 网盘' : moveStorageKey === 'u139' ? '中国移动云盘' : currentStorageMeta.name)
+        const moveTitle =
+          moveTargets.length === 1
+            ? privacyMode
+              ? '移动所选条目'
+              : `移动「${moveTargets[0].name}」`
+            : `移动所选 ${moveTargets.length} 项`
+        return (
+          <StoragePathPickerDialog
+            open={movePickerOpen && moveTargets.length > 0}
+            onOpenChange={open => {
+              setMovePickerOpen(open)
+              if (!open && !moveRunning && !moveConflict) {
+                setMoveTargets([])
+              }
+            }}
+            storage={moveStorageKey}
+            initialPath={currentPath}
+            storageOptions={[{ value: moveStorageKey, label: moveStorageLabel }]}
+            presets={dynamicQuickDirs.map(sc => ({
+              label: sc.label,
+              value: sc.path,
+              storage: moveStorageKey,
+            }))}
+            title={moveTitle}
+            description={`在「${moveStorageLabel}」内选择目标目录，不支持跨存储移动。`}
+            allowClear={false}
+            onSelect={selected => {
+              const snapshot = [...moveTargets]
+              setMovePickerOpen(false)
+              void executeMove(snapshot, selected.path, selected.fileid, 'error')
+            }}
+          />
+        )
+      })()}
+
+      {/* 移动同名冲突决策弹窗（409 冲突清单 + 批量跳过续移） */}
+      {(() => {
+        const conflictCount = moveConflict ? moveConflict.conflicts.length : 0
+        const totalCount = moveConflict ? moveConflict.items.length : 0
+        const remainingCount = Math.max(0, totalCount - conflictCount)
+        const canSkipAndContinue = Boolean(moveConflict) && totalCount > 1 && remainingCount > 0
+        return (
+          <Dialog
+            open={Boolean(moveConflict)}
+            onOpenChange={open => {
+              if (!open && !moveRunning) {
+                setMoveConflict(null)
+                setMoveTargets([])
+              }
+            }}
+          >
+            <DialogContent size="sm" role="alertdialog" hideClose={moveRunning}>
+              <DialogHeader className="flex items-start gap-3">
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 h-8 w-8 shrink-0 rounded-full bg-[var(--status-warn-soft)] text-[var(--status-warn)] flex items-center justify-center"
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <DialogTitle>目标目录存在同名冲突</DialogTitle>
+                  <DialogDescription className="text-[13px] text-[var(--fg-secondary)] leading-5">
+                    {moveConflict?.message || '目标目录已存在同名文件或文件夹，默认已取消移动以防覆盖。'}
+                  </DialogDescription>
+                </div>
+              </DialogHeader>
+              {moveConflict && (
+                <DialogBody className="space-y-3">
+                  <div className="mp-well px-3 py-2 text-xs text-[var(--fg-secondary)]">
+                    <span className="text-[var(--fg-muted)]">目标目录：</span>
+                    <span className="font-mono text-[var(--fg-primary)] break-all mp-privacy">
+                      {moveConflict.targetPath}
+                    </span>
+                  </div>
+                  {moveConflict.conflicts.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="mp-text-ui font-medium text-[var(--fg-muted)]">
+                        冲突项清单（共 {moveConflict.conflicts.length} 项）
+                      </div>
+                      <ul
+                        aria-label="同名冲突项"
+                        className="mp-well p-2 max-h-44 overflow-y-auto divide-y divide-[var(--mp-hairline)] text-xs"
+                      >
+                        {moveConflict.conflicts.map((name, idx) => (
+                          <li key={`${name}-${idx}`} className="py-1 px-1 font-mono text-[var(--fg-primary)] break-all mp-privacy">
+                            {name}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </DialogBody>
+              )}
+              <DialogFooter>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={moveRunning}
+                  onClick={() => {
+                    setMoveConflict(null)
+                    setMoveTargets([])
+                  }}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={moveRunning}
+                  onClick={() => {
+                    if (!moveConflict) return
+                    const items = moveConflict.items
+                    setMoveConflict(null)
+                    setMoveTargets(items)
+                    setMovePickerOpen(true)
+                  }}
+                >
+                  重选目录
+                </Button>
+                {canSkipAndContinue && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={moveRunning}
+                    onClick={() => {
+                      if (!moveConflict) return
+                      void executeMove(
+                        moveConflict.items,
+                        moveConflict.targetPath,
+                        moveConflict.targetFileId,
+                        'skip',
+                      )
+                    }}
+                  >
+                    跳过冲突项继续移动其余 {remainingCount} 项
+                  </Button>
+                )}
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )
+      })()}
+
+      {/* 批量移动 / 跳过 / 失败逐项结果明细弹窗 */}
+      <Dialog
+        open={Boolean(moveResultModal)}
+        onOpenChange={open => {
+          if (!open) setMoveResultModal(null)
+        }}
+      >
+        <DialogContent size="sm">
+          <DialogHeader>
+            <DialogTitle>移动任务结果</DialogTitle>
+            <DialogDescription className="text-[13px] text-[var(--fg-secondary)] leading-5">
+              {moveResultModal ? (
+                <>
+                  目标目录：<span className="font-mono mp-privacy">{moveResultModal.targetPath}</span>
+                </>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          {moveResultModal && (
+            <DialogBody className="space-y-3">
+              <div className="mp-well px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--fg-secondary)] tabular-nums">
+                  已移动 <strong className="text-[var(--status-ok)]">{moveResultModal.succeeded}</strong> 项
+                  {moveResultModal.skipped > 0 ? (
+                    <>
+                      {' '}· 已跳过 <strong className="text-[var(--status-warn)]">{moveResultModal.skipped}</strong> 项
+                    </>
+                  ) : null}
+                  {moveResultModal.failed > 0 ? (
+                    <>
+                      {' '}· 失败 <strong className="text-[var(--status-err)]">{moveResultModal.failed}</strong> 项
+                    </>
+                  ) : null}
+                </span>
+                <Badge tone={moveResultModal.failed > 0 ? 'err' : moveResultModal.skipped > 0 ? 'warn' : 'ok'}>
+                  共 {moveResultModal.total} 项
+                </Badge>
+              </div>
+              <div className="mp-well p-2 max-h-56 overflow-y-auto divide-y divide-[var(--mp-hairline)]">
+                {moveResultModal.results.map((entry, idx) => (
+                  <div key={`${entry.path || entry.name || idx}-${idx}`} className="px-2 py-2 flex items-start gap-2 text-xs">
+                    {entry.status === 'moved' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-ok)] shrink-0 mt-0.5" />
+                    ) : entry.status === 'skipped' ? (
+                      <MinusCircle className="h-3.5 w-3.5 text-[var(--status-warn)] shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="h-3.5 w-3.5 text-[var(--status-err)] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="font-mono text-[var(--fg-primary)] truncate mp-privacy">
+                        {entry.name || entry.path || entry.fileid}
+                      </div>
+                      <div
+                        className={cn(
+                          'mp-text-ui break-words',
+                          entry.status === 'moved'
+                            ? 'text-[var(--fg-muted)]'
+                            : entry.status === 'skipped'
+                              ? 'text-[var(--status-warn)]'
+                              : 'text-[var(--status-err)]',
+                        )}
+                      >
+                        {entry.status === 'moved'
+                          ? '已移动'
+                          : entry.reason || (entry.status === 'skipped' ? '已跳过' : '移动失败')}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </DialogBody>
+          )}
+          <DialogFooter>
+            <Button variant="primary" size="sm" onClick={() => setMoveResultModal(null)}>
+              关闭
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

@@ -58,6 +58,7 @@ import {
   useSearchShortcut,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateDownloadQueries } from '@/lib/api/queryInvalidation'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { DownloadingTask } from '@/lib/api/types'
 import { useUIStore } from '@/stores/uiStore'
@@ -518,7 +519,6 @@ export default function DownloadsPage() {
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const [pendingHashes, setPendingHashes] = useState<Record<string, TaskActionType>>({})
   const [optimisticRemoved, setOptimisticRemoved] = useState<Record<string, number>>({})
-  const [mutationVersion, setMutationVersion] = useState(0)
 
   // 删除确认弹窗（默认勾选「同时删除本地已下载文件」，并记忆用户最近一次勾选偏好）
   const [deleteTarget, setDeleteTarget] = useState<ExtendedDownloadingTask | null>(null)
@@ -554,16 +554,15 @@ export default function DownloadsPage() {
   const tasksQ = useQuery({
     queryKey: ['download', 'tasks', activeClient],
     queryFn: async () => {
-      const reqVer = mutationVersion
       const res = await api.get<ExtendedDownloadingTask[]>('download/', {
         name: activeClient || undefined,
         status: 'active',
       })
-      const list = Array.isArray(res) ? res : []
-      return { list, reqVer }
+      return Array.isArray(res) ? res : []
     },
+    refetchIntervalInBackground: false,
     refetchInterval: query => {
-      const list = query.state.data?.list || []
+      const list = Array.isArray(query.state.data) ? query.state.data : []
       const hasActiveDownloading = list.some(t => getTaskBucket(t) === 'downloading')
       return hasActiveDownloading ? 3000 : 10000
     },
@@ -637,15 +636,13 @@ export default function DownloadsPage() {
         return
       }
       if (vars.action === 'delete') {
-        const nextVer = mutationVersion + 1
-        setMutationVersion(nextVer)
         setOptimisticRemoved(prev => ({ ...prev, [vars.hash]: Date.now() }))
         setDeleteTarget(null)
         toast.success('已删除下载任务')
       } else {
         toast.success(vars.action === 'stop' ? '已暂停下载任务' : '已恢复下载任务')
       }
-      void queryClient.invalidateQueries({ queryKey: ['download', 'tasks'] })
+      void invalidateDownloadQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '下载器操作失败'),
     onSettled: (_, __, vars) => {
@@ -699,7 +696,7 @@ export default function DownloadsPage() {
       } else {
         toast.error(`批量${verb}失败，请检查下载器连接`)
       }
-      void queryClient.invalidateQueries({ queryKey: ['download', 'tasks'] })
+      void invalidateDownloadQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '批量操作失败'),
     onSettled: (_, __, vars) => {
@@ -754,7 +751,6 @@ export default function DownloadsPage() {
       const succeeded = succeededHashes.length
       if (succeeded > 0) {
         const now = Date.now()
-        setMutationVersion(v => v + 1)
         setOptimisticRemoved(prev => {
           const next = { ...prev }
           for (const h of succeededHashes) next[h] = now
@@ -775,7 +771,7 @@ export default function DownloadsPage() {
       } else {
         toast.error('批量删除失败，请检查下载器连接')
       }
-      void queryClient.invalidateQueries({ queryKey: ['download', 'tasks'] })
+      void invalidateDownloadQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '批量删除失败'),
     onSettled: (_, __, vars) => {
@@ -805,7 +801,7 @@ export default function DownloadsPage() {
   })
 
   const rawTasks = useMemo(() => {
-    const list = tasksQ.data?.list || []
+    const list = Array.isArray(tasksQ.data) ? tasksQ.data : []
     const now = Date.now()
     return list.filter(t => {
       const removedAt = optimisticRemoved[t.hash]
@@ -1473,7 +1469,7 @@ export default function DownloadsPage() {
         manualMode
         defaultDownloader={activeClient || clients[0]?.name || undefined}
         onSuccess={() => {
-          void queryClient.invalidateQueries({ queryKey: ['download', 'tasks'] })
+          void invalidateDownloadQueries(queryClient)
         }}
       />
 

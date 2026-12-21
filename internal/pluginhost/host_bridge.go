@@ -151,6 +151,53 @@ func (m *memoryKVConfigStore) DeleteSystemConfig(key string) {
 	delete(m.sysCfg, key)
 }
 
+// HostFeatures 返回当前宿主实例支持并已装配的运行时能力特性清单（按字典序稳定返回）。
+// 插件可通过 InitRequest.HostFeatures 或 GET /host/v1/capabilities 探测并优雅降级，
+// 避免为单个增量能力一刀切提高 min_core_version 导致老宿主无法安装普通修复版本。
+func (m *Manager) HostFeatures() []string {
+	if m == nil {
+		return nil
+	}
+	features := []string{
+		pluginsdk.HostFeatureCapabilitiesEndpoint,
+		pluginsdk.HostFeatureCrossPluginRPC,
+		pluginsdk.HostFeatureEpisodeRemapHook,
+		pluginsdk.HostFeatureTransferRenameHook,
+		pluginsdk.HostFeatureUIESMCSS,
+	}
+	if m.caps.Sites != nil {
+		if _, ok := m.caps.Sites.(SiteProfileProvider); ok {
+			features = append(features, pluginsdk.HostFeatureSiteFetch, pluginsdk.HostFeatureSiteFetchAPI)
+		}
+	}
+	if m.caps.Subscribes != nil {
+		features = append(features, pluginsdk.HostFeatureSubscribeSkipNotify)
+		if _, ok := m.caps.Subscribes.(SubscribeControlGateway); ok {
+			features = append(features, pluginsdk.HostFeatureSubscribeControl)
+		}
+	}
+	if m.caps.Library != nil {
+		features = append(features, pluginsdk.HostFeatureLibraryLite)
+	}
+	if m.caps.TransferSafety != nil {
+		features = append(features, pluginsdk.HostFeatureTransferSafetyPaging)
+	}
+	if m.caps.NetFetch != nil {
+		features = append(features, pluginsdk.HostFeatureNetFetch)
+	}
+	if m.caps.Storage != nil {
+		features = append(features, pluginsdk.HostFeatureStorageBridge)
+	}
+	if m.caps.MediaRecognize != nil {
+		features = append(features, pluginsdk.HostFeatureMediaRecognize)
+	}
+	if m.caps.MediaServerRefresh != nil {
+		features = append(features, pluginsdk.HostFeatureMediaServerRefresh)
+	}
+	sort.Strings(features)
+	return features
+}
+
 // buildHostBridgeHandler 构建宿主侧 /host/v1/* 能力桥（A8 干净切换，不保留旧 /host/* 路径）。
 func (m *Manager) buildHostBridgeHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -204,6 +251,24 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			handler(w, r, mp)
 		}
 	}
+
+	// ==================== 0. 宿主运行时能力探测（无需额外权限，仅校验有效插件令牌） ====================
+	mux.HandleFunc("/host/v1/capabilities", withAuth("", func(w http.ResponseWriter, r *http.Request, mp *managedPlugin) {
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "仅支持 GET"})
+			return
+		}
+		mp.mu.RLock()
+		_, granted, _ := computeGrantState(mp.manifest, mp.grants)
+		mp.mu.RUnlock()
+		sort.Strings(granted)
+		writeBridgeJSON(w, http.StatusOK, pluginsdk.HostCapabilitiesResponse{
+			CoreVersion:        m.cfg.CoreVersion,
+			APIVersion:         pluginsdk.CurrentAPIVersion,
+			Features:           m.HostFeatures(),
+			GrantedPermissions: granted,
+		})
+	}))
 
 	// ==================== 1. 插件自身命名空间 KV ====================
 	mux.HandleFunc("/host/v1/kv/", func(w http.ResponseWriter, r *http.Request) {
@@ -1508,16 +1573,19 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
 		}
-		// 强类型白名单投影：仅保留 ID/Name/Domain/Enabled/Public/RSS，确保绝不泄露 Cookie/UA/Token/Proxy
+		// 强类型白名单投影：仅保留脱敏元数据与布尔状态，确保绝不泄露 Cookie/UA/APIKey/Token/Proxy
 		clean := make([]pluginsdk.SiteSummary, 0, len(rawSites))
 		for _, s := range rawSites {
 			clean = append(clean, pluginsdk.SiteSummary{
-				ID:      s.ID,
-				Name:    s.Name,
-				Domain:  s.Domain,
-				Enabled: s.Enabled,
-				Public:  s.Public,
-				RSS:     s.RSS,
+				ID:        s.ID,
+				Name:      s.Name,
+				Domain:    s.Domain,
+				Enabled:   s.Enabled,
+				Public:    s.Public,
+				RSS:       s.RSS,
+				Schema:    s.Schema,
+				HasAPIKey: s.HasAPIKey,
+				HasCookie: s.HasCookie,
 			})
 		}
 		writeBridgeJSON(w, http.StatusOK, map[string]any{"sites": clean})
@@ -1551,6 +1619,221 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			}
 			writeBridgeJSON(w, status, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
+
+	// ==================== 10.5. 轻量只读媒体库聚合、文件目标与沙箱安全封面 ====================
+	mux.HandleFunc("/host/v1/library/media", withAuth(pluginsdk.PermMetadataRead, func(w http.ResponseWriter, r *http.Request, mp *managedPlugin) {
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
+			return
+		}
+		q := r.URL.Query()
+		mediaType := strings.ToLower(strings.TrimSpace(q.Get("type")))
+		switch mediaType {
+		case "", "movie", "tv", "电影", "电视剧":
+		default:
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "type 仅支持 movie、tv 或留空"})
+			return
+		}
+		page := 1
+		if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+			v, err := strconv.Atoi(rawPage)
+			if err != nil || v < 1 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "page 必须为正整数"})
+				return
+			}
+			page = v
+		}
+		pageSize := 30
+		if rawSize := strings.TrimSpace(q.Get("page_size")); rawSize != "" {
+			v, err := strconv.Atoi(rawSize)
+			if err != nil || v < 1 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "page_size 必须为正整数"})
+				return
+			}
+			if v > 100 {
+				v = 100
+			}
+			pageSize = v
+		}
+		if m.caps.Library == nil {
+			writeBridgeJSON(w, http.StatusOK, pluginsdk.LibraryMediaPage{
+				Items:    []pluginsdk.LibraryMediaItem{},
+				Total:    0,
+				Page:     page,
+				PageSize: pageSize,
+				HasMore:  false,
+				Source:   "unavailable",
+			})
+			return
+		}
+		dirs, err := m.listConfiguredDirectories(r.Context())
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.Library.ListLibraryMedia(r.Context(), LibraryRequestContext{
+			PluginID:    mp.getManifest().ID,
+			AllowedDirs: dirs,
+		}, pluginsdk.LibraryMediaQuery{
+			Type:     mediaType,
+			Query:    strings.TrimSpace(q.Get("query")),
+			Page:     page,
+			PageSize: pageSize,
+		})
+		if err != nil {
+			if errors.Is(err, ErrLibraryPolicyDenied) {
+				writeBridgePolicyDenied(w, err.Error())
+				return
+			}
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if res == nil {
+			res = &pluginsdk.LibraryMediaPage{
+				Items:    []pluginsdk.LibraryMediaItem{},
+				Page:     page,
+				PageSize: pageSize,
+			}
+		}
+		if res.Items == nil {
+			res.Items = []pluginsdk.LibraryMediaItem{}
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("/host/v1/library/media/", withAuth(pluginsdk.PermStorageRead, func(w http.ResponseWriter, r *http.Request, mp *managedPlugin) {
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
+			return
+		}
+		escaped := r.URL.EscapedPath()
+		const prefix = "/host/v1/library/media/"
+		const suffix = "/targets"
+		if !strings.HasPrefix(escaped, prefix) || !strings.HasSuffix(escaped, suffix) {
+			writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "路径格式应为 /host/v1/library/media/{id}/targets"})
+			return
+		}
+		rawID := strings.TrimSuffix(strings.TrimPrefix(escaped, prefix), suffix)
+		mediaID, err := url.PathUnescape(rawID)
+		mediaID = strings.TrimSpace(mediaID)
+		if err != nil || mediaID == "" || strings.Contains(mediaID, "/") {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "无效的 media_id"})
+			return
+		}
+		q := r.URL.Query()
+		var seasonPtr *int
+		if rawSeason := strings.TrimSpace(q.Get("season")); rawSeason != "" {
+			v, perr := strconv.Atoi(rawSeason)
+			if perr != nil || v < 0 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "season 必须为非负整数"})
+				return
+			}
+			seasonPtr = &v
+		}
+		page := 1
+		if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+			v, perr := strconv.Atoi(rawPage)
+			if perr != nil || v < 1 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "page 必须为正整数"})
+				return
+			}
+			page = v
+		}
+		pageSize := 100
+		if rawSize := strings.TrimSpace(q.Get("page_size")); rawSize != "" {
+			v, perr := strconv.Atoi(rawSize)
+			if perr != nil || v < 1 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "page_size 必须为正整数"})
+				return
+			}
+			if v > 200 {
+				v = 200
+			}
+			pageSize = v
+		}
+		if m.caps.Library == nil {
+			writeBridgeJSON(w, http.StatusOK, pluginsdk.LibraryTargetPage{
+				MediaID:  mediaID,
+				Items:    []pluginsdk.LibraryTargetItem{},
+				Total:    0,
+				Page:     page,
+				PageSize: pageSize,
+				HasMore:  false,
+			})
+			return
+		}
+		dirs, err := m.listConfiguredDirectories(r.Context())
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.Library.ListLibraryTargets(r.Context(), LibraryRequestContext{
+			PluginID:    mp.getManifest().ID,
+			AllowedDirs: dirs,
+		}, pluginsdk.LibraryTargetQuery{
+			MediaID:  mediaID,
+			Season:   seasonPtr,
+			Page:     page,
+			PageSize: pageSize,
+		})
+		if err != nil {
+			if errors.Is(err, ErrLibraryPolicyDenied) {
+				writeBridgePolicyDenied(w, err.Error())
+				return
+			}
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if res == nil {
+			res = &pluginsdk.LibraryTargetPage{
+				MediaID:  mediaID,
+				Items:    []pluginsdk.LibraryTargetItem{},
+				Page:     page,
+				PageSize: pageSize,
+			}
+		}
+		if res.Items == nil {
+			res.Items = []pluginsdk.LibraryTargetItem{}
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("/host/v1/library/artwork/resolve", withAuth(pluginsdk.PermMetadataRead, func(w http.ResponseWriter, r *http.Request, mp *managedPlugin) {
+		if r.Method != http.MethodPost {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
+			return
+		}
+		var req pluginsdk.ResolveLibraryArtworkRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if m.caps.Library == nil {
+			writeBridgeJSON(w, http.StatusOK, pluginsdk.ResolveLibraryArtworkResponse{URL: ""})
+			return
+		}
+		dirs, err := m.listConfiguredDirectories(r.Context())
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.Library.ResolveLibraryArtwork(r.Context(), LibraryRequestContext{
+			PluginID:    mp.getManifest().ID,
+			AllowedDirs: dirs,
+		}, req)
+		if err != nil {
+			if errors.Is(err, ErrLibraryPolicyDenied) {
+				writeBridgePolicyDenied(w, err.Error())
+				return
+			}
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if res == nil {
+			res = &pluginsdk.ResolveLibraryArtworkResponse{URL: ""}
 		}
 		writeBridgeJSON(w, http.StatusOK, res)
 	}))

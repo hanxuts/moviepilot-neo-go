@@ -177,7 +177,7 @@ export function SiteCard({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <h3 className="min-w-0 flex-1 leading-5">
+                  <h2 className="min-w-0 flex-1 leading-6">
                     {sortMode ? (
                       <span className={cn('block text-sm font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate', !isPublic && 'mp-privacy')}>
                         {site.name}
@@ -188,14 +188,14 @@ export function SiteCard({
                         onClick={onOpenResource}
                         aria-label={`浏览 ${site.name} 资源`}
                         className={cn(
-                          'block max-w-full text-left text-sm font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2 after:content-[\'\'] after:absolute after:inset-0 after:z-[1]',
+                          'mp-touch-target !static inline-flex items-center max-w-full min-h-[24px] leading-6 text-left text-sm font-semibold tracking-[-0.015em] text-[var(--fg-primary)] truncate cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2 before:content-[\'\'] before:absolute before:inset-0 before:z-[1]',
                           !isPublic && 'mp-privacy',
                         )}
                       >
-                        {site.name}
+                        <span className="truncate">{site.name}</span>
                       </button>
                     )}
-                  </h3>
+                  </h2>
                   {site.is_active === false && (
                     <Badge tone="neutral" className="relative z-[2] px-1.5 py-0 shrink-0">
                       停用
@@ -213,10 +213,10 @@ export function SiteCard({
                       href={safeSiteUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="relative z-[2] text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] truncate transition-colors rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] mp-privacy"
+                      className="mp-touch-target relative z-[2] inline-flex items-center min-h-[24px] sm:min-h-0 max-w-full text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] truncate transition-colors rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] mp-privacy"
                       title={privacyMode ? undefined : safeSiteUrl}
                     >
-                      {displayHost}
+                      <span className="truncate">{displayHost}</span>
                     </a>
                   ) : (
                     <span className="relative z-[2] text-xs text-[var(--fg-muted)] truncate mp-privacy">

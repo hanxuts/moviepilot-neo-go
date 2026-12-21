@@ -25,6 +25,8 @@ id: HyruleCommunity
 name: HyruleCommunity
 version: 1.0.0
 binary: bin/hyrule
+permissions:
+  - ui:esm
 ui:
   mode: hybrid
   iframe_entry: ui/panel.html
@@ -53,6 +55,9 @@ ui:
 
 	if _, err := env.pluginMgr.Discover(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := env.pluginMgr.UpdatePluginGrants(context.Background(), "HyruleCommunity", []string{"ui:esm"}, "admin"); err != nil {
+		t.Fatalf("授予 HyruleCommunity ui:esm 权限失败: %v", err)
 	}
 
 	// 2. BUG-210：未鉴权匿名请求裸 /api/v1/plugin/assets/ 必须继续返回 401

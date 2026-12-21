@@ -404,15 +404,43 @@ func anyToInt64(v any) int64 {
 	switch x := v.(type) {
 	case int:
 		return int64(x)
-	case int64:
-		return x
+	case int8:
+		return int64(x)
+	case int16:
+		return int64(x)
 	case int32:
 		return int64(x)
+	case int64:
+		return x
+	case uint:
+		return int64(x)
+	case uint8:
+		return int64(x)
+	case uint16:
+		return int64(x)
+	case uint32:
+		return int64(x)
+	case uint64:
+		return int64(x)
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0
+		}
+		return int64(f)
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0
+		}
 		return int64(x)
 	case json.Number:
-		n, _ := x.Int64()
-		return n
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+		if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return int64(f)
+		}
+		return 0
 	default:
 		return 0
 	}
@@ -422,24 +450,132 @@ func anyToIntPtr(v any) *int {
 	if v == nil {
 		return nil
 	}
-	n := int(anyToInt64(v))
-	if n == 0 {
-		switch x := v.(type) {
-		case int:
-			return &x
-		case float64:
-			i := int(x)
-			return &i
-		default:
+	switch x := v.(type) {
+	case int:
+		i := x
+		return &i
+	case int8:
+		i := int(x)
+		return &i
+	case int16:
+		i := int(x)
+		return &i
+	case int32:
+		i := int(x)
+		return &i
+	case int64:
+		i := int(x)
+		return &i
+	case uint:
+		i := int(x)
+		return &i
+	case uint8:
+		i := int(x)
+		return &i
+	case uint16:
+		i := int(x)
+		return &i
+	case uint32:
+		i := int(x)
+		return &i
+	case uint64:
+		i := int(x)
+		return &i
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil
 		}
+		i := int(f)
+		return &i
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil
+		}
+		i := int(x)
+		return &i
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			i := int(n)
+			return &i
+		}
+		if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+			i := int(f)
+			return &i
+		}
+		return nil
+	case *int:
+		if x == nil {
+			return nil
+		}
+		i := *x
+		return &i
+	case *int32:
+		if x == nil {
+			return nil
+		}
+		i := int(*x)
+		return &i
+	case *int64:
+		if x == nil {
+			return nil
+		}
+		i := int(*x)
+		return &i
+	default:
+		return nil
 	}
-	return &n
 }
 
 func anyToBoolDefault(v any, def bool) bool {
-	if b, ok := v.(bool); ok {
-		return b
+	if v == nil {
+		return def
 	}
-	return def
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes", "ok", "success", "succeeded", "completed", "done":
+			return true
+		case "false", "0", "no", "failed", "fail", "error", "err", "aborted", "cancelled", "canceled":
+			return false
+		default:
+			return def
+		}
+	case int:
+		return x != 0
+	case int8:
+		return x != 0
+	case int16:
+		return x != 0
+	case int32:
+		return x != 0
+	case int64:
+		return x != 0
+	case uint:
+		return x != 0
+	case uint8:
+		return x != 0
+	case uint16:
+		return x != 0
+	case uint32:
+		return x != 0
+	case uint64:
+		return x != 0
+	case float32:
+		return x != 0
+	case float64:
+		return x != 0
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n != 0
+		}
+		if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f != 0
+		}
+		return def
+	default:
+		return def
+	}
 }

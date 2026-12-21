@@ -275,3 +275,63 @@ func TestCookieAuthExpiredWithOpenAPIFallback(t *testing.T) {
 		t.Fatalf("退避期间不应再新增 WARN，实际 %d 条", warns)
 	}
 }
+
+func TestClearCookieSlotAndAll(t *testing.T) {
+	ctx := context.Background()
+	cli := NewClient(Config{
+		StorageSlug: "u115",
+		OpenAPI: OpenAPICredential{
+			AccessToken:  "test_openapi_access_placeholder",
+			RefreshToken: "test_openapi_refresh_placeholder",
+		},
+		Cookies: []CookieCredential{
+			{ID: "ck-web", App: AppWeb, Cookie: "UID=123456_A1_1700000000; CID=test_cid_web; SEID=test_seid_web"},
+			{ID: "ck-tv", App: AppTV, Cookie: "UID=123456_I1_1700000000; CID=test_cid_tv; SEID=test_seid_tv"},
+		},
+	})
+	defer cli.Close()
+
+	cli.RecordCookieAuthExpired(ctx, "990001", "登录超时，请重新登录。")
+	if !cli.IsCookieAuthExpired() {
+		t.Fatalf("预期已标记 CookieAuthExpired")
+	}
+
+	// 非法终端类型应报错且不改动现有 Cookie
+	if _, err := cli.ClearCookie(CookieChannelApp("invalid_slot")); err == nil {
+		t.Fatalf("非法终端类型应返回错误")
+	}
+
+	// 1. 按槽位清除 tv，保留 web 与 OpenAPI
+	removed, err := cli.ClearCookie(AppTV)
+	if err != nil {
+		t.Fatalf("ClearCookie(tv) failed: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != AppTV {
+		t.Fatalf("期望移除 [tv]，实际 %v", removed)
+	}
+	if !cli.HasCookieChannel() || !cli.HasHealthyCookieChannel() {
+		t.Fatalf("仅删除 tv 后 web 槽位应保持可用且失效状态已重置")
+	}
+	if !cli.HasOpenAPIChannel() {
+		t.Fatalf("删除 Cookie 不应影响 OpenAPI 通道")
+	}
+
+	// 2. 再次标记失效并清空全部 Cookie
+	cli.RecordCookieAuthExpired(ctx, "990001", "登录超时，请重新登录。")
+	removedAll, err := cli.ClearCookie("")
+	if err != nil {
+		t.Fatalf("ClearCookie(all) failed: %v", err)
+	}
+	if len(removedAll) != 1 || removedAll[0] != AppWeb {
+		t.Fatalf("期望移除剩余 [web]，实际 %v", removedAll)
+	}
+	if cli.HasCookieChannel() || cli.HasHealthyCookieChannel() {
+		t.Fatalf("清空全部 Cookie 后 HasCookieChannel/HasHealthyCookieChannel 均应为 false")
+	}
+	if cli.IsCookieAuthExpired() {
+		t.Fatalf("清空全部 Cookie 后 CookieAuthExpired 应重置为 false")
+	}
+	if !cli.HasOpenAPIChannel() {
+		t.Fatalf("清空全部 Cookie 后 OpenAPI 通道应保持完好")
+	}
+}

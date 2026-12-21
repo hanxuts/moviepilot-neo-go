@@ -9,7 +9,7 @@ LDFLAGS := -s -w \
 	-X '$(MODULE)/internal/config.BuildSHA=$(BUILD_SHA)' \
 	-X '$(MODULE)/internal/config.BuildTime=$(BUILD_TIME)'
 
-.PHONY: all build build-all build-linux test test-sdk test-arch test-race clean web-build unraid-hot unraid-hot-plugins unraid-hot-full
+.PHONY: all build build-all build-linux build-plugin-pack test test-sdk test-arch test-race clean web-build unraid-hot unraid-hot-plugins unraid-hot-full
 
 UNRAID_HOST ?= unraid
 UNRAID_CONTAINER ?= moviepilot-neo
@@ -22,6 +22,9 @@ build-all: build
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME) ./cmd/mp-neo
+
+build-plugin-pack:
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/mp-plugin-pack ./cmd/mp-plugin-pack
 
 build-linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME)-linux-$(GOARCH) ./cmd/mp-neo

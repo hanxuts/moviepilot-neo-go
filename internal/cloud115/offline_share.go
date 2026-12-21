@@ -138,35 +138,39 @@ func extractBencodeInfoBytes(data []byte) ([]byte, string, error) {
 	return infoSlice, name, nil
 }
 
+const maxOfflineBencodeDepth = 64
+
 func extractInfoName(info []byte) string {
 	if len(info) < 2 || info[0] != 'd' {
 		return ""
 	}
 	pos := 1
+	fallbackName := ""
 	for pos < len(info) && info[pos] != 'e' {
 		k, nextPos, err := readBencodeBytes(info, pos)
 		if err != nil {
-			return ""
+			return fallbackName
 		}
 		pos = nextPos
-		if string(k) == "name.utf-8" || string(k) == "name" {
+		keyStr := string(k)
+		if keyStr == "name.utf-8" || keyStr == "name" {
 			v, endPos, err := readBencodeBytes(info, pos)
 			if err == nil {
-				if string(k) == "name.utf-8" {
+				if keyStr == "name.utf-8" {
 					return string(v)
 				}
-				return string(v)
+				fallbackName = string(v)
+				pos = endPos
+				continue
 			}
-			pos = endPos
-			continue
 		}
 		valEnd, err := skipBencodeValue(info, pos)
 		if err != nil {
-			return ""
+			return fallbackName
 		}
 		pos = valEnd
 	}
-	return ""
+	return fallbackName
 }
 
 func readBencodeBytes(data []byte, pos int) ([]byte, int, error) {
@@ -187,6 +191,13 @@ func readBencodeBytes(data []byte, pos int) ([]byte, int, error) {
 }
 
 func skipBencodeValue(data []byte, pos int) (int, error) {
+	return skipBencodeValueDepth(data, pos, 0)
+}
+
+func skipBencodeValueDepth(data []byte, pos, depth int) (int, error) {
+	if depth > maxOfflineBencodeDepth {
+		return pos, errors.New("Bencode 嵌套深度超限")
+	}
 	if pos >= len(data) {
 		return pos, errors.New("Bencode 意外结束")
 	}
@@ -201,7 +212,7 @@ func skipBencodeValue(data []byte, pos int) (int, error) {
 		p := pos + 1
 		for p < len(data) && data[p] != 'e' {
 			var err error
-			p, err = skipBencodeValue(data, p)
+			p, err = skipBencodeValueDepth(data, p, depth+1)
 			if err != nil {
 				return p, err
 			}
@@ -217,7 +228,7 @@ func skipBencodeValue(data []byte, pos int) (int, error) {
 			if err != nil {
 				return p, err
 			}
-			p, err = skipBencodeValue(data, next)
+			p, err = skipBencodeValueDepth(data, next, depth+1)
 			if err != nil {
 				return p, err
 			}
@@ -243,6 +254,7 @@ const (
 	offlineQuotaCacheTTL       = 60 * time.Second
 	offlinePollMaxPages        = 5
 	defaultOfflineMissingGrace = 2 * time.Minute
+	offlineTaskExistsCode      = 10008
 )
 
 // SetOfflineMissingGrace 调整远端消失离线任务收敛为 skipped 前的宽限期（默认 2m，供测试加速覆盖）。
@@ -345,12 +357,140 @@ type addOfflineTaskDataItem struct {
 	State    *flexBool  `json:"state"`
 	Code     any        `json:"code"`
 	ErrCode  any        `json:"errcode"`
+	ErrNo    any        `json:"errno"`
 	Message  string     `json:"message"`
 	Error    string     `json:"error"`
 	InfoHash flexString `json:"info_hash"`
 	Name     string     `json:"name"`
 	WPPathID flexString `json:"wp_path_id"`
 	URL      string     `json:"url"`
+}
+
+type remoteOfflineTask struct {
+	InfoHash   flexString `json:"info_hash"`
+	Name       string     `json:"name"`
+	Status     any        `json:"status"` // -1=失败, 0=排队/等待, 1=下载中, 2=完成
+	Percent    any        `json:"percentDone"`
+	PercentAlt any        `json:"percent"`
+	FileID     flexString `json:"file_id"`
+	WPPathID   flexString `json:"wp_path_id"`
+	PathID     flexString `json:"path_id"`
+	ErrCode    any        `json:"errcode"`
+	ErrorMsg   string     `json:"error_msg"`
+	Error      string     `json:"error"`
+	URL        string     `json:"url"`
+}
+
+type remoteOfflineTaskListResp struct {
+	Data struct {
+		PageCount any                 `json:"page_count"`
+		Count     any                 `json:"count"`
+		PageSize  any                 `json:"page_size"`
+		Tasks     []remoteOfflineTask `json:"tasks"`
+	} `json:"data"`
+}
+
+func isOfflineTaskExistsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *OpenAPIError
+	return errors.As(err, &apiErr) && apiErr.Code == offlineTaskExistsCode
+}
+
+func isOfflineTaskExistsCode(codes ...any) bool {
+	for _, v := range codes {
+		if parseAnyInt64(v) == offlineTaskExistsCode {
+			return true
+		}
+	}
+	return false
+}
+
+func extractRemoteOfflineWPPathID(t remoteOfflineTask) string {
+	if wp := strings.TrimSpace(t.WPPathID.String()); wp != "" && wp != "0" {
+		return wp
+	}
+	if pid := strings.TrimSpace(t.PathID.String()); pid != "" && pid != "0" {
+		return pid
+	}
+	return ""
+}
+
+func normalizeOfflineMatchURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	return strings.ToLower(s)
+}
+
+func matchRemoteOfflineTask(parsed *ParsedOfflineLink, hintHash string, t remoteOfflineTask) bool {
+	if parsed == nil {
+		return false
+	}
+	remoteHash := strings.ToLower(strings.TrimSpace(t.InfoHash.String()))
+	wantHash := strings.ToLower(strings.TrimSpace(parsed.InfoHash))
+	hintHash = strings.ToLower(strings.TrimSpace(hintHash))
+
+	if remoteHash != "" {
+		if wantHash != "" && remoteHash == wantHash {
+			return true
+		}
+		if hintHash != "" && remoteHash == hintHash {
+			return true
+		}
+		if parsed.Kind == "ed2k" {
+			if rawMD4 := strings.TrimPrefix(wantHash, "ed2k:"); rawMD4 != "" && remoteHash == rawMD4 {
+				return true
+			}
+		}
+	}
+
+	remoteURL := strings.TrimSpace(t.URL)
+	if remoteURL != "" {
+		if parsedRemote, err := ParseOfflineURL(remoteURL); err == nil && parsedRemote != nil {
+			if wantHash != "" && strings.EqualFold(parsedRemote.InfoHash, wantHash) {
+				return true
+			}
+		}
+		if parsed.Kind != "magnet" && parsed.Kind != "torrent" {
+			wantURL := normalizeOfflineMatchURL(parsed.RawURL)
+			if wantURL != "" && wantURL == normalizeOfflineMatchURL(remoteURL) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseRemoteOfflinePercent(t remoteOfflineTask) float64 {
+	pct := parseAnyFloat64(t.Percent)
+	if t.Percent == nil && t.PercentAlt != nil {
+		pct = parseAnyFloat64(t.PercentAlt)
+	}
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func parseRemoteOfflineErrorMsg(t remoteOfflineTask) string {
+	errMsg := strings.TrimSpace(t.ErrorMsg)
+	if errMsg == "" {
+		errMsg = strings.TrimSpace(t.Error)
+	}
+	if errMsg == "" {
+		if code := parseAnyInt64(t.ErrCode); code != 0 {
+			errMsg = fmt.Sprintf("115 离线下载失败（errcode=%d）", code)
+		} else {
+			errMsg = "115 离线下载失败"
+		}
+	}
+	return errMsg
 }
 
 func parseAddOfflineTaskData(raw json.RawMessage) *addOfflineTaskDataItem {
@@ -404,6 +544,9 @@ func (c *Client) submitParsedOffline(ctx context.Context, parsed *ParsedOfflineL
 	}
 	raw, err := c.doOpenAPIRequest(ctx, domain.QoSP1Transfer, BucketAPI, http.MethodPost, "/open/offline/add_task_urls", nil, form, "", defaultAcceptedCodes)
 	if err != nil {
+		if isOfflineTaskExistsErr(err) {
+			return c.adoptExistingRemoteOfflineTask(ctx, parsed, "", wpPathID, targetCID, startAt)
+		}
 		if logger != nil {
 			logger.WarnContext(ctx, "提交 115 离线任务失败",
 				"kind", parsed.Kind, "hash", parsed.InfoHash, "title", parsed.Name,
@@ -413,6 +556,9 @@ func (c *Client) submitParsedOffline(ctx context.Context, parsed *ParsedOfflineL
 	}
 	var env struct {
 		State   flexBool        `json:"state"`
+		Code    any             `json:"code"`
+		ErrCode any             `json:"errcode"`
+		ErrNo   any             `json:"errno"`
 		Message string          `json:"message"`
 		Error   string          `json:"error"`
 		Data    json.RawMessage `json:"data"`
@@ -420,7 +566,16 @@ func (c *Client) submitParsedOffline(ctx context.Context, parsed *ParsedOfflineL
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
 	}
+	item := parseAddOfflineTaskData(env.Data)
 	if !bool(env.State) {
+		if isOfflineTaskExistsCode(env.Code, env.ErrCode, env.ErrNo) ||
+			(item != nil && isOfflineTaskExistsCode(item.Code, item.ErrCode, item.ErrNo)) {
+			hintHash := ""
+			if item != nil {
+				hintHash = item.InfoHash.String()
+			}
+			return c.adoptExistingRemoteOfflineTask(ctx, parsed, hintHash, wpPathID, targetCID, startAt)
+		}
 		errText := strings.TrimSpace(env.Error)
 		if errText == "" {
 			errText = strings.TrimSpace(env.Message)
@@ -436,7 +591,10 @@ func (c *Client) submitParsedOffline(ctx context.Context, parsed *ParsedOfflineL
 	finalHash := strings.ToLower(strings.TrimSpace(parsed.InfoHash))
 	finalName := strings.TrimSpace(parsed.Name)
 	finalWPPathID := wpPathID
-	if item := parseAddOfflineTaskData(env.Data); item != nil {
+	if item != nil {
+		if (item.State == nil || !bool(*item.State)) && isOfflineTaskExistsCode(item.Code, item.ErrCode, item.ErrNo) {
+			return c.adoptExistingRemoteOfflineTask(ctx, parsed, item.InfoHash.String(), wpPathID, targetCID, startAt)
+		}
 		if item.State != nil && !bool(*item.State) {
 			itemErr := strings.TrimSpace(item.Error)
 			if itemErr == "" {
@@ -502,6 +660,160 @@ func (c *Client) submitParsedOffline(ctx context.Context, parsed *ParsedOfflineL
 	return &rec, nil
 }
 
+// adoptExistingRemoteOfflineTask 在主动提交遇 115 code=10008（任务已存在）时按需核验远端列表：
+// 严格执行 Fail-Closed 目录安全护栏——仅当本次目标子目录与远端保存目录均为有效非根目录且完全一致时，
+// 才安全认领写入本地 offline_task_track；异目录、缺少目录或未找到任务一律拒绝写入并返回清晰脱敏提示。
+func (c *Client) adoptExistingRemoteOfflineTask(
+	ctx context.Context,
+	parsed *ParsedOfflineLink,
+	hintHash string,
+	wpPathID string,
+	targetCID string,
+	startAt time.Time,
+) (*OfflineTaskRecord, error) {
+	logger := c.Logger()
+	slug := c.cfg.StorageSlug
+	wpPathID = strings.TrimSpace(wpPathID)
+	targetCID = strings.TrimSpace(targetCID)
+
+	if wpPathID == "" || wpPathID == "0" {
+		if logger != nil {
+			logger.WarnContext(ctx, "115 离线任务已存在（code=10008），本次未指定有效目标子目录，按 Fail-Closed 拒绝自动认领",
+				"mode", "offline_adopt_reject", "kind", parsed.Kind, "hash", parsed.InfoHash,
+				"reason", "missing_target_wp_path_id", "span_ms", time.Since(startAt).Milliseconds())
+		}
+		return nil, errors.New("115 远端已存在相同离线任务（code=10008），但本次未确定有效保存目录，为防误整理未自动纳管，请指定具体子目录或在 115 客户端确认")
+	}
+
+	var matched *remoteOfflineTask
+	for page := 1; page <= offlinePollMaxPages; page++ {
+		q := url.Values{}
+		q.Set("page", strconv.Itoa(page))
+		raw, err := c.doOpenAPIRequest(ctx, domain.QoSP1Transfer, BucketAPI, http.MethodGet, "/open/offline/get_task_list", q, nil, "", defaultAcceptedCodes)
+		if err != nil {
+			if logger != nil {
+				logger.WarnContext(ctx, "115 离线任务已存在（code=10008），查询远端任务列表核验目录失败",
+					"mode", "offline_adopt_reject", "kind", parsed.Kind, "hash", parsed.InfoHash,
+					"page", page, "span_ms", time.Since(startAt).Milliseconds(), "error", err.Error())
+			}
+			return nil, fmt.Errorf("115 远端已存在相同离线任务（code=10008），核验远端目录失败: %w", err)
+		}
+		var listResp remoteOfflineTaskListResp
+		if err := json.Unmarshal(raw, &listResp); err != nil {
+			return nil, fmt.Errorf("115 远端已存在相同离线任务（code=10008），解析远端任务列表失败: %w", err)
+		}
+		for i := range listResp.Data.Tasks {
+			if matchRemoteOfflineTask(parsed, hintHash, listResp.Data.Tasks[i]) {
+				cp := listResp.Data.Tasks[i]
+				matched = &cp
+				break
+			}
+		}
+		if matched != nil {
+			break
+		}
+		pageCount := int(parseAnyInt64(listResp.Data.PageCount))
+		totalCount := int(parseAnyInt64(listResp.Data.Count))
+		pageSize := int(parseAnyInt64(listResp.Data.PageSize))
+		if len(listResp.Data.Tasks) == 0 ||
+			(pageCount > 0 && page >= pageCount) ||
+			(totalCount > 0 && pageSize > 0 && page*pageSize >= totalCount) ||
+			(pageCount == 0 && totalCount == 0 && len(listResp.Data.Tasks) < 30) {
+			break
+		}
+	}
+
+	if matched == nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "115 离线任务已存在（code=10008），但远端列表分页内未找到匹配记录，拒绝盲目建表",
+				"mode", "offline_adopt_reject", "kind", parsed.Kind, "hash", parsed.InfoHash,
+				"reason", "remote_task_not_found", "max_pages", offlinePollMaxPages, "span_ms", time.Since(startAt).Milliseconds())
+		}
+		return nil, fmt.Errorf("115 远端返回任务已存在（code=%d），但在离线列表前 %d 页内未找到匹配任务，未自动纳管，请在 115 客户端排查或清理", offlineTaskExistsCode, offlinePollMaxPages)
+	}
+
+	remoteWPPathID := extractRemoteOfflineWPPathID(*matched)
+	if remoteWPPathID == "" || remoteWPPathID == "0" {
+		if logger != nil {
+			logger.WarnContext(ctx, "115 离线任务已存在（code=10008），但远端未返回有效保存目录，按 Fail-Closed 拒绝自动认领",
+				"mode", "offline_adopt_reject", "kind", parsed.Kind, "hash", parsed.InfoHash,
+				"reason", "missing_remote_wp_path_id", "span_ms", time.Since(startAt).Milliseconds())
+		}
+		return nil, errors.New("115 远端已存在相同离线任务（code=10008），但远端未返回有效保存目录，为防误整理未自动纳管，请在 115 客户端确认或清理")
+	}
+	if remoteWPPathID != wpPathID {
+		if logger != nil {
+			logger.WarnContext(ctx, "115 离线任务已存在（code=10008），但远端保存目录与本次目标目录不一致，按 Fail-Closed 拒绝自动认领",
+				"mode", "offline_adopt_reject", "kind", parsed.Kind, "hash", parsed.InfoHash,
+				"reason", "wp_path_id_mismatch", "span_ms", time.Since(startAt).Milliseconds())
+		}
+		return nil, errors.New("115 远端已存在相同离线任务（保存目录与本次目标目录不一致），为防误整理未自动纳管，请在 115 客户端确认或清理")
+	}
+
+	finalHash := strings.ToLower(strings.TrimSpace(matched.InfoHash.String()))
+	if finalHash == "" {
+		finalHash = strings.ToLower(strings.TrimSpace(hintHash))
+	}
+	if finalHash == "" {
+		finalHash = strings.ToLower(strings.TrimSpace(parsed.InfoHash))
+	}
+	if finalHash != strings.ToLower(strings.TrimSpace(parsed.InfoHash)) {
+		if existing, err := c.offlineStore.GetByInfoHash(ctx, slug, finalHash); err == nil && existing != nil {
+			if existing.TransferState == "transferred" || existing.TransferState == "pending" {
+				return existing, ErrOfflineDuplicated
+			}
+		}
+	}
+
+	finalName := strings.TrimSpace(matched.Name)
+	if finalName == "" {
+		finalName = strings.TrimSpace(parsed.Name)
+	}
+	fileID := strings.TrimSpace(matched.FileID.String())
+	if fileID == "0" {
+		fileID = ""
+	}
+	st := int(parseAnyInt64(matched.Status))
+	pct := parseRemoteOfflinePercent(*matched)
+
+	rec := OfflineTaskRecord{
+		StorageSlug: slug,
+		InfoHash:    finalHash,
+		Name:        finalName,
+		FileID:      fileID,
+		WPPathID:    remoteWPPathID,
+		TargetCID:   targetCID,
+		Retries:     0,
+		UpdatedAt:   time.Now().UTC(),
+	}
+	switch {
+	case st == -1:
+		rec.Status = -1
+		rec.Percent = pct
+		rec.TransferState = "failed"
+		rec.LastError = parseRemoteOfflineErrorMsg(*matched)
+	case st == 2 || (pct >= 100 && rec.FileID != ""):
+		rec.Status = 2
+		rec.Percent = 100
+		rec.TransferState = "pending"
+	default:
+		rec.Status = st
+		rec.Percent = pct
+		rec.TransferState = "pending"
+	}
+
+	if err := c.offlineStore.UpsertTask(ctx, rec); err != nil {
+		return nil, fmt.Errorf("持久化认领的 115 离线追踪记录失败: %w", err)
+	}
+	if logger != nil {
+		logger.InfoContext(ctx, fmt.Sprintf("已安全认领 115 远端同目录离线任务：%s", rec.Name),
+			"mode", "offline_adopt", "kind", parsed.Kind, "hash", rec.InfoHash, "title", rec.Name,
+			"wp_path_id", rec.WPPathID, "status", rec.Status, "percent", rec.Percent,
+			"transfer_state", rec.TransferState, "span_ms", time.Since(startAt).Milliseconds())
+	}
+	return &rec, nil
+}
+
 func parseAnyFloat64(v any) float64 {
 	switch x := v.(type) {
 	case float64:
@@ -560,27 +872,7 @@ func (c *Client) PollOfflineTasks(ctx context.Context) ([]OfflineTaskRecord, err
 		if err != nil {
 			return nil, err
 		}
-		var parsed struct {
-			Data struct {
-				PageCount any `json:"page_count"`
-				Count     any `json:"count"`
-				PageSize  any `json:"page_size"`
-				Tasks     []struct {
-					InfoHash   flexString `json:"info_hash"`
-					Name       string     `json:"name"`
-					Status     any        `json:"status"` // -1=失败, 0=排队/等待, 1=下载中, 2=完成
-					Percent    any        `json:"percentDone"`
-					PercentAlt any        `json:"percent"`
-					FileID     flexString `json:"file_id"`
-					WPPathID   flexString `json:"wp_path_id"`
-					PathID     flexString `json:"path_id"`
-					ErrCode    any        `json:"errcode"`
-					ErrorMsg   string     `json:"error_msg"`
-					Error      string     `json:"error"`
-					URL        string     `json:"url"`
-				} `json:"tasks"`
-			} `json:"data"`
-		}
+		var parsed remoteOfflineTaskListResp
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			return nil, err
 		}
@@ -605,22 +897,12 @@ func (c *Client) PollOfflineTasks(ctx context.Context) ([]OfflineTaskRecord, err
 			if fid := strings.TrimSpace(t.FileID.String()); fid != "" && fid != "0" {
 				rec.FileID = fid
 			}
-			if wp := strings.TrimSpace(t.WPPathID.String()); wp != "" && wp != "0" {
+			if wp := extractRemoteOfflineWPPathID(t); wp != "" {
 				rec.WPPathID = wp
-			} else if pid := strings.TrimSpace(t.PathID.String()); pid != "" && pid != "0" {
-				rec.WPPathID = pid
 			}
 
 			st := int(parseAnyInt64(t.Status))
-			pct := parseAnyFloat64(t.Percent)
-			if t.Percent == nil && t.PercentAlt != nil {
-				pct = parseAnyFloat64(t.PercentAlt)
-			}
-			if pct < 0 {
-				pct = 0
-			} else if pct > 100 {
-				pct = 100
-			}
+			pct := parseRemoteOfflinePercent(t)
 
 			prevStatus := existing.Status
 			prevPercent := existing.Percent
@@ -631,18 +913,7 @@ func (c *Client) PollOfflineTasks(ctx context.Context) ([]OfflineTaskRecord, err
 				rec.Status = -1
 				rec.Percent = pct
 				rec.TransferState = "failed"
-				errMsg := strings.TrimSpace(t.ErrorMsg)
-				if errMsg == "" {
-					errMsg = strings.TrimSpace(t.Error)
-				}
-				if errMsg == "" {
-					if code := parseAnyInt64(t.ErrCode); code != 0 {
-						errMsg = fmt.Sprintf("115 离线下载失败（errcode=%d）", code)
-					} else {
-						errMsg = "115 离线下载失败"
-					}
-				}
-				rec.LastError = errMsg
+				rec.LastError = parseRemoteOfflineErrorMsg(t)
 				rec.UpdatedAt = now
 			case st == 2 || (pct >= 100 && rec.FileID != ""):
 				rec.Status = 2
@@ -843,10 +1114,11 @@ func (c *Client) SnapShareTree(ctx context.Context, shareCode, receiveCode strin
 	if maxDepth <= 0 {
 		maxDepth = 5
 	}
-	return c.snapShareLevel(ctx, shareCode, receiveCode, "0", "/", 0, maxDepth)
+	visited := map[string]bool{"0": true}
+	return c.snapShareLevel(ctx, shareCode, receiveCode, "0", "/", 0, maxDepth, visited)
 }
 
-func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid, curPath string, depth, maxDepth int) ([]ShareNode, error) {
+func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid, curPath string, depth, maxDepth int, visited map[string]bool) ([]ShareNode, error) {
 	if depth > maxDepth {
 		return nil, nil
 	}
@@ -854,13 +1126,14 @@ func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid
 	if !ok {
 		return nil, ErrChannelUnavailable
 	}
-	if err := c.qos.Acquire(ctx, domain.QoSP1Transfer, BucketAPI); err != nil {
-		return nil, err
-	}
 
 	var nodes []ShareNode
 	offset := 0
 	for {
+		// HUNT2-07：每页 HTTP 请求前均经过 QoS 限流与 CloudGuard 熔断校验，杜绝第 2 页起绕过限流
+		if err := c.qos.Acquire(ctx, domain.QoSP1Transfer, BucketAPI); err != nil {
+			return nil, err
+		}
 		u := fmt.Sprintf("%s/share/snap?share_code=%s&receive_code=%s&cid=%s&offset=%d&limit=200",
 			strings.TrimRight(c.cfg.WebAPIBaseURL, "/"),
 			url.QueryEscape(shareCode), url.QueryEscape(receiveCode), url.QueryEscape(cid), offset)
@@ -880,9 +1153,25 @@ func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid
 		if rerr != nil {
 			return nil, rerr
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+			return nil, ErrCloudGuardTripped
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.RecordCookieAuthExpired(ctx, "401", "HTTP 401")
+			return nil, ErrCookieAuthExpired
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("cloud115 读取分享目录 HTTP %d: share=%s", resp.StatusCode, shareCode)
+		}
 		var parsed struct {
-			State bool `json:"state"`
-			Data  struct {
+			State   flexBool  `json:"state"`
+			ErrNo   flexInt64 `json:"errNo"`
+			Errno   flexInt64 `json:"errno"`
+			Code    flexInt64 `json:"code"`
+			Error   string    `json:"error"`
+			Message string    `json:"message"`
+			Data    struct {
 				Count int `json:"count"`
 				List  []struct {
 					FID flexString `json:"fid"` // 文件存在 fid
@@ -895,17 +1184,43 @@ func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return nil, err
 		}
-		if !parsed.State {
+		if !bool(parsed.State) {
+			code := int64(parsed.ErrNo)
+			if code == 0 {
+				code = int64(parsed.Errno)
+			}
+			if code == 0 {
+				code = int64(parsed.Code)
+			}
+			codeStr := ""
+			if code != 0 {
+				codeStr = strconv.FormatInt(code, 10)
+			}
+			msg := firstNonEmptyTip(parsed.Error, parsed.Message, "")
+			if isCookieAuthExpiredCode(codeStr, msg) {
+				c.RecordCookieAuthExpired(ctx, codeStr, msg)
+				return nil, fmt.Errorf("cloud115 读取分享目录失败: %w: share=%s", ErrCookieAuthExpired, shareCode)
+			}
+			if isCookieRateLimitCode(codeStr, msg) {
+				c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+				return nil, fmt.Errorf("cloud115 读取分享目录失败: %w: share=%s", ErrCloudGuardTripped, shareCode)
+			}
+			if msg != "" {
+				return nil, fmt.Errorf("cloud115 读取分享目录失败: share=%s (%s)", shareCode, msg)
+			}
 			return nil, fmt.Errorf("cloud115 读取分享目录失败: share=%s", shareCode)
 		}
+		c.RecordCookieAuthSuccess()
 		if len(parsed.Data.List) == 0 {
 			break
 		}
 		for _, entry := range parsed.Data.List {
-			isDir := entry.FID.String() == ""
-			id := entry.FID.String()
+			fid := strings.TrimSpace(entry.FID.String())
+			entryCID := strings.TrimSpace(entry.CID.String())
+			isDir := fid == ""
+			id := fid
 			if isDir {
-				id = entry.CID.String()
+				id = entryCID
 			}
 			nodePath := normalizeCloudPath(path.Join(curPath, entry.N), isDir)
 			node := ShareNode{
@@ -918,11 +1233,14 @@ func (c *Client) snapShareLevel(ctx context.Context, shareCode, receiveCode, cid
 				ShareCode:   shareCode,
 				ReceiveCode: receiveCode,
 			}
-			if isDir && depth < maxDepth {
-				sub, err := c.snapShareLevel(ctx, shareCode, receiveCode, id, nodePath, depth+1, maxDepth)
-				if err == nil {
-					node.Children = sub
+			if isDir && id != "" && id != "0" && id != cid && !visited[id] && depth < maxDepth {
+				visited[id] = true
+				sub, err := c.snapShareLevel(ctx, shareCode, receiveCode, id, nodePath, depth+1, maxDepth, visited)
+				delete(visited, id)
+				if err != nil {
+					return nil, err
 				}
+				node.Children = sub
 			}
 			nodes = append(nodes, node)
 		}
@@ -979,21 +1297,58 @@ func (c *Client) ReceiveShareFiles(ctx context.Context, shareCode, receiveCode s
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+		return fmt.Errorf("cloud115 分享转存失败: %w (HTTP 429)", ErrCloudGuardTripped)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.RecordCookieAuthExpired(ctx, "401", "HTTP 401")
+		return fmt.Errorf("cloud115 分享转存失败: %w (HTTP 401)", ErrCookieAuthExpired)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("cloud115 分享转存 HTTP %d", resp.StatusCode)
+	}
+
 	var parsed struct {
-		State bool   `json:"state"`
-		Error string `json:"error"`
+		State   flexBool  `json:"state"`
+		ErrNo   flexInt64 `json:"errNo"`
+		Errno   flexInt64 `json:"errno"`
+		Code    flexInt64 `json:"code"`
+		Error   string    `json:"error"`
+		Message string    `json:"message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil {
 		return err
 	}
-	if !parsed.State {
+	if !bool(parsed.State) {
+		code := int64(parsed.ErrNo)
+		if code == 0 {
+			code = int64(parsed.Errno)
+		}
+		if code == 0 {
+			code = int64(parsed.Code)
+		}
+		codeStr := ""
+		if code != 0 {
+			codeStr = strconv.FormatInt(code, 10)
+		}
+		msg := firstNonEmptyTip(parsed.Error, parsed.Message, "")
+		if isCookieAuthExpiredCode(codeStr, msg) {
+			c.RecordCookieAuthExpired(ctx, codeStr, msg)
+			return fmt.Errorf("cloud115 分享转存失败: %w: %s", ErrCookieAuthExpired, msg)
+		}
+		if isCookieRateLimitCode(codeStr, msg) {
+			c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+			return fmt.Errorf("cloud115 分享转存失败: %w: %s", ErrCloudGuardTripped, msg)
+		}
 		if logger != nil {
 			logger.WarnContext(ctx, "115 分享转存被远端拒绝",
 				"mode", "share_receive", "share_code", shareCode, "count", len(fileIDs),
-				"span_ms", time.Since(startAt).Milliseconds(), "error", parsed.Error)
+				"span_ms", time.Since(startAt).Milliseconds(), "error", msg)
 		}
-		return fmt.Errorf("cloud115 分享转存失败: %s", parsed.Error)
+		return fmt.Errorf("cloud115 分享转存失败: %s", msg)
 	}
+	c.RecordCookieAuthSuccess()
 	if logger != nil {
 		logger.InfoContext(ctx, fmt.Sprintf("115 分享转存成功：共转存 %d 项", len(fileIDs)),
 			"mode", "share_receive", "share_code", shareCode, "count", len(fileIDs),

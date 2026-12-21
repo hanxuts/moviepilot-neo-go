@@ -7,6 +7,7 @@ package cloud115
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"regexp"
@@ -51,6 +52,20 @@ var (
 	ErrInvalidShareLink   = errors.New("cloud115: 无法解析 115 分享链接")
 	ErrChannelUnavailable = errors.New("cloud115: 当前无可用认证通道")
 )
+
+// OpenAPIError 表示 115 OpenAPI 返回的结构化业务错误（含 code 与 message），便于上游按错误码精准分支处理。
+type OpenAPIError struct {
+	Endpoint string
+	Code     int
+	Message  string
+}
+
+func (e *OpenAPIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("cloud115 %s 业务错误 code=%d msg=%s", e.Endpoint, e.Code, e.Message)
+}
 
 // ChannelPriority 控制直链解析在 OpenAPI 与 Cookie 通道之间的优先级策略。
 type ChannelPriority string

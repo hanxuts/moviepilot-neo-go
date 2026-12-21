@@ -47,11 +47,15 @@ type SiteChain struct {
 	repo          SiteRepository
 	events        domain.EventPublisher
 	msgStateStore SiteMessageStateStore
-	proxyURLFn    func(context.Context) string
-	httpClient    *http.Client
-	logger        *slog.Logger
-	ccSyncMu      sync.Mutex
-	msgCheckMu    sync.Mutex
+	proxyURLFn      func(context.Context) string
+	httpClient      *http.Client
+	logger          *slog.Logger
+	ccSyncMu        sync.Mutex
+	msgCheckMu      sync.Mutex
+	proxyPoolMu     sync.Mutex
+	directTransport *http.Transport
+	proxyTransport  *http.Transport
+	proxyTransURL   string
 }
 
 // SetLogger 注入站点与 RSS 抓取日志记录器，并透传至用户数据引擎；
@@ -75,25 +79,35 @@ func NewSiteChain(
 	repo SiteRepository,
 ) *SiteChain {
 	return &SiteChain{
-		registry:   registry,
-		auth:       auth,
-		sentinel:   sentinel,
-		userdata:   userdata,
-		repo:       repo,
-		httpClient: &http.Client{Timeout: 12 * time.Second},
+		registry: registry,
+		auth:     auth,
+		sentinel: sentinel,
+		userdata: userdata,
+		repo:     repo,
 	}
 }
 
-// SetHTTPClient 自定义用于公开站探活的 HTTP 客户端（便于代理注入与单测）。
+// SetHTTPClient 自定义用于公开站探活与直连兜底的 HTTP 客户端（便于代理注入与单测）。
 func (c *SiteChain) SetHTTPClient(cli *http.Client) {
 	if cli != nil {
 		c.httpClient = cli
+		c.proxyPoolMu.Lock()
+		c.directTransport = nil
+		if c.proxyTransport != nil {
+			c.proxyTransport.CloseIdleConnections()
+			c.proxyTransport = nil
+			c.proxyTransURL = ""
+		}
+		c.proxyPoolMu.Unlock()
 	}
 }
 
 // SetSpiders 注入站点爬虫注册表，供 SUBSCRIBE_MODE=spider 站点列表页增量抓取复用。
 func (c *SiteChain) SetSpiders(r *indexer.SpiderRegistry) {
 	c.spiders = r
+	if c.proxyURLFn != nil && c.spiders != nil && !c.spiders.HasClientSelector() {
+		c.spiders.SetClientSelector(c.siteClientSelector(0))
+	}
 }
 
 // SetEventPublisher 注入事件总线发布器，用于广播站内信新到达事件。
@@ -109,6 +123,14 @@ func (c *SiteChain) SetMessageStateStore(store SiteMessageStateStore) {
 // SetProxyURLResolver 注入系统全局代理地址读取回调，使启用单站代理（site.Proxy=true）的站点自动走代理。
 func (c *SiteChain) SetProxyURLResolver(fn func(context.Context) string) {
 	c.proxyURLFn = fn
+	if fn != nil {
+		if c.spiders != nil && !c.spiders.HasClientSelector() {
+			c.spiders.SetClientSelector(c.siteClientSelector(0))
+		}
+		if c.userdata != nil && !c.userdata.HasClientSelector() {
+			c.userdata.SetClientSelector(c.siteClientSelector(0))
+		}
+	}
 }
 
 // GetAuthSites 对应 GET /api/v1/site/auth。
@@ -381,7 +403,6 @@ func (c *SiteChain) SyncCookieCloudWithOptions(ctx context.Context, cfg indexer.
 	var proxyLivenessCli *http.Client
 	if sharedProxyTransport != nil {
 		proxyLivenessCli = &http.Client{
-			Timeout:   12 * time.Second,
 			Transport: sharedProxyTransport,
 		}
 	}
@@ -1373,6 +1394,8 @@ func buildCookieCloudDirectTransport(base *http.Client) (http.RoundTripper, bool
 			tr = &http.Transport{}
 		}
 	}
+	// 直连 transport 严禁继承宿主机 HTTP_PROXY / HTTPS_PROXY 环境变量，避免代理地址触发下方 SSRF 校验误拦截
+	tr.Proxy = nil
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
@@ -1411,15 +1434,8 @@ func buildCookieCloudProxyTransport(base *http.Client, rawProxy string) *http.Tr
 	if proxyStr == "" {
 		return nil
 	}
-	if !strings.Contains(proxyStr, "://") {
-		proxyStr = "http://" + proxyStr
-	}
-	pu, err := url.Parse(proxyStr)
-	if err != nil || pu.Host == "" {
-		return nil
-	}
-	scheme := strings.ToLower(pu.Scheme)
-	if scheme != "http" && scheme != "https" && scheme != "socks5" && scheme != "socks5h" {
+	pu, err := domain.ParseStrictProxyURL(proxyStr)
+	if err != nil || pu == nil {
 		return nil
 	}
 	var tr *http.Transport
@@ -1630,9 +1646,19 @@ func (c *SiteChain) testSiteLivenessWithClient(ctx context.Context, site indexer
 		}
 	}
 
+	if overrideCli == nil && site.Proxy {
+		proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
+		if closeProxy != nil {
+			defer closeProxy()
+		}
+		if proxyCli != nil {
+			overrideCli = proxyCli
+		}
+	}
+
 	isPublic := site.Public || (resolved != nil && resolved.Def.Public)
 	if isPublic {
-		return c.probePublicSite(ctx, site, resolved)
+		return c.probePublicSite(ctx, site, resolved, overrideCli)
 	}
 
 	if c.registry == nil || c.userdata == nil {
@@ -1658,7 +1684,7 @@ func (c *SiteChain) testSiteLivenessWithClient(ctx context.Context, site indexer
 	return ud.Username != "" || ud.UserID != "" || ud.Upload > 0 || ud.Download > 0 || ud.Bonus > 0 || ud.Seeding > 0
 }
 
-func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSiteConfig, resolved *indexer.ResolvedSite) bool {
+func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSiteConfig, resolved *indexer.ResolvedSite, overrideCli *http.Client) bool {
 	var targetURL string
 	if strings.TrimSpace(site.URL) != "" {
 		targetURL = strings.TrimSpace(site.URL)
@@ -1676,16 +1702,31 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 		targetURL = "https://" + targetURL
 	}
 
-	cli := c.httpClient
+	cli := overrideCli
+	if cli == nil && site.Proxy {
+		proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
+		if closeProxy != nil {
+			defer closeProxy()
+		}
+		if proxyCli != nil {
+			cli = proxyCli
+		}
+	}
 	if cli == nil {
-		cli = &http.Client{Timeout: 12 * time.Second}
+		cli = c.httpClient
+	}
+	if cli == nil {
+		cli = c.directSiteClient(0)
 	}
 	ua := firstNonEmptyStr(site.UA, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 	// 优先执行轻量 HEAD 探活，若远端不支持 HEAD (405/403/501) 自动降级为只读 GET
+	probeTimeout := indexer.SiteTimeoutDuration(site.Timeout)
 	for _, method := range []string{http.MethodHead, http.MethodGet} {
-		req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		req, err := http.NewRequestWithContext(probeCtx, method, targetURL, nil)
 		if err != nil {
+			cancel()
 			return false
 		}
 		req.Header.Set("User-Agent", ua)
@@ -1693,6 +1734,7 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 
 		resp, err := cli.Do(req)
 		if err != nil {
+			cancel()
 			if method == http.MethodHead {
 				continue
 			}
@@ -1700,6 +1742,7 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		cancel()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 			return true
@@ -1735,7 +1778,7 @@ func (c *SiteChain) RefreshAllUserData(ctx context.Context, maxConcurrency int) 
 		sem            = make(chan struct{}, maxConcurrency)
 		wg             sync.WaitGroup
 	)
-	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 15*time.Second)
+	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
 	if closeProxy != nil {
 		defer closeProxy()
 	}
@@ -1761,6 +1804,13 @@ func (c *SiteChain) RefreshAllUserData(ctx context.Context, maxConcurrency int) 
 			}
 			cli := c.selectSiteClient(site, proxyCli)
 			ud, uerr := c.userdata.FetchAndParseWithClient(ctx, cli, site)
+			if uerr == nil && ud != nil && (ud.AuthFailed || strings.TrimSpace(ud.ErrMsg) != "") {
+				msg := strings.TrimSpace(ud.ErrMsg)
+				if msg == "" {
+					msg = "站点鉴权失效"
+				}
+				uerr = errors.New(msg)
+			}
 			if uerr != nil {
 				if c.sentinel != nil {
 					authFailed := (ud != nil && ud.AuthFailed) || indexer.IsAuthFailedError(uerr)
@@ -1850,11 +1900,18 @@ func (c *SiteChain) RefreshSingleUserData(ctx context.Context, domainOrID string
 	}
 	startAt := time.Now()
 	siteLabel := firstNonEmptyStr(matched.Runtime.Name, matched.Def.Name, matched.Def.Domain)
-	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 15*time.Second)
+	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
 	if closeProxy != nil {
 		defer closeProxy()
 	}
 	ud, uerr := c.userdata.FetchAndParseWithClient(ctx, c.selectSiteClient(matched, proxyCli), matched)
+	if uerr == nil && ud != nil && (ud.AuthFailed || strings.TrimSpace(ud.ErrMsg) != "") {
+		msg := strings.TrimSpace(ud.ErrMsg)
+		if msg == "" {
+			msg = "站点鉴权失效"
+		}
+		uerr = errors.New(msg)
+	}
 	if uerr != nil {
 		if c.sentinel != nil {
 			authFailed := (ud != nil && ud.AuthFailed) || indexer.IsAuthFailedError(uerr)
@@ -1951,6 +2008,10 @@ func (c *SiteChain) FetchRSSFeeds(ctx context.Context, siteIDs []int64, maxConcu
 		failedNames    []string
 		perSite        = make(map[string]int, len(targets))
 	)
+	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
+	if closeProxy != nil {
+		defer closeProxy()
+	}
 	for _, st := range targets {
 		wg.Add(1)
 		go func(site *indexer.ResolvedSite) {
@@ -1963,7 +2024,7 @@ func (c *SiteChain) FetchRSSFeeds(ctx context.Context, siteIDs []int64, maxConcu
 			}
 			siteStart := time.Now()
 			siteLabel := firstNonEmptyStr(site.Runtime.Name, site.Def.Name, site.Def.Domain)
-			items, ferr := indexer.FetchSiteRSS(ctx, c.httpClient, site)
+			items, ferr := indexer.FetchSiteRSS(ctx, c.selectSiteClientOrDefault(site, proxyCli), site)
 			if ferr != nil {
 				safeErr := redactErrorQueryParams(ferr.Error())
 				mu.Lock()
@@ -2077,9 +2138,16 @@ func (c *SiteChain) FetchSpiderFeeds(ctx context.Context, siteIDs []int64, maxCo
 		}
 		return nil, nil
 	}
+	proxyCli, closeProxy := c.buildSharedProxyClient(ctx, 0)
+	if closeProxy != nil {
+		defer closeProxy()
+	}
 	spiders := c.spiders
 	if spiders == nil {
 		spiders = indexer.NewSpiderRegistry(c.httpClient, nil)
+		if c.proxyURLFn != nil {
+			spiders.SetClientSelector(c.siteClientSelector(0))
+		}
 	}
 	if c.logger != nil {
 		names := make([]string, 0, len(targets))
@@ -2148,7 +2216,7 @@ func (c *SiteChain) FetchSpiderFeeds(ctx context.Context, siteIDs []int64, maxCo
 				}
 				rssSite := *site
 				rssSite.Runtime.RSS = fallbackRSS
-				rssItems, rerr := indexer.FetchSiteRSS(ctx, c.httpClient, &rssSite)
+				rssItems, rerr := indexer.FetchSiteRSS(ctx, c.selectSiteClientOrDefault(&rssSite, proxyCli), &rssSite)
 				if rerr != nil {
 					if c.logger != nil {
 						safeRErr := redactErrorQueryParams(rerr.Error())

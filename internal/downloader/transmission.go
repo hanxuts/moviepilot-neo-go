@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"path"
 	"strings"
@@ -264,12 +263,7 @@ func trStatusName(code int) string {
 
 func (t *TransmissionClient) rawToItem(r trRawTorrent) TorrentItem {
 	rawState := trStatusName(r.Status)
-	pct := math.Round(r.PercentDone*10000.0) / 100.0
-	if pct < 0 {
-		pct = 0
-	} else if pct > 100 {
-		pct = 100
-	}
+	pct := progressRatioToPercent(r.PercentDone)
 	completedBytes := max(int64(0), r.TotalSize-r.LeftUntilDone)
 	isPaused := r.Status == 0
 	isCompleted := r.Status == 5 || r.Status == 6 || (r.Status == 0 && r.PercentDone >= 1.0)
@@ -488,11 +482,11 @@ func (t *TransmissionClient) RemoveTorrents(ctx context.Context, hashes []string
 	if len(clean) == 0 {
 		return &DeleteResult{}, nil
 	}
-	var cleanupDirs []string
+	var cleanup cleanupPlan
 	if deleteFiles && strings.TrimSpace(t.cfg.DownloadRoot) != "" {
 		if items, err := t.ListTorrents(ctx, ListFilter{Hashes: clean}); err == nil {
 			for _, it := range items {
-				cleanupDirs = append(cleanupDirs, collectCleanupCandidates(it.ContentPath, it.SavePath, t.cfg.PathMappings)...)
+				cleanup.merge(collectCleanupPlan(it.ContentPath, it.SavePath, t.cfg.PathMappings))
 			}
 		}
 	}
@@ -503,8 +497,8 @@ func (t *TransmissionClient) RemoveTorrents(ctx context.Context, hashes []string
 		return nil, err
 	}
 	removedDirs := 0
-	if deleteFiles && len(cleanupDirs) > 0 && strings.TrimSpace(t.cfg.DownloadRoot) != "" {
-		removedDirs = CleanupEmptyDirTree(cleanupDirs, t.cfg.DownloadRoot)
+	if deleteFiles && len(cleanup.dirs) > 0 && strings.TrimSpace(t.cfg.DownloadRoot) != "" {
+		removedDirs = cleanupEmptyDirTreeWithPlan(ctx, cleanup, t.cfg.DownloadRoot)
 	}
 	return &DeleteResult{
 		DeletedCount: len(clean),
@@ -545,6 +539,36 @@ func (t *TransmissionClient) SetTorrentTags(ctx context.Context, hashes []string
 		if err := t.callRPC(ctx, "torrent-set", map[string]any{
 			"ids":    []string{h},
 			"labels": merged,
+		}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveTorrentTags 安全移除指定种子上的目标标签（先读后过滤写回，未命中则跳过）。
+func (t *TransmissionClient) RemoveTorrentTags(ctx context.Context, hashes []string, tags []string) error {
+	clean := normalizeHashes(hashes)
+	rmTags := NormalizeTags(tags)
+	if len(clean) == 0 || len(rmTags) == 0 {
+		return nil
+	}
+	existing, err := t.ListTorrents(ctx, ListFilter{Hashes: clean})
+	if err != nil {
+		return err
+	}
+	rmSet := make(map[string]struct{}, len(rmTags))
+	for _, tg := range rmTags {
+		rmSet[strings.ToLower(tg)] = struct{}{}
+	}
+	for _, it := range existing {
+		kept, removed := filterOutTags(it.Tags, rmSet)
+		if !removed {
+			continue
+		}
+		if err := t.callRPC(ctx, "torrent-set", map[string]any{
+			"ids":    []string{it.Hash},
+			"labels": kept,
 		}, nil); err != nil {
 			return err
 		}
@@ -679,7 +703,7 @@ func (t *TransmissionClient) GetTorrentFiles(ctx context.Context, hash string) (
 	for i, f := range tr.Files {
 		var pct float64
 		if f.Length > 0 {
-			pct = math.Round(float64(f.BytesCompleted)/float64(f.Length)*10000.0) / 100.0
+			pct = progressBytesToPercent(f.BytesCompleted, f.Length)
 		}
 		wanted := true
 		prio := 0

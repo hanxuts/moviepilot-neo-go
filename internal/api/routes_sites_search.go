@@ -235,6 +235,16 @@ func maskSensitiveURLCredentials(rawURL string) string {
 				maskedFields = append(maskedFields, rawK+"="+maskCredentialTokenForURL(decV))
 				continue
 			}
+			if hasEq && strings.EqualFold(strings.TrimSpace(decK), "tr") {
+				decV, vErr := url.QueryUnescape(rawV)
+				if vErr == nil && strings.Contains(decV, "://") {
+					maskedTracker := maskSensitiveURLCredentials(decV)
+					if maskedTracker != decV {
+						maskedFields = append(maskedFields, rawK+"="+url.QueryEscape(maskedTracker))
+						continue
+					}
+				}
+			}
 			if !hasEq && (isSensitiveURLQueryKey(decK) || isHexTokenSegment(decK) || len(strings.TrimSpace(decK)) >= 24) {
 				maskedFields = append(maskedFields, maskCredentialTokenForURL(decK))
 				continue
@@ -1873,8 +1883,49 @@ func (s *Server) clearLastSearch() int {
 	return total
 }
 
+func isAdminSearchViewer(ctx context.Context) bool {
+	p, ok := PrincipalFromContext(ctx)
+	return ok && p != nil && p.IsAdmin()
+}
+
+// sanitizeSearchResultItem 深拷贝单条搜索结果并对非管理员脱敏种子链接与详情页中的敏感凭据，
+// 绝不原地修改共享切片或影响管理员/后台下载链。
+func sanitizeSearchResultItem(it indexer.SearchResultItem) indexer.SearchResultItem {
+	cp := it
+	if cp.Torrent.Enclosure != "" {
+		cp.Torrent.Enclosure = maskSensitiveURLCredentials(cp.Torrent.Enclosure)
+	}
+	if cp.Torrent.PageURL != "" {
+		cp.Torrent.PageURL = maskSensitiveURLCredentials(cp.Torrent.PageURL)
+	}
+	if len(it.Torrent.Labels) > 0 {
+		cp.Torrent.Labels = append([]string(nil), it.Torrent.Labels...)
+	}
+	return cp
+}
+
+func sanitizeSearchItemsForViewer(ctx context.Context, items []indexer.SearchResultItem) []indexer.SearchResultItem {
+	if isAdminSearchViewer(ctx) || len(items) == 0 {
+		return items
+	}
+	out := make([]indexer.SearchResultItem, len(items))
+	for i, it := range items {
+		out[i] = sanitizeSearchResultItem(it)
+	}
+	return out
+}
+
+func sanitizeSearchSSEEventForViewer(ctx context.Context, ev indexer.SearchSSEEvent) indexer.SearchSSEEvent {
+	if isAdminSearchViewer(ctx) || len(ev.Items) == 0 {
+		return ev
+	}
+	cp := ev
+	cp.Items = sanitizeSearchItemsForViewer(ctx, ev.Items)
+	return cp
+}
+
 func (s *Server) handleSearchLast(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.getLastSearch(r.Context()))
+	writeJSON(w, http.StatusOK, sanitizeSearchItemsForViewer(r.Context(), s.getLastSearch(r.Context())))
 }
 
 func parseSiteIDsParam(raw string) []int64 {
@@ -2055,6 +2106,11 @@ func (s *Server) buildSearchParams(r *http.Request, mediaID string) chain.Search
 		}
 	}
 
+	epGroup := strings.TrimSpace(q.Get("episode_group"))
+	if epGroup == "" && targetMedia != nil {
+		epGroup = strings.TrimSpace(targetMedia.EpisodeGroup)
+	}
+
 	return chain.SearchChainParams{
 		Keywords:           kws,
 		Media:              targetMedia,
@@ -2065,6 +2121,8 @@ func (s *Server) buildSearchParams(r *http.Request, mediaID string) chain.Search
 		FilterProfileName:  rawRule,
 		FilterProfileNames: filterNames,
 		DisableFilter:      disableFilter,
+		EpisodeGroup:       epGroup,
+		EpisodeRemapHook:   s.episodeRemapHooks(),
 	}
 }
 
@@ -2095,8 +2153,9 @@ func (s *Server) executeSyncSearch(w http.ResponseWriter, r *http.Request, media
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error(), Data: []any{}})
 		return
 	}
-	s.setLastSearch(r.Context(), items)
-	writeJSON(w, http.StatusOK, APIResponse{Success: true, Data: items})
+	viewItems := sanitizeSearchItemsForViewer(r.Context(), items)
+	s.setLastSearch(r.Context(), viewItems)
+	writeJSON(w, http.StatusOK, APIResponse{Success: true, Data: viewItems})
 }
 
 func (s *Server) handleSearchTitleStream(w http.ResponseWriter, r *http.Request) {
@@ -2143,13 +2202,13 @@ func (s *Server) executeSSESearch(w http.ResponseWriter, r *http.Request, mediaI
 		if ev.Event == indexer.SSEEventDone {
 			doneEmitted = true
 		}
-		emit(string(ev.Event), ev)
+		emit(string(ev.Event), sanitizeSearchSSEEventForViewer(r.Context(), ev))
 	})
 	if err != nil {
 		emit("error", map[string]any{"message": err.Error()})
 		return
 	}
-	s.setLastSearch(r.Context(), items)
+	s.setLastSearch(r.Context(), sanitizeSearchItemsForViewer(r.Context(), items))
 	if !doneEmitted {
 		emit("done", map[string]any{"total": len(items)})
 	}

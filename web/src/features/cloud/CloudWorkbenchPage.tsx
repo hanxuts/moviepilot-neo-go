@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -338,7 +338,7 @@ function countDiffKeys<T extends Record<string, any>>(a: T, b: T): number {
 }
 
 const CLOUD_HERO_GRID_CLASS =
-  'p-4 sm:px-5 sm:py-4 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)_196px_228px] xl:grid-cols-[280px_minmax(0,1fr)_216px_236px] items-center gap-4 lg:gap-5'
+  'p-4 sm:px-5 sm:py-4 grid grid-cols-1 lg:grid-cols-[minmax(268px,1.05fr)_minmax(0,1.25fr)_196px_228px] xl:grid-cols-[minmax(296px,1.05fr)_minmax(0,1.25fr)_210px_236px] items-center gap-4 lg:gap-5'
 
 export default function CloudWorkbenchPage() {
   const formId = useId()
@@ -364,7 +364,12 @@ export default function CloudWorkbenchPage() {
     open: false,
     mode: 'oauth',
   })
+  const [confirmClearCookie, setConfirmClearCookie] = useState(false)
   const openQrModal = (mode: Cloud115QrMode) => setQrModal({ open: true, mode })
+
+  useEffect(() => {
+    setConfirmClearCookie(false)
+  }, [activeTab])
 
   // 离线与分享表单状态
   const [offlineLinks, setOfflineLinks] = useState('')
@@ -390,6 +395,7 @@ export default function CloudWorkbenchPage() {
   const [uploadPolicyBaseline, setUploadPolicyBaseline] = useState<Cloud115UploadPolicyForm>(DEFAULT_UPLOAD_POLICY)
   const [neoWarpForm, setNeoWarpForm] = useState<NeoWarpConfigForm>(DEFAULT_NEOWARP_FORM)
   const [neoWarpBaseline, setNeoWarpBaseline] = useState<NeoWarpConfigForm>(DEFAULT_NEOWARP_FORM)
+  const [neoWarpHydrated, setNeoWarpHydrated] = useState(false)
   const [strmPolicy, setStrmPolicy] = useState<StrmPolicyForm>(DEFAULT_STRM_POLICY)
   const [strmBaseline, setStrmBaseline] = useState<StrmPolicyForm>(DEFAULT_STRM_POLICY)
   const [strmOutputPickerOpen, setStrmOutputPickerOpen] = useState(false)
@@ -477,14 +483,23 @@ export default function CloudWorkbenchPage() {
         api.get<Record<string, any>>('system/env').catch(() => null),
         api.get('system/setting/Cloud115Config').catch(() => null),
         api
-          .get<{ data?: { config?: { strm_output_dir?: string } }; config?: { strm_output_dir?: string } }>(
-            'cloud/strm/overview',
-          )
+          .get<{
+            data?: { config?: { strm_output_dir?: string }; sample_strm_url?: string; total_strm?: number }
+            config?: { strm_output_dir?: string }
+            sample_strm_url?: string
+            total_strm?: number
+          }>('cloud/strm/overview')
           .catch(() => null),
       ])
       const effectiveStrmRoot = String(
         strmOverviewRes?.data?.config?.strm_output_dir || strmOverviewRes?.config?.strm_output_dir || '',
       ).trim()
+      const overviewSampleUrl = String(
+        strmOverviewRes?.data?.sample_strm_url || strmOverviewRes?.sample_strm_url || '',
+      )
+      const overviewTotalStrm = Number(
+        strmOverviewRes?.data?.total_strm ?? strmOverviewRes?.total_strm ?? 0,
+      ) || 0
       const env =
         envRes && typeof envRes === 'object' && 'data' in envRes && envRes.data && typeof envRes.data === 'object'
           ? (envRes.data as Record<string, any>)
@@ -516,6 +531,8 @@ export default function CloudWorkbenchPage() {
 
       return {
         rawU115StrmConfig: u115StrmObj as Record<string, any>,
+        overviewSampleUrl,
+        overviewTotalStrm,
         form: {
           channel_priority: normalizePriority(rawPriority),
           api_qps: Number.isFinite(rawApiQps) && rawApiQps > 0 ? rawApiQps : DEFAULT_RATE_FORM.api_qps,
@@ -616,6 +633,7 @@ export default function CloudWorkbenchPage() {
 
       return {
         servers,
+        rawConfig: mp,
         form: {
           port,
           server_type: serverType,
@@ -661,6 +679,7 @@ export default function CloudWorkbenchPage() {
         setNeoWarpForm(neoWarpConfigQ.data.form)
         setNeoWarpBaseline(neoWarpConfigQ.data.form)
         neoWarpHydratedRef.current = true
+        setNeoWarpHydrated(true)
       }
     }
   }, [neoWarpConfigQ.data])
@@ -754,9 +773,36 @@ export default function CloudWorkbenchPage() {
               : []
       return list as EmbyDeleteConfirmItem[]
     },
+    refetchInterval: query => {
+      const items = query.state.data
+      return Array.isArray(items) && items.some(i => i.status === 'executing') ? 2500 : false
+    },
   })
 
   // Mutations
+  const invalidateCloud115CredentialQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
+    void queryClient.invalidateQueries({ queryKey: ['cloud', 'credentials'] })
+    void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
+    void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] })
+    void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
+  }, [queryClient])
+
+  const clearCookieMut = useMutation({
+    mutationFn: async () => {
+      const res = await api.delete<ApiWriteResult>('cloud/auth/cookie')
+      const errMsg = getApiFailureMessage(res, '删除 115 Cookie 失败')
+      if (errMsg) throw new Error(errMsg)
+      return res
+    },
+    onSuccess: res => {
+      setConfirmClearCookie(false)
+      toast.success(res?.message || '已清空 115 Cookie 凭证')
+      invalidateCloud115CredentialQueries()
+    },
+    onError: err => toast.error(err instanceof Error ? err.message : '删除 115 Cookie 失败'),
+  })
+
   const resetGuardMut = useMutation({
     mutationFn: () => api.post<ApiWriteResult>('cloud/guard/reset', {}),
     onSuccess: res => {
@@ -774,27 +820,28 @@ export default function CloudWorkbenchPage() {
 
   const saveRateMut = useMutation({
     mutationFn: async () => {
-      const apiQps = Math.max(0.5, Number(rateForm.api_qps) || DEFAULT_RATE_FORM.api_qps)
-      const downurlQps = Math.max(0.5, Number(rateForm.downurl_qps) || DEFAULT_RATE_FORM.downurl_qps)
+      const snapshot: Cloud115RateForm = { ...rateForm }
+      const apiQps = Math.max(0.5, Number(snapshot.api_qps) || DEFAULT_RATE_FORM.api_qps)
+      const downurlQps = Math.max(0.5, Number(snapshot.downurl_qps) || DEFAULT_RATE_FORM.downurl_qps)
       const cooldownMin = Math.max(
         1,
-        Number(rateForm.cloudguard_cooldown_min) || DEFAULT_RATE_FORM.cloudguard_cooldown_min,
+        Number(snapshot.cloudguard_cooldown_min) || DEFAULT_RATE_FORM.cloudguard_cooldown_min,
       )
-      const multiTempDir = rateForm.multi_playback_temp_dir.trim() || DEFAULT_RATE_FORM.multi_playback_temp_dir
-      const multiDelay = Math.max(0, Math.min(1440, Math.floor(Number(rateForm.multi_playback_delete_delay) || 0)))
+      const multiTempDir = snapshot.multi_playback_temp_dir.trim() || DEFAULT_RATE_FORM.multi_playback_temp_dir
+      const multiDelay = Math.max(0, Math.min(1440, Math.floor(Number(snapshot.multi_playback_delete_delay) || 0)))
       const [cfgRes, envRes] = await Promise.all([
         api.post<ApiWriteResult>('system/setting/U115StrmConfig', {
           ...(rateConfigQ.data?.rawU115StrmConfig || {}),
-          channel_priority: rateForm.channel_priority,
+          channel_priority: snapshot.channel_priority,
           api_qps: apiQps,
           downurl_qps: downurlQps,
           cloudguard_cooldown_min: cooldownMin,
-          multi_playback: rateForm.multi_playback,
+          multi_playback: snapshot.multi_playback,
           multi_playback_temp_dir: multiTempDir,
           multi_playback_delete_delay: multiDelay,
         }),
         api.post<ApiWriteResult>('system/env', {
-          U115_AUTH_MODE: rateForm.channel_priority,
+          U115_AUTH_MODE: snapshot.channel_priority,
           U115_QPS_LIMIT: apiQps,
           U115_DOWNURL_QPS: downurlQps,
         }),
@@ -803,10 +850,11 @@ export default function CloudWorkbenchPage() {
       if (err1) throw new Error(err1)
       const err2 = getApiFailureMessage(envRes, '同步 115 速率环境变量失败')
       if (err2) throw new Error(err2)
+      return snapshot
     },
-    onSuccess: () => {
-      setRateBaseline(rateForm)
-      latestRateServerRef.current = rateForm
+    onSuccess: savedSnapshot => {
+      setRateBaseline(savedSnapshot)
+      latestRateServerRef.current = savedSnapshot
       toast.success('115 速率与风控参数已保存')
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'u115-rate-config'] })
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
@@ -817,62 +865,76 @@ export default function CloudWorkbenchPage() {
 
   const saveUploadPolicyMut = useMutation({
     mutationFn: async () => {
-      const res = await api.put<ApiWriteResult>('cloud115/upload-policy', uploadPolicy)
+      const snapshot: Cloud115UploadPolicyForm = { ...uploadPolicy }
+      const res = await api.put<ApiWriteResult>('cloud115/upload-policy', snapshot)
       const errMsg = getApiFailureMessage(res, '保存 115 秒传与上传策略失败')
       if (errMsg) throw new Error(errMsg)
-      return res
+      return { res, snapshot }
     },
-    onSuccess: res => {
-      setUploadPolicyBaseline(uploadPolicy)
-      latestUploadServerRef.current = uploadPolicy
+    onSuccess: ({ res, snapshot }) => {
+      setUploadPolicyBaseline(snapshot)
+      latestUploadServerRef.current = snapshot
       toast.success(res?.message || '115 秒传与上传策略已保存并生效')
       void queryClient.invalidateQueries({ queryKey: ['cloud115', 'upload-policy'] })
     },
     onError: err => toast.error(err instanceof Error ? err.message : '保存 115 秒传与上传策略失败'),
   })
 
-  const buildNeoWarpPayload = () => ({
-    listen_addr: `:${Number(neoWarpForm.port) || DEFAULT_NEOWARP_FORM.port}`,
-    server_name: neoWarpForm.upstream_server || 'Emby',
-    server_type:
-      neoWarpForm.server_type === 'jellyfin'
-        ? 'jellyfin'
-        : neoWarpForm.server_type === 'ugreen'
-          ? 'ugreen'
-          : 'emby',
-    upstream_url: neoWarpForm.upstream_url.trim(),
-    upstream_insecure_skip_verify: Boolean(neoWarpForm.upstream_insecure_skip_verify),
-    default_storage: 'u115',
-    block_ffprobe_on_hit: Boolean(neoWarpForm.block_ffprobe),
-    disable_transcode_for_strm: Boolean(neoWarpForm.disable_strm_transcode),
-    ip_bucket_mode: neoWarpForm.ip_bucket_mode || 'server_egress',
-    prewarm_on_detail: Boolean(neoWarpForm.detail_preheat),
-    prewarm_on_progress: true,
-    prewarm_lead_seconds: Math.max(30, Number(neoWarpForm.lead_seconds) || DEFAULT_NEOWARP_FORM.lead_seconds),
-    modify_base_html_player: Boolean(neoWarpForm.web_cors_patch),
-    enable_emby_srt_to_ass: Boolean(neoWarpForm.subtitle_srt_to_ass),
-    client_filter_mode: neoWarpForm.ua_mode || 'off',
-    client_filter_patterns: String(neoWarpForm.ua_list || '')
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean),
-  })
+  const buildNeoWarpPayload = (form: NeoWarpConfigForm = neoWarpForm) => {
+    const rawMp = neoWarpConfigQ.data?.rawConfig
+    const preservedDefaultStorage =
+      typeof rawMp?.default_storage === 'string' && rawMp.default_storage.trim()
+        ? rawMp.default_storage.trim()
+        : undefined
+    const preservedPrewarmOnProgress =
+      typeof rawMp?.prewarm_on_progress === 'boolean' ? rawMp.prewarm_on_progress : undefined
+    return {
+      listen_addr: `:${Number(form.port) || DEFAULT_NEOWARP_FORM.port}`,
+      server_name: form.upstream_server || 'Emby',
+      server_type:
+        form.server_type === 'jellyfin'
+          ? 'jellyfin'
+          : form.server_type === 'ugreen'
+            ? 'ugreen'
+            : 'emby',
+      upstream_url: form.upstream_url.trim(),
+      upstream_insecure_skip_verify: Boolean(form.upstream_insecure_skip_verify),
+      ...(preservedDefaultStorage !== undefined ? { default_storage: preservedDefaultStorage } : {}),
+      block_ffprobe_on_hit: Boolean(form.block_ffprobe),
+      disable_transcode_for_strm: Boolean(form.disable_strm_transcode),
+      ip_bucket_mode: form.ip_bucket_mode || 'server_egress',
+      prewarm_on_detail: Boolean(form.detail_preheat),
+      ...(preservedPrewarmOnProgress !== undefined ? { prewarm_on_progress: preservedPrewarmOnProgress } : {}),
+      prewarm_lead_seconds: Math.max(30, Number(form.lead_seconds) || DEFAULT_NEOWARP_FORM.lead_seconds),
+      modify_base_html_player: Boolean(form.web_cors_patch),
+      enable_emby_srt_to_ass: Boolean(form.subtitle_srt_to_ass),
+      client_filter_mode: form.ua_mode || 'off',
+      client_filter_patterns: String(form.ua_list || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean),
+    }
+  }
+
+  const canStartNeoWarp = neoWarpConfigQ.isSuccess && !neoWarpConfigQ.isError && neoWarpHydrated
 
   const saveNeoWarpMut = useMutation({
     mutationFn: async () => {
-      const port = Number(neoWarpForm.port) || DEFAULT_NEOWARP_FORM.port
+      const snapshot: NeoWarpConfigForm = { ...neoWarpForm }
+      const port = Number(snapshot.port) || DEFAULT_NEOWARP_FORM.port
       const [cfgRes, envRes] = await Promise.all([
-        api.post<ApiWriteResult>('mediaproxy/config', buildNeoWarpPayload()),
+        api.post<ApiWriteResult>('mediaproxy/config', buildNeoWarpPayload(snapshot)),
         api.post<ApiWriteResult>('system/env', { NEOWARP_PORT: port }),
       ])
       const err1 = getApiFailureMessage(cfgRes, '保存 Neo-Warp 302 反代配置失败')
       if (err1) throw new Error(err1)
       const err2 = getApiFailureMessage(envRes, '同步反代端口环境变量失败')
       if (err2) throw new Error(err2)
+      return snapshot
     },
-    onSuccess: () => {
-      setNeoWarpBaseline(neoWarpForm)
-      latestNeoWarpServerRef.current = neoWarpForm
+    onSuccess: savedSnapshot => {
+      setNeoWarpBaseline(savedSnapshot)
+      latestNeoWarpServerRef.current = savedSnapshot
       toast.success('Neo-Warp 302 反代配置已保存')
       void queryClient.invalidateQueries({ queryKey: ['mediaproxy'] })
     },
@@ -888,6 +950,13 @@ export default function CloudWorkbenchPage() {
     failed: number
     duration_ms: number
   } | null>(null)
+  // 仅在设置 Tab 且用户编辑了与服务端生效值不同的模板草稿时才增量请求预览，
+  // 避免在「STRM 管理」Tab 与 StrmManagementTab 双发或在「设置」Tab 与 rateConfigQ 双发 cloud/strm/overview
+  const savedStrmTemplate = rateConfigQ.data?.strmPolicy.strm_url_template ?? ''
+  const needsLiveTemplatePreview =
+    activeTab === 'settings' &&
+    rateConfigQ.isFetched &&
+    strmPolicy.strm_url_template !== savedStrmTemplate
   const strmPreviewQ = useQuery({
     queryKey: ['cloud', 'strm', 'preview', strmPolicy.strm_url_template],
     queryFn: async () => {
@@ -897,24 +966,32 @@ export default function CloudWorkbenchPage() {
         totalStrm: Number(res?.data?.total_strm ?? res?.total_strm ?? 0) || 0,
       }
     },
-    enabled: activeTab === 'settings' || activeTab === 'strm',
+    enabled: needsLiveTemplatePreview,
     placeholderData: prev => prev,
   })
 
   useEffect(() => {
-    if (typeof strmPreviewQ.data?.sampleUrl === 'string' && strmPreviewQ.data.sampleUrl) {
-      setStrmDraftPreview(strmPreviewQ.data.sampleUrl)
+    const sample =
+      (needsLiveTemplatePreview ? strmPreviewQ.data?.sampleUrl : undefined) ||
+      rateConfigQ.data?.overviewSampleUrl ||
+      ''
+    if (sample) {
+      setStrmDraftPreview(sample)
     }
-  }, [strmPreviewQ.data])
+  }, [needsLiveTemplatePreview, strmPreviewQ.data, rateConfigQ.data?.overviewSampleUrl])
 
-  const strmOverviewTotal = strmPreviewQ.data?.totalStrm ?? 0
+  const strmOverviewTotal =
+    (needsLiveTemplatePreview ? strmPreviewQ.data?.totalStrm : undefined) ??
+    rateConfigQ.data?.overviewTotalStrm ??
+    0
 
   const rewriteStrmMut = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      const submittedTemplate = strmPolicy.strm_url_template
       rewriteAbortRef.current?.abort()
       const controller = new AbortController()
       rewriteAbortRef.current = controller
-      return api.post<{
+      const res = await api.post<{
         success?: boolean
         message?: string
         data?: {
@@ -932,12 +1009,13 @@ export default function CloudWorkbenchPage() {
         'cloud/strm/rewrite',
         {
           save_template: true,
-          strm_url_template: strmPolicy.strm_url_template,
+          strm_url_template: submittedTemplate,
         },
         { signal: controller.signal },
       )
+      return { res, submittedTemplate }
     },
-    onSuccess: res => {
+    onSuccess: ({ res, submittedTemplate }) => {
       const errMsg = getApiFailureMessage(res, '批量转换存量 STRM 失败')
       if (errMsg) {
         toast.error(errMsg)
@@ -945,8 +1023,11 @@ export default function CloudWorkbenchPage() {
       }
       if (res?.data?.stats) setStrmRewriteResult(res.data.stats)
       if (res?.data?.sample_strm_url) setStrmDraftPreview(res.data.sample_strm_url)
-      setStrmBaseline(strmPolicy)
-      latestStrmServerRef.current = strmPolicy
+      // 仅按提交瞬间捕获的模板快照回写基线，避免转换期间的后续编辑被静默吞掉
+      setStrmBaseline(prev => ({ ...prev, strm_url_template: submittedTemplate }))
+      if (latestStrmServerRef.current) {
+        latestStrmServerRef.current = { ...latestStrmServerRef.current, strm_url_template: submittedTemplate }
+      }
       toast.success(res?.message || '存量 STRM 格式转换已完成（已保持修改时间不变）')
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'u115-rate-config'] })
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'strm'] })
@@ -997,21 +1078,23 @@ export default function CloudWorkbenchPage() {
 
   const saveStrmPolicyMut = useMutation({
     mutationFn: async () => {
-      const interval = Math.max(30, Number(strmPolicy.lifeevent_interval_sec) || DEFAULT_STRM_POLICY.lifeevent_interval_sec)
+      const snapshot: StrmPolicyForm = { ...strmPolicy }
+      const interval = Math.max(30, Number(snapshot.lifeevent_interval_sec) || DEFAULT_STRM_POLICY.lifeevent_interval_sec)
       const res = await api.post<ApiWriteResult>('system/setting/U115StrmConfig', {
         ...(rateConfigQ.data?.rawU115StrmConfig || {}),
-        strm_output_dir: strmPolicy.strm_output_dir.trim() || DEFAULT_STRM_POLICY.strm_output_dir,
-        strm_url_template: strmPolicy.strm_url_template.trim(),
-        strm_follow_subtitles: Boolean(strmPolicy.strm_follow_subtitles),
+        strm_output_dir: snapshot.strm_output_dir.trim() || DEFAULT_STRM_POLICY.strm_output_dir,
+        strm_url_template: snapshot.strm_url_template.trim(),
+        strm_follow_subtitles: Boolean(snapshot.strm_follow_subtitles),
         lifeevent_interval_sec: interval,
-        audit_12libs_cron: strmPolicy.audit_12libs_cron.trim() || DEFAULT_STRM_POLICY.audit_12libs_cron,
+        audit_12libs_cron: snapshot.audit_12libs_cron.trim() || DEFAULT_STRM_POLICY.audit_12libs_cron,
       })
       const errMsg = getApiFailureMessage(res, '保存 STRM 与云端变更同步策略失败')
       if (errMsg) throw new Error(errMsg)
+      return snapshot
     },
-    onSuccess: () => {
-      setStrmBaseline(strmPolicy)
-      latestStrmServerRef.current = strmPolicy
+    onSuccess: savedSnapshot => {
+      setStrmBaseline(savedSnapshot)
+      latestStrmServerRef.current = savedSnapshot
       toast.success('STRM 与云端变更同步策略已保存')
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'u115-rate-config'] })
       void queryClient.invalidateQueries({ queryKey: ['cloud', 'strm'] })
@@ -1020,10 +1103,15 @@ export default function CloudWorkbenchPage() {
   })
 
   const toggleWarpMut = useMutation({
-    mutationFn: (nextEnabled: boolean) =>
-      nextEnabled
-        ? api.post<ApiWriteResult>('mediaproxy/start', buildNeoWarpPayload())
-        : api.post<ApiWriteResult>('mediaproxy/stop'),
+    mutationFn: async (nextEnabled: boolean) => {
+      if (nextEnabled) {
+        if (!canStartNeoWarp) {
+          throw new Error('302 反代配置尚未加载完成，已拦截启动以防默认值覆写线上配置')
+        }
+        return api.post<ApiWriteResult>('mediaproxy/start', buildNeoWarpPayload())
+      }
+      return api.post<ApiWriteResult>('mediaproxy/stop')
+    },
     onSuccess: (res, nextEnabled) => {
       const errMsg = getApiFailureMessage(res, nextEnabled ? '启动 302 反代失败' : '停止 302 反代失败')
       if (errMsg) {
@@ -1324,6 +1412,8 @@ export default function CloudWorkbenchPage() {
   const warp = warpQ.data
   const deleteRecords = deleteConfirmQ.data || []
   const pendingDeletesCount = deleteRecords.filter(i => i.status === 'pending').length
+  const executingDeletesCount = deleteRecords.filter(i => i.status === 'executing').length
+  const activeDeletesCount = pendingDeletesCount + executingDeletesCount
 
   const openApiAppId = credsQ.data?.appId || ''
   const cookieAppsSummary = cookieApps.map(a => COOKIE_APP_SHORT_LABELS[a]).join(' / ')
@@ -1433,38 +1523,38 @@ export default function CloudWorkbenchPage() {
     }
   }
 
-  const buildRateStrmFields = () => {
-    const apiQps = Math.max(0.5, Number(rateForm.api_qps) || DEFAULT_RATE_FORM.api_qps)
-    const downurlQps = Math.max(0.5, Number(rateForm.downurl_qps) || DEFAULT_RATE_FORM.downurl_qps)
+  const buildRateStrmFields = (form: Cloud115RateForm = rateForm) => {
+    const apiQps = Math.max(0.5, Number(form.api_qps) || DEFAULT_RATE_FORM.api_qps)
+    const downurlQps = Math.max(0.5, Number(form.downurl_qps) || DEFAULT_RATE_FORM.downurl_qps)
     const cooldownMin = Math.max(
       1,
-      Number(rateForm.cloudguard_cooldown_min) || DEFAULT_RATE_FORM.cloudguard_cooldown_min,
+      Number(form.cloudguard_cooldown_min) || DEFAULT_RATE_FORM.cloudguard_cooldown_min,
     )
-    const multiTempDir = rateForm.multi_playback_temp_dir.trim() || DEFAULT_RATE_FORM.multi_playback_temp_dir
-    const multiDelay = Math.max(0, Math.min(1440, Math.floor(Number(rateForm.multi_playback_delete_delay) || 0)))
+    const multiTempDir = form.multi_playback_temp_dir.trim() || DEFAULT_RATE_FORM.multi_playback_temp_dir
+    const multiDelay = Math.max(0, Math.min(1440, Math.floor(Number(form.multi_playback_delete_delay) || 0)))
     return {
       apiQps,
       downurlQps,
       patch: {
-        channel_priority: rateForm.channel_priority,
+        channel_priority: form.channel_priority,
         api_qps: apiQps,
         downurl_qps: downurlQps,
         cloudguard_cooldown_min: cooldownMin,
-        multi_playback: rateForm.multi_playback,
+        multi_playback: form.multi_playback,
         multi_playback_temp_dir: multiTempDir,
         multi_playback_delete_delay: multiDelay,
       },
     }
   }
 
-  const buildStrmPolicyFields = () => {
-    const interval = Math.max(30, Number(strmPolicy.lifeevent_interval_sec) || DEFAULT_STRM_POLICY.lifeevent_interval_sec)
+  const buildStrmPolicyFields = (policy: StrmPolicyForm = strmPolicy) => {
+    const interval = Math.max(30, Number(policy.lifeevent_interval_sec) || DEFAULT_STRM_POLICY.lifeevent_interval_sec)
     return {
-      strm_output_dir: strmPolicy.strm_output_dir.trim() || DEFAULT_STRM_POLICY.strm_output_dir,
-      strm_url_template: strmPolicy.strm_url_template.trim(),
-      strm_follow_subtitles: Boolean(strmPolicy.strm_follow_subtitles),
+      strm_output_dir: policy.strm_output_dir.trim() || DEFAULT_STRM_POLICY.strm_output_dir,
+      strm_url_template: policy.strm_url_template.trim(),
+      strm_follow_subtitles: Boolean(policy.strm_follow_subtitles),
       lifeevent_interval_sec: interval,
-      audit_12libs_cron: strmPolicy.audit_12libs_cron.trim() || DEFAULT_STRM_POLICY.audit_12libs_cron,
+      audit_12libs_cron: policy.audit_12libs_cron.trim() || DEFAULT_STRM_POLICY.audit_12libs_cron,
     }
   }
 
@@ -1476,10 +1566,12 @@ export default function CloudWorkbenchPage() {
     if (!needRate && !needStrm && !needUpload) return
     // 当速率与 STRM 两区均修改时，合并为单次 POST system/setting/U115StrmConfig，彻底消除并发全量覆写丢配置竞态
     if (needRate && needStrm) {
+      const rateSnapshot: Cloud115RateForm = { ...rateForm }
+      const strmSnapshot: StrmPolicyForm = { ...strmPolicy }
       setSavingCombinedSettings(true)
       try {
-        const ratePart = buildRateStrmFields()
-        const strmPart = buildStrmPolicyFields()
+        const ratePart = buildRateStrmFields(rateSnapshot)
+        const strmPart = buildStrmPolicyFields(strmSnapshot)
         const mergedPayload = {
           ...(rateConfigQ.data?.rawU115StrmConfig || {}),
           ...ratePart.patch,
@@ -1488,7 +1580,7 @@ export default function CloudWorkbenchPage() {
         const [cfgRes, envRes] = await Promise.all([
           api.post<ApiWriteResult>('system/setting/U115StrmConfig', mergedPayload),
           api.post<ApiWriteResult>('system/env', {
-            U115_AUTH_MODE: rateForm.channel_priority,
+            U115_AUTH_MODE: rateSnapshot.channel_priority,
             U115_QPS_LIMIT: ratePart.apiQps,
             U115_DOWNURL_QPS: ratePart.downurlQps,
           }),
@@ -1497,10 +1589,10 @@ export default function CloudWorkbenchPage() {
         if (err1) throw new Error(err1)
         const err2 = getApiFailureMessage(envRes, '同步 115 速率环境变量失败')
         if (err2) throw new Error(err2)
-        setRateBaseline(rateForm)
-        latestRateServerRef.current = rateForm
-        setStrmBaseline(strmPolicy)
-        latestStrmServerRef.current = strmPolicy
+        setRateBaseline(rateSnapshot)
+        latestRateServerRef.current = rateSnapshot
+        setStrmBaseline(strmSnapshot)
+        latestStrmServerRef.current = strmSnapshot
         toast.success('云盘速率与 STRM 策略已合并保存')
         void queryClient.invalidateQueries({ queryKey: ['cloud', 'u115-rate-config'] })
         void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
@@ -1547,7 +1639,7 @@ export default function CloudWorkbenchPage() {
             value: 'sync-delete',
             label: '同步删除',
             icon: <Trash2 />,
-            badge: pendingDeletesCount > 0 ? pendingDeletesCount : undefined,
+            badge: activeDeletesCount > 0 ? activeDeletesCount : undefined,
           },
           { value: 'settings', label: '参数设置', icon: <Settings /> },
         ]}
@@ -1709,15 +1801,17 @@ export default function CloudWorkbenchPage() {
                       title={
                         cookieExpired
                           ? cookieAuthError || '登录会话已失效，请重新登录 115 Cookie'
-                          : !hasCookie && !hasOpenAPI
-                            ? '扫码或填写 OpenAPI / Cookie 授权'
-                            : undefined
+                          : hasCookie
+                            ? '补充 OpenAPI 授权以查看容量与上传'
+                            : hasOpenAPI
+                              ? '可补充 Cookie 通道以启用 LifeEvent 增量同步'
+                              : '扫码或填写 OpenAPI / Cookie 授权'
                       }
                     >
                       {cookieExpired
                         ? cookieAuthError || '登录会话已失效，已暂停自动增量同步，请重新扫码或更新 Cookie'
                         : hasCookie
-                          ? '补充 OpenAPI 授权以查看容量与稳定上传'
+                          ? '补充 OpenAPI 授权以查看容量与上传'
                           : hasOpenAPI
                             ? '可补充 Cookie 通道以启用 LifeEvent 增量同步'
                             : '扫码或填写 OpenAPI / Cookie 授权'}
@@ -2611,7 +2705,7 @@ export default function CloudWorkbenchPage() {
               <div className="flex items-center gap-2 min-w-0">
                 <ShieldAlert className="h-4 w-4 shrink-0" />
                 <span>
-                  加载 302 反代配置失败，已禁用保存以防默认值覆盖线上配置：
+                  加载 302 反代配置失败，已禁用保存与启动以防默认值覆盖线上配置：
                   {neoWarpConfigQ.error instanceof Error ? neoWarpConfigQ.error.message : '请重试'}
                 </span>
               </div>
@@ -2651,10 +2745,18 @@ export default function CloudWorkbenchPage() {
                   size="sm"
                   variant={warp?.enabled ? 'danger' : 'primary'}
                   loading={toggleWarpMut.isPending}
+                  disabled={!warp?.enabled && !canStartNeoWarp}
+                  title={
+                    !warp?.enabled && !canStartNeoWarp
+                      ? neoWarpConfigQ.isError
+                        ? '反代配置加载失败，请先重试加载后再启动'
+                        : '正在加载 302 反代配置…'
+                      : undefined
+                  }
                   onClick={() => {
                     if (warp?.enabled) {
                       setStopWarpConfirmOpen(true)
-                    } else {
+                    } else if (canStartNeoWarp) {
                       toggleWarpMut.mutate(true)
                     }
                   }}
@@ -2915,8 +3017,10 @@ export default function CloudWorkbenchPage() {
             visible={neoWarpDirtyCount > 0}
             count={neoWarpDirtyCount}
             saving={saveNeoWarpMut.isPending}
-            saveDisabled={neoWarpConfigQ.isError}
-            onSave={() => saveNeoWarpMut.mutateAsync()}
+            saveDisabled={!canStartNeoWarp}
+            onSave={async () => {
+              await saveNeoWarpMut.mutateAsync()
+            }}
             onDiscard={() => setNeoWarpForm(neoWarpBaseline)}
           />
         </div>
@@ -3036,15 +3140,54 @@ export default function CloudWorkbenchPage() {
                     </div>
                   </div>
                 </div>
-                <Button
-                  size="xs"
-                  variant={hasCookie && !cookieExpired ? 'secondary' : 'primary'}
-                  className="mp-touch-target shrink-0"
-                  onClick={() => openQrModal('cookie')}
-                >
-                  <QrCode className="h-3 w-3" />
-                  {cookieExpired ? '重新登录 Cookie' : hasCookie ? '管理 Cookie' : '扫码 / 填 Cookie'}
-                </Button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {hasCookie &&
+                    (confirmClearCookie ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          className="mp-touch-target"
+                          loading={clearCookieMut.isPending}
+                          onClick={() => clearCookieMut.mutate()}
+                        >
+                          确认删除
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="mp-touch-target"
+                          disabled={clearCookieMut.isPending}
+                          onClick={() => setConfirmClearCookie(false)}
+                        >
+                          取消
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="mp-touch-target text-[var(--status-err)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)]"
+                        disabled={clearCookieMut.isPending}
+                        onClick={() => setConfirmClearCookie(true)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        删除 Cookie
+                      </Button>
+                    ))}
+                  <Button
+                    size="xs"
+                    variant={hasCookie && !cookieExpired ? 'secondary' : 'primary'}
+                    className="mp-touch-target shrink-0"
+                    onClick={() => {
+                      setConfirmClearCookie(false)
+                      openQrModal('cookie')
+                    }}
+                  >
+                    <QrCode className="h-3 w-3" />
+                    {cookieExpired ? '重新登录 Cookie' : hasCookie ? '管理 Cookie' : '扫码 / 填 Cookie'}
+                  </Button>
+                </div>
               </div>
             </div>
 
@@ -3914,13 +4057,8 @@ export default function CloudWorkbenchPage() {
         initialMode={qrModal.mode}
         channelStatus={channelSnapshot}
         onOpenChange={open => setQrModal(prev => ({ ...prev, open }))}
-        onAuthorized={() => {
-          void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
-          void queryClient.invalidateQueries({ queryKey: ['cloud', 'credentials'] })
-          void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
-          void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] })
-          void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
-        }}
+        onAuthorized={invalidateCloud115CredentialQueries}
+        onCookieDeleted={invalidateCloud115CredentialQueries}
       />
 
       {/* 强行解除 115 风控冷却二次确认 */}

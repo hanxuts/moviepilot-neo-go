@@ -247,7 +247,7 @@ func (b *Bus) RegisterChain(eventType domain.EventType, priority int, handler do
 	}
 }
 
-// Publish 异步非阻塞广播事件至所有匹配订阅者无界队列。
+// Publish 异步非阻塞广播事件至所有匹配订阅者队列。
 func (b *Bus) Publish(_ context.Context, eventType domain.EventType, payload any) {
 	if b == nil || b.closed.Load() {
 		return
@@ -260,23 +260,35 @@ func (b *Bus) Publish(_ context.Context, eventType domain.EventType, payload any
 	}
 
 	b.mu.RLock()
+	if b.closed.Load() {
+		b.mu.RUnlock()
+		return
+	}
 	targets := make([]*asyncSubscriber, 0, len(b.subs))
 	for _, sub := range b.subs {
 		if sub.evType == "" || sub.evType == eventType {
 			targets = append(targets, sub)
 		}
 	}
+	// 在释放读锁并开始入队前一次性计入全部目标订阅者，避免先入队的快速订阅者消费完毕后
+	// pending 瞬时归零，导致并发 WaitIdle 在后续订阅者尚未入队前提前误判空闲返回。
+	if len(targets) > 0 {
+		b.pending.Add(int64(len(targets)))
+	}
 	b.mu.RUnlock()
 
+	var failed int64
 	for _, sub := range targets {
-		b.pending.Add(1)
 		enqueued, dropped := sub.enqueue(ev)
 		if !enqueued {
 			if dropped {
 				b.droppedCount.Add(1)
 			}
-			b.markDone(1)
+			failed++
 		}
+	}
+	if failed > 0 {
+		b.markDone(failed)
 	}
 }
 
@@ -294,14 +306,28 @@ func (b *Bus) markDone(delta int64) {
 	}
 }
 
+// PendingCount 返回当前尚未完成处理的在途异步事件投递数（含排队中与处理器执行中）。
+func (b *Bus) PendingCount() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.pending.Load()
+}
+
 // WaitIdle 阻塞等待直到当前已投递事件（含处理过程中派生的级联事件）全部异步执行完成。
 func (b *Bus) WaitIdle(ctx context.Context) error {
 	if b == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
 		if b.pending.Load() <= 0 || b.closed.Load() {
 			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		b.idleMu.Lock()
 		if b.pending.Load() <= 0 || b.closed.Load() {

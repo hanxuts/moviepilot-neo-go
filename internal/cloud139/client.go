@@ -1196,16 +1196,63 @@ func (c *Client) createSingleFolder(ctx context.Context, cred Credential, parent
 	return nil, fmt.Errorf("cloud139: 创建目录 %s 后未能确认结果", name)
 }
 
-// Rename 重命名移动云盘文件或目录。
+// cloud139BatchOpChunkSize 限制移动云盘单次批量移动/回收站提交的 ID 上限。
+const cloud139BatchOpChunkSize = 50
+
+// isProtectedRootID 判断给定节点 ID 是否为移动云盘根目录（含空字符串、"/"、"0"、默认根常量及当前凭据 RootID）。
+func isProtectedRootID(rawID string, cred Credential) bool {
+	id := strings.TrimSpace(rawID)
+	if id == "" || id == "/" || id == "0" || id == RootIDPersonalNew || id == RootIDPersonalOld {
+		return true
+	}
+	if rootID := strings.TrimSpace(cred.RootID); rootID != "" && id == rootID {
+		return true
+	}
+	return false
+}
+
+func sanitizeCloud139BatchIDs(fileIDs []string, cred Credential) ([]string, error) {
+	if len(fileIDs) == 0 {
+		return nil, errors.New("cloud139: 缺少云端文件 ID")
+	}
+	seen := make(map[string]struct{}, len(fileIDs))
+	clean := make([]string, 0, len(fileIDs))
+	for _, raw := range fileIDs {
+		id := strings.TrimSpace(raw)
+		if isProtectedRootID(id, cred) {
+			return nil, errors.New("cloud139: 禁止对云盘根目录或空 fileID 执行该操作")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return nil, errors.New("cloud139: 缺少有效的云端文件 ID")
+	}
+	return clean, nil
+}
+
+// Rename 重命名移动云盘文件或目录（严格拦截根目录与非法名称）。
 func (c *Client) Rename(ctx context.Context, fileID, newName string, isDir bool) error {
 	fid := strings.TrimSpace(fileID)
 	name := strings.TrimSpace(newName)
 	if fid == "" || name == "" {
 		return errors.New("cloud139: 重命名缺少 fileID 或目标名称")
 	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, '\x00') {
+		return errors.New("cloud139: 目标文件名不合法")
+	}
+	if isProtectedRootID(fid, c.SnapshotCredential()) {
+		return errors.New("cloud139: 禁止重命名移动云盘根目录")
+	}
 	cred, err := c.ensureReady(ctx)
 	if err != nil {
 		return err
+	}
+	if isProtectedRootID(fid, cred) {
+		return errors.New("cloud139: 禁止重命名移动云盘根目录")
 	}
 	if cred.Mode == ModePersonalOld {
 		if isDir {
@@ -1239,81 +1286,109 @@ func (c *Client) Rename(ctx context.Context, fileID, newName string, isDir bool)
 	return err
 }
 
-// Move 将移动云盘文件或目录移动到目标父目录（仅新版个人云支持）。
+// Move 将移动云盘文件或目录移动到目标父目录（仅新版个人云支持，严格拦截根目录并按上限自动分块）。
 func (c *Client) Move(ctx context.Context, fileIDs []string, targetDirID string) error {
-	cleanIDs := make([]string, 0, len(fileIDs))
-	for _, id := range fileIDs {
-		if s := strings.TrimSpace(id); s != "" {
-			cleanIDs = append(cleanIDs, s)
-		}
-	}
-	if len(cleanIDs) == 0 || strings.TrimSpace(targetDirID) == "" {
+	destID := strings.TrimSpace(targetDirID)
+	if len(fileIDs) == 0 || destID == "" {
 		return errors.New("cloud139: 移动缺少 fileIDs 或目标目录 ID")
 	}
+	if _, err := sanitizeCloud139BatchIDs(fileIDs, c.SnapshotCredential()); err != nil {
+		return err
+	}
 	cred, err := c.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	cleanIDs, err := sanitizeCloud139BatchIDs(fileIDs, cred)
 	if err != nil {
 		return err
 	}
 	if cred.Mode == ModePersonalOld {
 		return ErrUnsupportedMode
 	}
-	_, err = c.mobileDo(ctx, cred.Authorization, cred.APIHost+"/file/batchMove", object{
-		"fileIds":        cleanIDs,
-		"toParentFileId": strings.TrimSpace(targetDirID),
-	}, false)
-	if err == nil {
-		c.InvalidateCache()
+	anyMoved := false
+	for start := 0; start < len(cleanIDs); start += cloud139BatchOpChunkSize {
+		end := start + cloud139BatchOpChunkSize
+		if end > len(cleanIDs) {
+			end = len(cleanIDs)
+		}
+		chunk := cleanIDs[start:end]
+		if _, err = c.mobileDo(ctx, cred.Authorization, cred.APIHost+"/file/batchMove", object{
+			"fileIds":        chunk,
+			"toParentFileId": destID,
+		}, false); err != nil {
+			if anyMoved {
+				c.InvalidateCache()
+			}
+			return err
+		}
+		anyMoved = true
 	}
-	return err
+	c.InvalidateCache()
+	return nil
 }
 
-// Trash 将移动云盘文件或目录移入回收站（安全设计：绝不调用永久删除接口）。
+// Trash 将移动云盘文件或目录移入回收站（安全设计：绝不调用永久删除接口，严格拦截根目录并按上限自动分块）。
 func (c *Client) Trash(ctx context.Context, fileIDs []string, isDir bool) error {
-	cleanIDs := make([]string, 0, len(fileIDs))
-	for _, id := range fileIDs {
-		if s := strings.TrimSpace(id); s != "" {
-			cleanIDs = append(cleanIDs, s)
-		}
-	}
-	if len(cleanIDs) == 0 {
+	if len(fileIDs) == 0 {
 		return errors.New("cloud139: 删除缺少云端文件 ID")
+	}
+	if _, err := sanitizeCloud139BatchIDs(fileIDs, c.SnapshotCredential()); err != nil {
+		return err
 	}
 	cred, err := c.ensureReady(ctx)
 	if err != nil {
 		return err
 	}
-	if cred.Mode == ModePersonalOld {
-		contentList := []string{}
-		catalogList := []string{}
-		if isDir {
-			catalogList = cleanIDs
-		} else {
-			contentList = cleanIDs
+	cleanIDs, err := sanitizeCloud139BatchIDs(fileIDs, cred)
+	if err != nil {
+		return err
+	}
+	anyTrashed := false
+	for start := 0; start < len(cleanIDs); start += cloud139BatchOpChunkSize {
+		end := start + cloud139BatchOpChunkSize
+		if end > len(cleanIDs) {
+			end = len(cleanIDs)
 		}
-		_, err = c.mobileDo(ctx, cred.Authorization, c.legacyBaseURL+"/orchestration/personalCloud/batchOprTask/v1.0/createBatchOprTask", object{
-			"createBatchOprTaskReq": object{
-				"taskType":   2,
-				"actionType": 201,
-				"taskInfo": object{
-					"newCatalogID":    "",
-					"contentInfoList": contentList,
-					"catalogInfoList": catalogList,
+		chunk := cleanIDs[start:end]
+		if cred.Mode == ModePersonalOld {
+			contentList := []string{}
+			catalogList := []string{}
+			if isDir {
+				catalogList = chunk
+			} else {
+				contentList = chunk
+			}
+			_, err = c.mobileDo(ctx, cred.Authorization, c.legacyBaseURL+"/orchestration/personalCloud/batchOprTask/v1.0/createBatchOprTask", object{
+				"createBatchOprTaskReq": object{
+					"taskType":   2,
+					"actionType": 201,
+					"taskInfo": object{
+						"newCatalogID":    "",
+						"contentInfoList": contentList,
+						"catalogInfoList": catalogList,
+					},
+					"commonAccountInfo": object{
+						"account":     cred.Phone,
+						"accountType": 1,
+					},
 				},
-				"commonAccountInfo": object{
-					"account":     cred.Phone,
-					"accountType": 1,
-				},
-			},
-		}, false)
-	} else {
-		_, err = c.mobileDo(ctx, cred.Authorization, cred.APIHost+"/recyclebin/batchTrash", object{
-			"fileIds": cleanIDs,
-		}, false)
+			}, false)
+		} else {
+			_, err = c.mobileDo(ctx, cred.Authorization, cred.APIHost+"/recyclebin/batchTrash", object{
+				"fileIds": chunk,
+			}, false)
+		}
+		if err != nil {
+			if anyTrashed {
+				c.InvalidateCache()
+			}
+			return err
+		}
+		anyTrashed = true
 	}
-	if err == nil {
-		c.InvalidateCache()
-	}
-	return err
+	c.InvalidateCache()
+	return nil
 }
 
 // ResolveDirectLink 实现 domain.CloudLinkResolver，签发移动云盘原文件 302 直链。

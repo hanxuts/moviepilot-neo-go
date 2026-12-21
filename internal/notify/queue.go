@@ -1074,6 +1074,12 @@ func (d *Dispatcher) classifyRetry(err error, attempt int) (bool, time.Duration)
 		// 请求已写出但响应丢失（结果不明）：严禁自动重试重放，防止重复通知
 		return false, 0
 	}
+	var nonRetryable interface {
+		NonRetryable() bool
+	}
+	if errors.As(err, &nonRetryable) && nonRetryable.NonRetryable() {
+		return false, 0
+	}
 
 	backoff := d.opts.BaseRetryDelay * time.Duration(1<<min(attempt, 6))
 	if backoff > d.opts.MaxRetryDelay {

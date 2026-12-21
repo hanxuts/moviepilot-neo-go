@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,8 +93,7 @@ func (s *Server) handleCloudStrmOverview(w http.ResponseWriter, r *http.Request)
 			effBase := ResolveEffectiveRedirectBaseURL(ctx, s.deps.DB, tpl, s.deps.DefaultRedirectBaseURL)
 			sampleURL = s.deps.StrmWriter.PreviewRedirectURL(effBase, tpl, sampleInput)
 		} else {
-			s.deps.StrmWriter.UpdateConfig(s.deps.StrmWriter.Projector(), rtCfg.EffectiveRedirectURL, rtCfg.StrmURLTemplate)
-			sampleURL = s.deps.StrmWriter.BuildRedirectURL(sampleInput)
+			sampleURL = s.deps.StrmWriter.PreviewRedirectURL(rtCfg.EffectiveRedirectURL, rtCfg.StrmURLTemplate, sampleInput)
 		}
 	}
 
@@ -118,11 +118,34 @@ func (s *Server) handleCloudStrmSaveMappings(w http.ResponseWriter, r *http.Requ
 		writeDetailError(w, http.StatusInternalServerError, "数据库未初始化")
 		return
 	}
-	var req struct {
-		CustomMappings  []strm.SyncMapping `json:"custom_mappings"`
-		StagingPrefixes *[]string          `json:"staging_prefixes"`
+	var rawBody json.RawMessage
+	if err := decodeJSONBody(r, &rawBody); err != nil {
+		writeDetailError(w, http.StatusBadRequest, "STRM 映射参数无效")
+		return
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
+	trimmedRaw := bytes.TrimSpace(rawBody)
+	if len(trimmedRaw) == 0 || bytes.Equal(trimmedRaw, []byte("null")) || trimmedRaw[0] != '{' {
+		writeDetailError(w, http.StatusBadRequest, "STRM 映射参数必须为非空 JSON 对象")
+		return
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmedRaw, &rawFields); err != nil {
+		writeDetailError(w, http.StatusBadRequest, "STRM 映射参数无效")
+		return
+	}
+	if rawCM, hasCM := rawFields["custom_mappings"]; hasCM && bytes.Equal(bytes.TrimSpace(rawCM), []byte("null")) {
+		writeDetailError(w, http.StatusBadRequest, "custom_mappings 不能为 null（清空请显式传入 []）")
+		return
+	}
+	if rawSP, hasSP := rawFields["staging_prefixes"]; hasSP && bytes.Equal(bytes.TrimSpace(rawSP), []byte("null")) {
+		writeDetailError(w, http.StatusBadRequest, "staging_prefixes 不能为 null（清空请显式传入 []）")
+		return
+	}
+	var req struct {
+		CustomMappings  *[]strm.SyncMapping `json:"custom_mappings"`
+		StagingPrefixes *[]string           `json:"staging_prefixes"`
+	}
+	if err := json.Unmarshal(trimmedRaw, &req); err != nil {
 		writeDetailError(w, http.StatusBadRequest, "STRM 映射参数无效")
 		return
 	}
@@ -150,58 +173,60 @@ func (s *Server) handleCloudStrmSaveMappings(w http.ResponseWriter, r *http.Requ
 		}
 		effectiveStaging = cleanStaging
 	}
-	cleanCustom := make([]strm.SyncMapping, 0, len(req.CustomMappings))
-	for i, m := range req.CustomMappings {
-		cDir := normalizeCloudDir(m.CloudDir)
-		if cDir == "" {
-			continue
-		}
-		if strm.IsStagingCloudPath(cDir, effectiveStaging) {
-			writeJSON(w, http.StatusOK, APIResponse{
-				Success: false,
-				Message: fmt.Sprintf("禁止将中转目录 %s 添加为 STRM 同步目录", cDir),
-			})
-			return
-		}
-		strmDir := strings.TrimSpace(m.StrmDir)
-		if strmDir == "" {
-			strmDir = DeriveMirrorStrmDir(rtCfg.StrmOutputDir, "/media", cDir)
-		}
-		cleanStrmDir, status, msg := s.validateSafeStrmOutputDir(strmDir)
-		if status != 0 {
-			writeDetailError(w, status, fmt.Sprintf("非法的本地 STRM 输出目录(%s): %s", strmDir, msg))
-			return
-		}
-		strmDir = cleanStrmDir
-		name := strings.TrimSpace(m.Name)
-		if name == "" {
-			name = cDir
-		}
-		rawSlug := strings.TrimSpace(m.StorageSlug)
-		slug := "u115"
-		if rawSlug != "" {
-			slug = NormalizeCloudStorageSlug(rawSlug)
-			if !IsSupportedCloudStorage(slug) {
-				writeDetailError(w, http.StatusBadRequest, fmt.Sprintf("不支持的云盘存储标识: %s（仅支持 u115 / u139）", rawSlug))
+	if req.CustomMappings != nil {
+		cleanCustom := make([]strm.SyncMapping, 0, len(*req.CustomMappings))
+		for i, m := range *req.CustomMappings {
+			cDir := normalizeCloudDir(m.CloudDir)
+			if cDir == "" {
+				continue
+			}
+			if strm.IsStagingCloudPath(cDir, effectiveStaging) {
+				writeJSON(w, http.StatusOK, APIResponse{
+					Success: false,
+					Message: fmt.Sprintf("禁止将中转目录 %s 添加为 STRM 同步目录", cDir),
+				})
 				return
 			}
+			strmDir := strings.TrimSpace(m.StrmDir)
+			if strmDir == "" {
+				strmDir = DeriveMirrorStrmDir(rtCfg.StrmOutputDir, "/media", cDir)
+			}
+			cleanStrmDir, status, msg := s.validateSafeStrmOutputDir(strmDir)
+			if status != 0 {
+				writeDetailError(w, status, fmt.Sprintf("非法的本地 STRM 输出目录(%s): %s", strmDir, msg))
+				return
+			}
+			strmDir = cleanStrmDir
+			name := strings.TrimSpace(m.Name)
+			if name == "" {
+				name = cDir
+			}
+			rawSlug := strings.TrimSpace(m.StorageSlug)
+			slug := "u115"
+			if rawSlug != "" {
+				slug = NormalizeCloudStorageSlug(rawSlug)
+				if !IsSupportedCloudStorage(slug) {
+					writeDetailError(w, http.StatusBadRequest, fmt.Sprintf("不支持的云盘存储标识: %s（仅支持 u115 / u139）", rawSlug))
+					return
+				}
+			}
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				id = fmt.Sprintf("custom-%d", i+1)
+			}
+			cleanCustom = append(cleanCustom, strm.SyncMapping{
+				ID:          id,
+				Name:        name,
+				Source:      "custom",
+				StorageSlug: slug,
+				CloudDir:    cDir,
+				StrmDir:     strmDir,
+				Enabled:     m.Enabled,
+				AutoSync:    m.AutoSync,
+			})
 		}
-		id := strings.TrimSpace(m.ID)
-		if id == "" {
-			id = fmt.Sprintf("custom-%d", i+1)
-		}
-		cleanCustom = append(cleanCustom, strm.SyncMapping{
-			ID:          id,
-			Name:        name,
-			Source:      "custom",
-			StorageSlug: slug,
-			CloudDir:    cDir,
-			StrmDir:     strmDir,
-			Enabled:     m.Enabled,
-			AutoSync:    m.AutoSync,
-		})
+		merged["custom_mappings"] = cleanCustom
 	}
-	merged["custom_mappings"] = cleanCustom
 	if req.StagingPrefixes != nil {
 		merged["staging_prefixes"] = cleanStaging
 	}
@@ -304,6 +329,18 @@ func (s *Server) handleCloudStrmGenerate(w http.ResponseWriter, r *http.Request)
 	if defRoot := strings.TrimSpace(s.deps.DefaultStrmRoot); defRoot != "" {
 		allowedForWriter = append(allowedForWriter, filepath.Clean(defRoot))
 	}
+	if rtOut := strings.TrimSpace(rtCfg.StrmOutputDir); rtOut != "" {
+		if cleanOut, st, _ := s.validateSafeStrmOutputDir(rtOut); st == 0 {
+			allowedForWriter = append(allowedForWriter, cleanOut)
+		}
+	}
+	for _, m := range rtCfg.EffectiveMappings {
+		if m.Enabled && strings.TrimSpace(m.StrmDir) != "" {
+			if cleanDir, st, _ := s.validateSafeStrmOutputDir(m.StrmDir); st == 0 {
+				allowedForWriter = append(allowedForWriter, cleanDir)
+			}
+		}
+	}
 	for i := range targets {
 		cleanStrmDir, status, msg := s.validateSafeStrmOutputDir(targets[i].StrmDir)
 		if status != 0 {
@@ -315,7 +352,8 @@ func (s *Server) handleCloudStrmGenerate(w http.ResponseWriter, r *http.Request)
 	}
 	if s.deps.StrmWriter != nil {
 		cfgDirs, dbFiles := s.protectedConfigAndDBPaths()
-		s.deps.StrmWriter.SetPathGuard(allowedForWriter, cfgDirs, dbFiles)
+		// B-09：以并集方式确保本次目标目录与全部生效映射目录在白名单中，严禁单目录生成覆写缩小全局白名单
+		s.deps.StrmWriter.EnsureAllowedStrmRoots(allowedForWriter, cfgDirs, dbFiles)
 	}
 
 	genReq := strm.GenerateRequest{
@@ -428,20 +466,22 @@ func (s *Server) handleCloudStrmRewrite(w http.ResponseWriter, r *http.Request) 
 	rtCfg := s.currentStrmRuntimeConfig(r)
 	effectiveTpl := rtCfg.StrmURLTemplate
 	effectiveBase := rtCfg.EffectiveRedirectURL
-	if !req.SaveTemplate && req.StrmURLTemplate != nil {
+	if req.SaveTemplate && req.StrmURLTemplate != nil {
+		s.deps.StrmWriter.UpdateConfig(s.deps.StrmWriter.Projector(), effectiveBase, effectiveTpl)
+	} else if !req.SaveTemplate && req.StrmURLTemplate != nil {
+		// B-09：save_template=false 仅在本次请求局部副本生效，严禁调用 UpdateConfig 污染全局共享模板
 		effectiveTpl = strings.TrimSpace(*req.StrmURLTemplate)
 		effectiveBase = ResolveEffectiveRedirectBaseURL(ctx, s.deps.DB, effectiveTpl, s.deps.DefaultRedirectBaseURL)
 	}
-	s.deps.StrmWriter.UpdateConfig(s.deps.StrmWriter.Projector(), effectiveBase, effectiveTpl)
 
-	stats, err := s.deps.StrmWriter.RewriteExistingKeepMtime(ctx)
+	stats, err := s.deps.StrmWriter.RewriteExistingKeepMtimeWithTemplate(ctx, effectiveBase, effectiveTpl)
 	if err != nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: fmt.Sprintf("批量转换 STRM 失败: %v", err)})
 		return
 	}
 
 	sampleRel, _ := domain.NewMediaRelPath("电影/外语电影/沙丘2 (2024) {tmdb-693134}/沙丘2 (2024) - [2160p] WEB-DL.H265.mkv")
-	sampleURL := s.deps.StrmWriter.BuildRedirectURL(strm.WriteInput{
+	sampleURL := s.deps.StrmWriter.PreviewRedirectURL(effectiveBase, effectiveTpl, strm.WriteInput{
 		MediaRelPath: sampleRel,
 		StorageSlug:  "u115",
 		PickCode:     "ea1b2c3d4e5f",

@@ -86,13 +86,14 @@ func TestBug186_LifeEventPaginationTruncationDoesNotAdvanceCursor(t *testing.T) 
 	})
 	syncer := NewTreeSynchronizer(cli, nil)
 
-	// 第 1 轮：达到 10 页上限（64 + 9*200 = 1864 条），发生截断
+	// 第 1 轮：达到 10 页上限（64 + 9*200 = 1864 条），发生截断；
+	// 按 B-04 正序回放契约，截断未追平至 cursor 前暂存新事件、不提前回放且游标保持不变。
 	res1, err := syncer.SyncIncremental(ctx)
 	if err != nil {
 		t.Fatalf("首轮 SyncIncremental 失败: %v", err)
 	}
-	if len(res1.Changes) != 1864 {
-		t.Fatalf("首轮应收集 1864 条变更，实际=%d", len(res1.Changes))
+	if len(res1.Changes) != 0 {
+		t.Fatalf("首轮截断未追平至游标边界前不应提前乱序回放，期望 0 条变更，实际=%d", len(res1.Changes))
 	}
 	curAfter1, _ := store.GetCursor(ctx, "u115")
 	if curAfter1 != initialCursor {
@@ -102,13 +103,13 @@ func TestBug186_LifeEventPaginationTruncationDoesNotAdvanceCursor(t *testing.T) 
 		t.Fatalf("首轮返回 Cursor 应保持旧游标 %d，实际=%d", initialCursor, res1.Cursor)
 	}
 
-	// 第 2 轮：续传补齐剩余 436 条旧事件（fid-1864..fid-2299），完成后推进游标到最新事件时间戳
+	// 第 2 轮：续传补齐剩余 436 条旧事件（fid-1864..fid-2299），追平后一次性按严格时间正序回放全部 2300 条并推进游标
 	res2, err := syncer.SyncIncremental(ctx)
 	if err != nil {
 		t.Fatalf("次轮 SyncIncremental 失败: %v", err)
 	}
-	if len(res2.Changes) != totalEvents-1864 {
-		t.Fatalf("次轮应补齐剩余 %d 条事件，实际=%d", totalEvents-1864, len(res2.Changes))
+	if len(res2.Changes) != totalEvents {
+		t.Fatalf("次轮追平后应统一正序回放全部 %d 条事件，实际=%d", totalEvents, len(res2.Changes))
 	}
 	for _, wantFID := range []string{"fid-0", "fid-1863", "fid-1864", "fid-2200", "fid-2299"} {
 		if n, _ := store.GetByFileID(ctx, "u115", wantFID); n == nil {

@@ -33,28 +33,31 @@ const (
 	scrapeInfoLogMaxEntries     = 2048
 )
 
+// ErrNoMetadataResult 表示所有已启用的元数据来源均未发生上游错误，仅未匹配到对应影视条目。
+var ErrNoMetadataResult = errors.New("所有元数据来源均未返回结果")
+
 // Aggregator 统一编排 TMDB / 豆瓣 / TVDB / Bangumi / AniList 多源并发刮削与发现/推荐榜单聚合。
 type Aggregator struct {
-	tmdb          *TMDBClient
-	tvdb          *TVDBClient
-	douban        *DoubanClient
-	bangumi       *BangumiClient
-	anilist       *AniListClient
-	streaming     *StreamingDiscoverClient
-	priority      []string
-	recogCache    *recognizeCache
-	detailCache   *ttlLRUCache[*ScrapeResult]
-	discoverCache *ttlLRUCache[[]DiscoverItem]
-	backdropCache *ttlLRUCache[heroBackdropCacheEntry]
-	discoverGen   atomic.Uint64
-	scrapeSF      *singleflightGroup[*ScrapeResult]
-	discoverSF    *singleflightGroup[[]DiscoverItem]
-	backdropSF    *singleflightGroup[heroBackdropCacheEntry]
-	logger        *slog.Logger
-	infoLogMu     sync.Mutex
-	infoLogRecent map[string]time.Time
-	infoLogWindow time.Duration
-	hooksMu sync.RWMutex
+	tmdb            *TMDBClient
+	tvdb            *TVDBClient
+	douban          *DoubanClient
+	bangumi         *BangumiClient
+	anilist         *AniListClient
+	streaming       *StreamingDiscoverClient
+	priority        []string
+	recogCache      *recognizeCache
+	detailCache     *ttlLRUCache[*ScrapeResult]
+	discoverCache   *ttlLRUCache[[]DiscoverItem]
+	backdropCache   *ttlLRUCache[heroBackdropCacheEntry]
+	discoverGen     atomic.Uint64
+	scrapeSF        *singleflightGroup[*ScrapeResult]
+	discoverSF      *singleflightGroup[[]DiscoverItem]
+	backdropSF      *singleflightGroup[heroBackdropCacheEntry]
+	logger          *slog.Logger
+	infoLogMu       sync.Mutex
+	infoLogRecent   map[string]time.Time
+	infoLogWindow   time.Duration
+	hooksMu         sync.RWMutex
 	correctionHooks domain.MediaCorrectionHookInvoker
 }
 
@@ -98,11 +101,42 @@ func (a *Aggregator) HasTMDB() bool {
 	return a != nil && a.tmdb != nil && a.tmdb.IsConfigured()
 }
 
+// TMDB 返回聚合器内部绑定的 TMDB 客户端实例（只读引用，供本地刮削器复用缓存与详情接口）。
+func (a *Aggregator) TMDB() *TMDBClient {
+	if a == nil {
+		return nil
+	}
+	return a.tmdb
+}
+
+type searchModeCtxKey struct{}
+
+// WithSearchMode 在 context 中标记当前调用属于探索性搜索路径，
+// 供 Aggregator.Scrape 抑制预期未命中与正常主源回退次源的 WARN 噪声（真实上游错误仍保留 WARN）。
+func WithSearchMode(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, searchModeCtxKey{}, true)
+}
+
+// IsSearchMode 判断 context 是否带有探索性搜索模式标记。
+func IsSearchMode(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(searchModeCtxKey{}).(bool)
+	return v
+}
+
 func (a *Aggregator) scrapeOriginal(ctx context.Context, query ScrapeQuery) (*ScrapeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	q := query
+	if !q.SearchMode && IsSearchMode(ctx) {
+		q.SearchMode = true
+	}
 	isRecognizeCache := q.RecognizeMode && !q.IncludeCalendar
 	recogKey := buildRecognizeCacheKey(q)
 	detailKey := buildDetailScrapeCacheKey(q)
@@ -190,6 +224,49 @@ func shouldWriteRecognizeNegCache(hasTMDB bool, q ScrapeQuery, errs map[string]s
 		}
 	}
 	return true
+}
+
+func hasAuthoritativeExternalMediaID(m *domain.MediaInfo) bool {
+	if m == nil {
+		return false
+	}
+	return m.TMDBID > 0 ||
+		strings.TrimSpace(m.DoubanID) != "" ||
+		m.BangumiID > 0 ||
+		strings.TrimSpace(m.TVDBID) != "" ||
+		strings.TrimSpace(m.IMDBID) != ""
+}
+
+// shouldWriteRecognizePosCache 守卫 24h 识别正缓存：
+// 当 TMDB 故障降级到无 TMDBID 结果，或合并结果缺失任何权威外部 ID 时，严禁写入 24h 长效正缓存污染全天整理与订阅。
+func shouldWriteRecognizePosCache(tmdbConfigured bool, hasExplicitNonTMDBID bool, merged *domain.MediaInfo, errs map[string]string, ctx context.Context) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if !hasAuthoritativeExternalMediaID(merged) {
+		return false
+	}
+	if tmdbConfigured && !hasExplicitNonTMDBID {
+		if merged.TMDBID <= 0 {
+			// TMDB 主源可用但出现搜索/互查/详情故障，降级到无 TMDBID 的外源结果时严禁长效正缓存
+			for _, key := range []string{"tmdb_search", "tmdb_find_imdb", "tmdb_find_tvdb", "tmdb_enrich_detail", SourceTMDB} {
+				if strings.TrimSpace(errs[key]) != "" {
+					return false
+				}
+			}
+			// 若未记录具体 TMDB key 但存在任意上游错误且缺失 TMDBID，同样不写长效正缓存
+			if len(errs) > 0 {
+				return false
+			}
+			return true
+		}
+		// 已拿到 TMDBID：仅当主源 TMDB 详情未失败时才允许写入 24h 正缓存
+		if strings.TrimSpace(errs[SourceTMDB]) != "" || strings.TrimSpace(errs["tmdb_enrich_detail"]) != "" {
+			return false
+		}
+		return true
+	}
+	return len(errs) == 0
 }
 
 func (a *Aggregator) scrapeUncached(
@@ -499,6 +576,7 @@ func (a *Aggregator) scrapeUncached(
 				Year:          primary.Year,
 				MediaType:     primary.Type,
 				RecognizeMode: q.RecognizeMode,
+				SearchMode:    q.SearchMode,
 				ForceRefresh:  q.ForceRefresh,
 			}
 			if linkQ.MediaType == "" || linkQ.MediaType == domain.MediaTypeUnknown {
@@ -543,17 +621,32 @@ func (a *Aggregator) scrapeUncached(
 			a.recogCache.set(recogKey, nil, recognizeNegCacheTTL)
 		}
 		if a.logger != nil && !errors.Is(ctx.Err(), context.Canceled) {
-			a.logger.WarnContext(ctx, fmt.Sprintf("元数据多源识别失败：%s", queryLabel),
-				"query", queryLabel,
-				"title", queryLabel,
-				"year", q.Year,
-				"tmdb_id", q.TMDBID,
-				"failed", len(errs),
-				"failed_sources", failedMetadataSources(errs),
-				"reason", classifyMetadataErrors(errs),
-				"span_ms", time.Since(startAt).Milliseconds(),
-				"error", summarizeMetadataErrors(errs),
-			)
+			if q.SearchMode && len(errs) == 0 {
+				a.logger.DebugContext(ctx, fmt.Sprintf("搜索模式元数据未命中：%s", queryLabel),
+					"query", queryLabel,
+					"title", queryLabel,
+					"year", q.Year,
+					"tmdb_id", q.TMDBID,
+					"search_mode", true,
+					"reason", "not_found",
+					"span_ms", time.Since(startAt).Milliseconds(),
+				)
+			} else {
+				a.logger.WarnContext(ctx, fmt.Sprintf("元数据多源识别失败：%s", queryLabel),
+					"query", queryLabel,
+					"title", queryLabel,
+					"year", q.Year,
+					"tmdb_id", q.TMDBID,
+					"failed", len(errs),
+					"failed_sources", failedMetadataSources(errs),
+					"reason", classifyMetadataErrors(errs),
+					"span_ms", time.Since(startAt).Milliseconds(),
+					"error", summarizeMetadataErrors(errs),
+				)
+			}
+		}
+		if len(errs) == 0 {
+			return nil, ErrNoMetadataResult
 		}
 		return nil, fmt.Errorf("所有元数据来源均未返回结果: %v", errs)
 	}
@@ -605,7 +698,9 @@ func (a *Aggregator) scrapeUncached(
 		result.Errors = errs
 	}
 	if isRecognizeCache && a.recogCache != nil {
-		a.recogCache.set(recogKey, result, recognizePosCacheTTL)
+		if shouldWriteRecognizePosCache(tmdbConfigured, hasExplicitNonTMDBID, merged, errs, ctx) {
+			a.recogCache.set(recogKey, cloneScrapeResult(result), recognizePosCacheTTL)
+		}
 	} else if !isRecognizeCache && a.detailCache != nil && len(errs) == 0 && !tmdbCalPartialErr {
 		ttl := tmdbDetailCacheTTL
 		if q.IncludeCalendar {
@@ -634,15 +729,28 @@ func (a *Aggregator) scrapeUncached(
 				"error", summarizeMetadataErrors(errs),
 			)
 		case primaryFallback:
-			a.logger.WarnContext(ctx, fmt.Sprintf("元数据主源 TMDB 未命中，已回退次源：%s（采用 %s）", merged.Title, srcText),
-				"query", queryLabel,
-				"title", merged.Title,
-				"media_id", mediaID,
-				"sources", srcText,
-				"fallback_from", SourceTMDB,
-				"reason", "primary_miss_fallback",
-				"span_ms", elapsedMs,
-			)
+			if q.SearchMode {
+				a.logger.DebugContext(ctx, fmt.Sprintf("搜索模式元数据主源 TMDB 未命中，已回退次源：%s（采用 %s）", merged.Title, srcText),
+					"query", queryLabel,
+					"title", merged.Title,
+					"media_id", mediaID,
+					"sources", srcText,
+					"fallback_from", SourceTMDB,
+					"search_mode", true,
+					"reason", "primary_miss_fallback",
+					"span_ms", elapsedMs,
+				)
+			} else {
+				a.logger.WarnContext(ctx, fmt.Sprintf("元数据主源 TMDB 未命中，已回退次源：%s（采用 %s）", merged.Title, srcText),
+					"query", queryLabel,
+					"title", merged.Title,
+					"media_id", mediaID,
+					"sources", srcText,
+					"fallback_from", SourceTMDB,
+					"reason", "primary_miss_fallback",
+					"span_ms", elapsedMs,
+				)
+			}
 		default:
 			logKey := buildScrapeInfoLogKey(merged, srcText)
 			if a.shouldLogScrapeInfo(logKey, time.Now()) {
@@ -809,6 +917,9 @@ func mergeEpisodeCalendars(calendars map[string][]EpisodeAirInfo, priority []str
 			if !exists {
 				byKey[key] = ep
 				continue
+			}
+			if cur.TMDBID == 0 && ep.TMDBID > 0 {
+				cur.TMDBID = ep.TMDBID
 			}
 			if cur.AirDate == "" && ep.AirDate != "" {
 				cur.AirDate = ep.AirDate
@@ -1827,4 +1938,3 @@ func (a *Aggregator) SearchCollections(ctx context.Context, keyword string, page
 	}
 	return a.tmdb.SearchCollections(ctx, keyword, page)
 }
-

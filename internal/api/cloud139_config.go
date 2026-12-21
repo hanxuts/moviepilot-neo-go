@@ -113,6 +113,59 @@ func PersistCloud139CredentialToDB(database *db.DB, cred cloud139.Credential) {
 	syncCloud139ToStorages(ctx, database, cred)
 }
 
+// DeleteCloud139CredentialsFromDB 显式清除数据库中的移动云盘凭据，同步清理 Cloud139Credentials 与
+// Storages(u139) 中的 authorization/auth/token/api_host，保留存储实例与 mode/root_id 配置。
+func DeleteCloud139CredentialsFromDB(ctx context.Context, database *db.DB) error {
+	if database == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cloud139StoragesMu.Lock()
+	defer cloud139StoragesMu.Unlock()
+
+	if err := database.SetConfig(ctx, cloud139CredsConfigKey, cloud139.Credential{}); err != nil {
+		return err
+	}
+	rawStorages, ok, err := database.GetConfig(ctx, "Storages")
+	if err != nil {
+		return err
+	}
+	if !ok || rawStorages == nil {
+		return nil
+	}
+	b, err := json.Marshal(rawStorages)
+	if err != nil {
+		return err
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(b, &list); err != nil || len(list) == 0 {
+		return nil
+	}
+	updated := false
+	for i, item := range list {
+		if NormalizeCloudStorageSlug(cloudStrVal(item["type"])) != "u139" {
+			continue
+		}
+		cfgMap, _ := item["config"].(map[string]any)
+		if cfgMap == nil {
+			continue
+		}
+		for _, field := range []string{"authorization", "auth", "token", "api_host"} {
+			if _, exists := cfgMap[field]; exists {
+				delete(cfgMap, field)
+				updated = true
+			}
+		}
+		list[i] = item
+	}
+	if updated {
+		return database.SetConfig(ctx, "Storages", list)
+	}
+	return nil
+}
+
 // BackfillCloud139CredentialsToStorages 在用户保存 Storages 时保留未修改的移动云盘真实 Authorization，防脱敏覆盖。
 func BackfillCloud139CredentialsToStorages(ctx context.Context, database *db.DB) {
 	if database == nil {

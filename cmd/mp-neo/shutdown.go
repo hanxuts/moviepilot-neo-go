@@ -9,9 +9,9 @@ import (
 // ShutdownSteps 定义计划第 12 章锁定的 6 步确定性 SIGTERM 优雅停机顺序：
 // 1. HTTP 停接新请求并排空在途短连接（10s）
 // 2. 停止调度器新触发
-// 3. 保存进行中 115 分片断点
+// 3. 排空后台批量整理、等待在途异步 115 上传与整理收尾并保存分片断点（8s）
 // 4. 优雅收割外挂插件子进程（超时强杀防僵尸）
-// 5. 排空通知队列、EventBus 与 NeoLog v2 落盘（5s）
+// 5. 先排空 EventBus 在途事件，再解绑订阅、刷出通知队列、关闭总线与 NeoLog v2 落盘（6s）
 // 6. 执行 SQLite PRAGMA wal_checkpoint(TRUNCATE) 并关闭读写双连接池
 type ShutdownSteps struct {
 	DrainHTTP        func(ctx context.Context) error
@@ -34,9 +34,9 @@ func RunDeterministicShutdown(steps ShutdownSteps) []error {
 	plan := []stage{
 		{1, "排空 HTTP 在途请求", 10 * time.Second, steps.DrainHTTP},
 		{2, "停止调度器新触发", 3 * time.Second, steps.StopScheduler},
-		{3, "保存 115 分片上传断点", 3 * time.Second, steps.Save115Resume},
+		{3, "排空后台整理与保存 115 分片上传断点", 8 * time.Second, steps.Save115Resume},
 		{4, "收割外挂插件子进程", 5 * time.Second, steps.ReapPlugins},
-		{5, "排空事件总线、通知与 NeoLog v2", 5 * time.Second, steps.DrainLogsAndBus},
+		{5, "排空事件总线、通知与 NeoLog v2", 6 * time.Second, steps.DrainLogsAndBus},
 		{6, "SQLite WAL TRUNCATE 与关闭双连接池", 15 * time.Second, steps.TruncateAndClose},
 	}
 

@@ -53,6 +53,7 @@ type aggregatedTransferBatch struct {
 	HasLocal       bool
 	HasCloud       bool
 	timer          *time.Timer
+	timerGen       uint64
 }
 
 func (b *aggregatedTransferBatch) sortedEpisodes() []int {
@@ -262,6 +263,8 @@ func (a *transferNotifyAggregator) Add(p chain.TransferCompleteEventPayload) {
 		b.HasLocal = true
 	}
 
+	b.timerGen++
+	gen := b.timerGen
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
@@ -271,8 +274,9 @@ func (a *transferNotifyAggregator) Add(p chain.TransferCompleteEventPayload) {
 		delete(a.batches, key)
 		flushNow = b
 	} else {
+		batchRef := b
 		b.timer = time.AfterFunc(a.idleDebounce, func() {
-			a.onTimer(key)
+			a.onTimer(key, batchRef, gen)
 		})
 	}
 	a.mu.Unlock()
@@ -282,14 +286,14 @@ func (a *transferNotifyAggregator) Add(p chain.TransferCompleteEventPayload) {
 	}
 }
 
-func (a *transferNotifyAggregator) onTimer(key string) {
+func (a *transferNotifyAggregator) onTimer(key string, batchRef *aggregatedTransferBatch, gen uint64) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return
 	}
 	b, ok := a.batches[key]
-	if !ok {
+	if !ok || b != batchRef || b.timerGen != gen {
 		a.mu.Unlock()
 		return
 	}
@@ -307,14 +311,17 @@ func (a *transferNotifyAggregator) onTimer(key string) {
 			hasPending = a.pendingChecker(b.TMDBID, b.Title, b.Season, "")
 		}
 		if hasPending {
+			b.timerGen++
+			nextGen := b.timerGen
 			b.timer = time.AfterFunc(a.recheckWait, func() {
-				a.onTimer(key)
+				a.onTimer(key, b, nextGen)
 			})
 			a.mu.Unlock()
 			return
 		}
 	}
 	delete(a.batches, key)
+	b.timerGen++
 	b.timer = nil
 	a.mu.Unlock()
 
@@ -334,6 +341,7 @@ func (a *transferNotifyAggregator) CloseAndFlush() {
 	a.closed = true
 	pending := make([]*aggregatedTransferBatch, 0, len(a.batches))
 	for k, b := range a.batches {
+		b.timerGen++
 		if b.timer != nil {
 			b.timer.Stop()
 			b.timer = nil
@@ -370,6 +378,7 @@ type aggregatedTransferFailBatch struct {
 	seenFiles    map[string]struct{}
 	seenIDs      map[int64]struct{}
 	timer        *time.Timer
+	timerGen     uint64
 }
 
 func (b *aggregatedTransferFailBatch) sortedEpisodes() []int {
@@ -511,6 +520,8 @@ func (a *transferFailNotifyAggregator) Add(p chain.TransferFailedEventPayload) {
 		}
 	}
 
+	b.timerGen++
+	gen := b.timerGen
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
@@ -519,8 +530,9 @@ func (a *transferFailNotifyAggregator) Add(p chain.TransferFailedEventPayload) {
 		delete(a.batches, key)
 		flushNow = b
 	} else {
+		batchRef := b
 		b.timer = time.AfterFunc(a.idleDebounce, func() {
-			a.onTimer(key)
+			a.onTimer(key, batchRef, gen)
 		})
 	}
 	a.mu.Unlock()
@@ -530,18 +542,19 @@ func (a *transferFailNotifyAggregator) Add(p chain.TransferFailedEventPayload) {
 	}
 }
 
-func (a *transferFailNotifyAggregator) onTimer(key string) {
+func (a *transferFailNotifyAggregator) onTimer(key string, batchRef *aggregatedTransferFailBatch, gen uint64) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return
 	}
 	b, ok := a.batches[key]
-	if !ok {
+	if !ok || b != batchRef || b.timerGen != gen {
 		a.mu.Unlock()
 		return
 	}
 	delete(a.batches, key)
+	b.timerGen++
 	b.timer = nil
 	a.mu.Unlock()
 
@@ -561,6 +574,7 @@ func (a *transferFailNotifyAggregator) CloseAndFlush() {
 	a.closed = true
 	pending := make([]*aggregatedTransferFailBatch, 0, len(a.batches))
 	for k, b := range a.batches {
+		b.timerGen++
 		if b.timer != nil {
 			b.timer.Stop()
 			b.timer = nil

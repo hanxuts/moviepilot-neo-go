@@ -93,17 +93,19 @@ type OfflineTaskTrackRecord struct {
 
 // EmbyDeleteConfirmRecord 对应扩展表 emby_delete_confirm。
 type EmbyDeleteConfirmRecord struct {
-	ID         int64     `json:"id"`
-	ServerName string    `json:"server_name"`
-	ItemID     string    `json:"item_id"`
-	ItemName   string    `json:"item_name"`
-	ItemPath   string    `json:"item_path"`
-	CloudPath  string    `json:"cloud_path"`
-	StrmPath   string    `json:"strm_path"`
-	EventRaw   string    `json:"event_raw"`
-	Status     string    `json:"status"` // pending | executed | rejected
-	TGMsgID    string    `json:"tg_msg_id"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          int64      `json:"id"`
+	ServerName  string     `json:"server_name"`
+	ItemID      string     `json:"item_id"`
+	ItemName    string     `json:"item_name"`
+	ItemPath    string     `json:"item_path"`
+	CloudPath   string     `json:"cloud_path"`
+	StrmPath    string     `json:"strm_path"`
+	EventRaw    string     `json:"event_raw"`
+	Status      string     `json:"status"` // pending | executing | executed | rejected
+	TGMsgID     string     `json:"tg_msg_id"`
+	ExecutingAt *time.Time `json:"executing_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // MonthlyTransferStats 对应仪表盘月度整理统计。

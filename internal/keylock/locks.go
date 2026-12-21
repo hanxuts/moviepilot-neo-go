@@ -168,6 +168,16 @@ func (k *KeyedMutex) ActiveCount() int {
 	return len(k.locks)
 }
 
+// RefCount 返回指定键当前的持有者与等待者总引用数（0 表示当前空闲无争用，可用于监控与并发单测同步）。
+func (k *KeyedMutex) RefCount(key string) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if entry, ok := k.locks[key]; ok && entry != nil {
+		return entry.refs
+	}
+	return 0
+}
+
 // PathMutex 严格按 domain.MediaRelPath 互斥（用于整理上传、云端秒移与原子 .strm 写入防重）。
 type PathMutex struct {
 	km *KeyedMutex
@@ -195,6 +205,11 @@ func (p *PathMutex) AcquireRaw(ctx context.Context, raw string) (func(), error) 
 // ActiveCount 返回当前持有的路径锁数量。
 func (p *PathMutex) ActiveCount() int {
 	return p.km.ActiveCount()
+}
+
+// RefCount 返回指定路径当前的持有者与等待者总引用数（>=2 表示已有后续协程阻塞等待该路径锁）。
+func (p *PathMutex) RefCount(rel domain.MediaRelPath) int {
+	return p.km.RefCount(rel.String())
 }
 
 // SubscribeLock 严格遵循「全局字典锁 -> 单订阅锁」规范，保障多协程更新同一订阅时写前 Rebase 原子性。

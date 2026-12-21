@@ -1195,4 +1195,408 @@ describe('CloudWorkbenchPage 与子页签防呆及可访问性校验', () => {
     expect(openApiPill.parentElement?.className).toContain('mp-well')
     expect(openApiPill.parentElement?.className).not.toContain('border-x')
   })
+
+  it('Issue #167: SyncDeleteTab 精确渲染 executing 为「执行中」而非「已保留」，顶部统计不误显「全部已处理」且未知状态中性兜底', async () => {
+    vi.spyOn(api, 'get').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'cloud/sync-delete/config') {
+        return { data: { enabled: true, mode: 'auto_both', webhook_base_url: 'http://example.invalid:3801' } }
+      }
+      if (endpoint === 'cloud/sync-delete/scripterx/status') {
+        return { data: { servers: [] } }
+      }
+      return { data: {} }
+    }) as any)
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const records = [
+      {
+        id: 220,
+        item_name: 'Sample Show Season 01',
+        item_path: '/media/strm/TV/Sample Show/Season 01',
+        strm_path: '/media/strm/TV/Sample Show/Season 01',
+        cloud_path: '/media/TV/Sample Show/Season 01',
+        status: 'executing',
+        server_name: 'Emby',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 221,
+        item_name: 'Deleted Movie',
+        item_path: '/media/strm/Movies/Deleted.strm',
+        strm_path: '/media/strm/Movies/Deleted.strm',
+        status: 'executed',
+        server_name: 'Emby',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 222,
+        item_name: 'Kept Movie',
+        item_path: '/media/strm/Movies/Kept.strm',
+        strm_path: '/media/strm/Movies/Kept.strm',
+        status: 'rejected',
+        server_name: 'Emby',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 223,
+        item_name: 'Custom State Movie',
+        item_path: '/media/strm/Movies/Custom.strm',
+        strm_path: '/media/strm/Movies/Custom.strm',
+        status: 'queued_retry',
+        server_name: 'Emby',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ] as any
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SyncDeleteTab records={records} onRefreshRecords={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // 1. 顶部统计在存在 executing 时显示「执行中 1 条」，绝不显示「全部已处理」
+    expect(await screen.findByText('执行中 1 条')).toBeTruthy()
+    expect(screen.queryByText('全部已处理')).toBeNull()
+
+    // 2. executing 行精准渲染为「执行中」+ 后台清理中，不可勾选、无操作按钮
+    expect(screen.getByText('执行中')).toBeTruthy()
+    expect(screen.getByText('后台清理中')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: /Sample Show Season 01/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '仅删 STRM' })).toBeNull()
+
+    // 3. executed -> 已删除；rejected -> 已保留（仅 1 个，executing/未知状态绝不落入「已保留」）；未知状态中性兜底
+    expect(screen.getByText('已删除')).toBeTruthy()
+    expect(screen.getAllByText('已保留')).toHaveLength(1)
+    expect(screen.getByText('未知状态 (queued_retry)')).toBeTruthy()
+
+    // 4. 全部变为终态（无 pending 且无 executing）后，顶部才显示「全部已处理」
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SyncDeleteTab
+            records={records.map((r: any) => (r.id === 220 ? { ...r, status: 'executed' } : r))}
+            onRefreshRecords={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('全部已处理')).toBeTruthy()
+    expect(screen.queryByText(/执行中 \d+ 条/)).toBeNull()
+  })
+
+  it('Issue #167: CloudWorkbenchPage 存在 executing 记录时自动轮询刷新，状态变为 executed 后自动停止轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      let deleteConfirmFetchCount = 0
+      vi.spyOn(api, 'get').mockImplementation((async (endpoint: string) => {
+        if (endpoint === 'cloud/emby-delete-confirm') {
+          deleteConfirmFetchCount += 1
+          return {
+            items: [
+              {
+                id: 301,
+                server_name: 'Emby',
+                item_id: 's-301',
+                item_name: 'Polling Season S01',
+                item_path: '/media/strm/TV/Polling Season/Season 01',
+                strm_path: '/media/strm/TV/Polling Season/Season 01',
+                status: deleteConfirmFetchCount === 1 ? 'executing' : 'executed',
+                created_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+          }
+        }
+        if (endpoint === 'cloud/sync-delete/config') {
+          return { data: { enabled: true, mode: 'auto_both' } }
+        }
+        if (endpoint === 'cloud/sync-delete/scripterx/status') {
+          return { data: { servers: [] } }
+        }
+        if (endpoint === 'cloud/guard') {
+          return { data: { state: 'healthy', has_openapi: true, has_cookie: true } }
+        }
+        if (endpoint === 'cloud/139/status') {
+          return { configured: false }
+        }
+        if (endpoint === 'cloud/offline/tasks') {
+          return { data: [] }
+        }
+        return { data: {} }
+      }) as any)
+
+      renderCloud('/cloud?tab=sync-delete')
+
+      // 首次加载拿到 executing，显示「执行中 1 条」
+      await vi.waitFor(() => {
+        expect(deleteConfirmFetchCount).toBe(1)
+        expect(screen.getByText('执行中 1 条')).toBeTruthy()
+      })
+
+      // 推进 2500ms 触发自动轮询，第二次返回 executed，页面自动切换为「已删除」与「全部已处理」
+      await vi.advanceTimersByTimeAsync(2600)
+      await vi.waitFor(() => {
+        expect(deleteConfirmFetchCount).toBe(2)
+        expect(screen.getByText('已删除')).toBeTruthy()
+        expect(screen.getByText('全部已处理')).toBeTruthy()
+      })
+
+      // 继续推进 10 秒，确认不再有多余轮询请求
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(deleteConfirmFetchCount).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Issue #186: 参数设置页 115 Cookie 已配置时支持轻确认删除并刷新未配置状态，未配置时隐藏删除按钮', async () => {
+    let hasCookie = true
+    let cookiesMap: Record<string, string> = {
+      web: 'UID=123456_A1_1700000000; CID=test_cid_placeholder; SEID=test_seid_placeholder',
+    }
+
+    vi.spyOn(api, 'get').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'cloud/guard') {
+        return {
+          data: {
+            state: hasCookie ? 'healthy' : 'unconfigured',
+            active_channel: hasCookie ? 'cookie' : 'none',
+            has_openapi: false,
+            has_cookie: hasCookie,
+            cookie_healthy: hasCookie,
+            cookie_ready: hasCookie,
+            cookie_expired: false,
+            p0_queue: 0,
+            p1_queue: 0,
+            p2_queue: 0,
+          },
+        }
+      }
+      if (endpoint === 'system/setting/Cloud115Credentials') {
+        return { data: { value: { openapi: {}, cookies: cookiesMap } } }
+      }
+      if (endpoint === 'system/setting/Storages') {
+        return { data: { value: [{ type: 'u115', name: '115 主盘', config: {} }] } }
+      }
+      if (endpoint === 'system/setting/U115StrmConfig') {
+        return { data: { value: { channel_priority: 'cookie_first', api_qps: 1.5, downurl_qps: 1 } } }
+      }
+      if (endpoint === 'system/setting/Cloud115Config') {
+        return { data: { value: {} } }
+      }
+      if (endpoint === 'system/env') {
+        return { data: {} }
+      }
+      if (endpoint === 'cloud115/upload-policy') {
+        return { data: { non_rapid_strategy: 'upload_now' } }
+      }
+      return { data: {} }
+    }) as any)
+
+    const delSpy = vi.spyOn(api, 'delete').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'cloud/auth/cookie') {
+        hasCookie = false
+        cookiesMap = {}
+        return {
+          success: true,
+          message: '已清空 115 Cookie 凭证',
+          data: { app: 'all', removed_apps: ['web'], remaining_apps: [], has_cookie: false },
+        }
+      }
+      return { success: true }
+    }) as any)
+
+    renderCloud('/cloud?tab=settings')
+
+    // 1. 已配置 115 Cookie：显示「已登录 · 网页端」与「删除 Cookie」按钮
+    expect(await screen.findByText('已登录 · 网页端')).toBeInTheDocument()
+    const deleteBtn = screen.getByRole('button', { name: /删除 Cookie/ })
+    expect(deleteBtn).toBeInTheDocument()
+
+    // 2. 点击「删除 Cookie」进入内联轻确认，先点取消不触发删除请求
+    fireEvent.click(deleteBtn)
+    expect(screen.getByRole('button', { name: '确认删除' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(delSpy).not.toHaveBeenCalled()
+
+    // 3. 再次点击并确认删除 -> 触发 DELETE cloud/auth/cookie -> 状态刷新为「未登录」且隐藏删除按钮
+    fireEvent.click(screen.getByRole('button', { name: /删除 Cookie/ }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+
+    await waitFor(() => {
+      expect(delSpy).toHaveBeenCalledWith('cloud/auth/cookie')
+    })
+    expect(await screen.findByText('未登录')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /删除 Cookie/ })).toBeNull()
+  })
+
+  it('LOOP10-03: 保存期间继续编辑不丢失脏态（以提交瞬间快照更新 baseline 而非最新闭包表单）', async () => {
+    mockDefaultCloudApis()
+    let resolveConfigSave: ((val: { success: boolean }) => void) | null = null
+    let resolveRateSave: ((val: { success: boolean }) => void) | null = null
+    let resolveUploadSave: ((val: { success: boolean }) => void) | null = null
+
+    vi.spyOn(api, 'post').mockImplementation(((endpoint: string) => {
+      if (endpoint === 'mediaproxy/config') {
+        return new Promise<{ success: boolean }>(resolve => {
+          resolveConfigSave = resolve
+        })
+      }
+      if (endpoint === 'system/setting/U115StrmConfig') {
+        return new Promise<{ success: boolean }>(resolve => {
+          resolveRateSave = resolve
+        })
+      }
+      return Promise.resolve({ success: true })
+    }) as any)
+    vi.spyOn(api, 'put').mockImplementation(((endpoint: string) => {
+      if (endpoint === 'cloud115/upload-policy') {
+        return new Promise<{ success: boolean }>(resolve => {
+          resolveUploadSave = resolve
+        })
+      }
+      return Promise.resolve({ success: true })
+    }) as any)
+
+    // 1. Neo-Warp 保存期间继续修改上游地址 -> 保存返回后依然保留未保存脏态与最新输入
+    const view1 = renderCloud('/cloud?tab=neowarp')
+    const urlInput = await screen.findByDisplayValue('http://192.168.1.10:8096')
+    fireEvent.change(urlInput, { target: { value: 'http://192.168.1.11:8096' } })
+    const saveBar1 = await screen.findByLabelText('未保存更改')
+    fireEvent.click(within(saveBar1).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(resolveConfigSave).not.toBeNull()
+    })
+
+    // 请求在途继续修改为 192.168.1.99
+    fireEvent.change(urlInput, { target: { value: 'http://192.168.1.99:8096' } })
+    resolveConfigSave!({ success: true })
+
+    await waitFor(() => {
+      expect(screen.getByText(/未保存 1 项/)).toBeInTheDocument()
+      expect((urlInput as HTMLInputElement).value).toBe('http://192.168.1.99:8096')
+    })
+    view1.unmount()
+
+    // 2. 115 速率保存期间继续修改临时目录 -> 保存返回后仍保持未保存 1 项
+    const view2 = renderCloud('/cloud?tab=settings')
+    const tempDirInput = await screen.findByDisplayValue('/TempStream')
+    fireEvent.change(tempDirInput, { target: { value: '/TempStreamA' } })
+    const saveBar2 = await screen.findByLabelText('未保存更改')
+    fireEvent.click(within(saveBar2).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(resolveRateSave).not.toBeNull()
+    })
+    fireEvent.change(tempDirInput, { target: { value: '/TempStreamB' } })
+    resolveRateSave!({ success: true })
+
+    await waitFor(() => {
+      expect(screen.getByText(/有 1 项未保存更改/)).toBeInTheDocument()
+      expect((tempDirInput as HTMLInputElement).value).toBe('/TempStreamB')
+    })
+    view2.unmount()
+
+    // 3. 上传策略保存期间继续切换策略 -> 保存返回后仍保持未保存 1 项
+    const view3 = renderCloud('/cloud?tab=settings')
+    fireEvent.click(await screen.findByRole('button', { name: /云端上传与秒传策略/ }))
+    const delayRadio = await screen.findByRole('radio', { name: /延迟等待秒传/ })
+    const rapidOnlyRadio = screen.getByRole('radio', { name: /仅允许秒传/ })
+    fireEvent.click(delayRadio)
+    const saveBar3 = await screen.findByLabelText('未保存更改')
+    fireEvent.click(within(saveBar3).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(resolveUploadSave).not.toBeNull()
+    })
+    // 请求在途继续切换为「仅允许秒传」-> 与已提交快照不同，应仍显示未保存 1 项
+    fireEvent.click(rapidOnlyRadio)
+    resolveUploadSave!({ success: true })
+
+    await waitFor(() => {
+      expect(screen.getByText(/有 1 项未保存更改/)).toBeInTheDocument()
+      expect(rapidOnlyRadio.getAttribute('aria-checked')).toBe('true')
+    })
+    view3.unmount()
+
+    // 4. STRM 策略保存期间继续编辑输出目录 -> 保存返回后仍保持未保存 1 项
+    resolveRateSave = null
+    renderCloud('/cloud?tab=settings')
+    fireEvent.click(await screen.findByRole('button', { name: /STRM 生成与路径模板/ }))
+    const strmDirInput = await screen.findByDisplayValue('/media/strm')
+    fireEvent.change(strmDirInput, { target: { value: '/media/strm-a' } })
+    const saveBar4 = await screen.findByLabelText('未保存更改')
+    fireEvent.click(within(saveBar4).getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(resolveRateSave).not.toBeNull()
+    })
+    fireEvent.change(strmDirInput, { target: { value: '/media/strm-b' } })
+    resolveRateSave!({ success: true })
+
+    await waitFor(() => {
+      expect(screen.getByText(/有 1 项未保存更改/)).toBeInTheDocument()
+      expect((strmDirInput as HTMLInputElement).value).toBe('/media/strm-b')
+    })
+  })
+
+  it('LOOP10-04: 反代配置加载失败时禁用「启动反代」，水合后启动与保存保留远端 default_storage 与 prewarm_on_progress', async () => {
+    let failWarpConfig = true
+    vi.spyOn(api, 'get').mockImplementation((async (endpoint: string) => {
+      if (endpoint === 'mediaproxy/metrics') {
+        return { enabled: false, listen_port: 8097, requests_today: 0 }
+      }
+      if (endpoint === 'mediaproxy/config') {
+        if (failWarpConfig) {
+          throw new Error('读取 NeoWarpConfig 失败')
+        }
+        return {
+          data: {
+            listen_addr: ':8097',
+            server_name: 'Emby',
+            server_type: 'emby',
+            upstream_url: 'http://192.168.1.10:8096',
+            default_storage: 'u139',
+            prewarm_on_progress: false,
+          },
+        }
+      }
+      if (endpoint === 'system/setting/MediaServers') {
+        return { data: { value: [{ name: 'Emby', type: 'emby', config: { host: 'http://192.168.1.10:8096' } }] } }
+      }
+      if (endpoint === 'cloud/guard') {
+        return { data: { state: 'healthy', active_channel: 'cookie' } }
+      }
+      if (endpoint === 'cloud/emby-delete-confirm') return { items: [] }
+      return { data: {} }
+    }) as any)
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true })
+
+    renderCloud('/cloud?tab=neowarp')
+
+    // 1. 加载失败时展示错误横幅且「启动反代」按钮禁用，点击绝不发 mediaproxy/start
+    expect(await screen.findByText(/加载 302 反代配置失败/)).toBeInTheDocument()
+    const startBtn = screen.getByRole('button', { name: /启动反代/ })
+    expect(startBtn).toBeDisabled()
+    fireEvent.click(startBtn)
+    expect(postSpy).not.toHaveBeenCalledWith('mediaproxy/start', expect.anything())
+
+    // 2. 重试恢复加载后解锁「启动反代」，且 payload 保留远端 default_storage: 'u139' 与 prewarm_on_progress: false
+    failWarpConfig = false
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    await screen.findByDisplayValue('http://192.168.1.10:8096')
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /启动反代/ })).not.toBeDisabled()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /启动反代/ }))
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        'mediaproxy/start',
+        expect.objectContaining({
+          default_storage: 'u139',
+          prewarm_on_progress: false,
+          upstream_url: 'http://192.168.1.10:8096',
+        }),
+      )
+    })
+  })
 })

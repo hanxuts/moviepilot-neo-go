@@ -953,10 +953,14 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
     expect(firstPayload.best_version_full).toBe(false)
     expect(firstPayload.replace_old_on_upgrade).toBe(true)
 
-    // 切换至「仅整季合集包」并再次保存，应展示整季合集包说明并提交 best_version_full: true
+    // 切换至「仅整季合集包」并再次保存，应展示连载期禁单集洗版 + 完结后整季合集包说明并提交 best_version_full: true
     fireEvent.click(screen.getByRole('radio', { name: '仅整季合集包' }))
     expect(screen.getByRole('radio', { name: '仅整季合集包' })).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByText('缺集补齐后跳过单集，仅接受全季合集包统一洗版')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        '连载期间只补缺集，不对已入库集做单集洗版；完结后仅接受整季合集包统一洗版（开启洗版自动替旧时入库后清理旧单集）',
+      ),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
     await waitFor(() => {
       expect(putSpy).toHaveBeenCalledTimes(2)
@@ -1349,5 +1353,91 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
       expect(primaryBtns).toHaveLength(1)
       expect(primaryBtns[0]).toHaveTextContent('前往站点认证')
     })
+  })
+
+  it('LOOP10-02: SubscribeFormDialog 与 SubscribeVersionsDialog 保留多版本订阅既有 version_mode: any，不强行覆写为 all', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({ success: true })
+
+    const anyModeMultiSub: SubscribeItem = {
+      id: 401,
+      name: '示例多版本剧集',
+      year: '2025',
+      type: '电视剧',
+      tmdbid: 900001,
+      season: 1,
+      total_episode: 12,
+      state: 'R',
+      version_mode: 'any',
+      version_rules: [
+        { version_id: 'v-1080', name: '1080p 追更', enabled: true, filter_groups: ['1080p'] },
+        { version_id: 'v-4k', name: '4K 收藏', enabled: true, filter_groups: ['4K'] },
+      ],
+    }
+
+    // 1. SubscribeFormDialog 直接保存保留 version_mode: 'any'
+    const formView = renderWithProviders(
+      <SubscribeFormDialog open onOpenChange={vi.fn()} subscribe={anyModeMultiSub} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledTimes(1)
+    })
+    const [, formPayload] = putSpy.mock.calls[0] as [string, Record<string, unknown>]
+    expect(formPayload.version_mode).toBe('any')
+    formView.unmount()
+
+    // 2. SubscribeVersionsDialog 停用任一子版本仍保留 version_mode: 'any'
+    putSpy.mockClear()
+    renderWithProviders(
+      <SubscribeVersionsDialog
+        open
+        onOpenChange={vi.fn()}
+        subscribe={anyModeMultiSub}
+        onEditVersion={vi.fn()}
+        onAddVersion={vi.fn()}
+        onOpenDecision={vi.fn()}
+      />,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '停用 1080p 追更' }))
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        'subscribe/',
+        expect.objectContaining({
+          id: 401,
+          version_mode: 'any',
+        }),
+      )
+    })
+  })
+
+  it('LOOP10-08: SubscribeFormDialog 编辑态清空 start_episode 时显式发送 start_episode: 0 以便后端清空旧值', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([])
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({ success: true })
+
+    const subWithStartEp: SubscribeItem = {
+      id: 402,
+      name: '示例追更剧集',
+      year: '2025',
+      type: '电视剧',
+      tmdbid: 900002,
+      season: 1,
+      total_episode: 12,
+      start_episode: 5,
+      state: 'R',
+    }
+
+    renderWithProviders(<SubscribeFormDialog open onOpenChange={vi.fn()} subscribe={subWithStartEp} />)
+
+    const startEpInput = screen.getByDisplayValue('5')
+    fireEvent.change(startEpInput, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledTimes(1)
+    })
+    const [, payload] = putSpy.mock.calls[0] as [string, Record<string, unknown>]
+    expect(Object.prototype.hasOwnProperty.call(payload, 'start_episode')).toBe(true)
+    expect(payload.start_episode).toBe(0)
   })
 })

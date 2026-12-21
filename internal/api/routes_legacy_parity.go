@@ -3,20 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"html"
 	"image/png"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -77,10 +76,12 @@ func (s *Server) registerLegacyParityRoutes() {
 }
 
 func (s *Server) requireAdminOrResource(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelAdminOrResource)
 	return s.requireAuthOrResource(next, true)
 }
 
 func (s *Server) requireUserOrResource(next http.HandlerFunc) http.HandlerFunc {
+	s.markPendingAuth(authLevelUserOrResource)
 	return s.requireAuthOrResource(next, false)
 }
 
@@ -1517,103 +1518,125 @@ func (s *Server) handleMediaRecognizeFile(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// Kodi/Emby 兼容 NFO XML 模型。
-type nfoUniqueID struct {
-	Type    string `xml:"type,attr"`
-	Default bool   `xml:"default,attr,omitempty"`
-	Value   string `xml:",chardata"`
+var reScrapeSeasonDir = regexp.MustCompile(`(?i)^(season\s*\d+|specials|第\s*\d+\s*季)$`)
+
+func (s *Server) resolveLocalScraper() *metadata.LocalScraper {
+	if s.deps.LocalScraper != nil {
+		return s.deps.LocalScraper
+	}
+	var tmdbCli *metadata.TMDBClient
+	if s.deps.Metadata != nil {
+		tmdbCli = s.deps.Metadata.TMDB()
+	}
+	var logger *slog.Logger
+	if s.deps.Logs != nil {
+		logger = s.deps.Logs.Logger(domain.ScopeTransfer)
+	}
+	return metadata.NewLocalScraper(metadata.LocalScraperDeps{
+		Aggregator: s.deps.Metadata,
+		TMDB:       tmdbCli,
+		HTTPClientGetter: func(c context.Context) *http.Client {
+			return s.newConfiguredHTTPClient(c, 12*time.Second, true)
+		},
+		Logger: logger,
+	})
 }
 
-type nfoMovie struct {
-	XMLName       xml.Name      `xml:"movie"`
-	Title         string        `xml:"title"`
-	OriginalTitle string        `xml:"originaltitle,omitempty"`
-	Year          string        `xml:"year,omitempty"`
-	TMDBID        int           `xml:"tmdbid,omitempty"`
-	IMDBID        string        `xml:"imdbid,omitempty"`
-	UniqueIDs     []nfoUniqueID `xml:"uniqueid,omitempty"`
-	Plot          string        `xml:"plot,omitempty"`
-	Rating        float64       `xml:"rating,omitempty"`
-	Premiered     string        `xml:"premiered,omitempty"`
-	Runtime       int           `xml:"runtime,omitempty"`
-	Genres        []string      `xml:"genre,omitempty"`
+func (s *Server) loadScrapingSwitches(ctx context.Context) metadata.ScrapingSwitches {
+	if s.deps.DB == nil {
+		return metadata.DefaultScrapingSwitches()
+	}
+	if raw, ok, err := s.deps.DB.GetConfig(ctx, "ScrapingSwitchs"); err == nil && ok {
+		return metadata.ParseScrapingSwitches(raw)
+	}
+	return metadata.DefaultScrapingSwitches()
 }
 
-type nfoTVShow struct {
-	XMLName       xml.Name      `xml:"tvshow"`
-	Title         string        `xml:"title"`
-	OriginalTitle string        `xml:"originaltitle,omitempty"`
-	Year          string        `xml:"year,omitempty"`
-	TMDBID        int           `xml:"tmdbid,omitempty"`
-	IMDBID        string        `xml:"imdbid,omitempty"`
-	TVDBID        string        `xml:"tvdbid,omitempty"`
-	UniqueIDs     []nfoUniqueID `xml:"uniqueid,omitempty"`
-	Plot          string        `xml:"plot,omitempty"`
-	Rating        float64       `xml:"rating,omitempty"`
-	Premiered     string        `xml:"premiered,omitempty"`
-	Genres        []string      `xml:"genre,omitempty"`
-}
-
-type nfoEpisodeDetails struct {
-	XMLName   xml.Name      `xml:"episodedetails"`
-	Title     string        `xml:"title"`
-	ShowTitle string        `xml:"showtitle,omitempty"`
-	Season    int           `xml:"season"`
-	Episode   int           `xml:"episode"`
-	Year      string        `xml:"year,omitempty"`
-	TMDBID    int           `xml:"tmdbid,omitempty"`
-	IMDBID    string        `xml:"imdbid,omitempty"`
-	UniqueIDs []nfoUniqueID `xml:"uniqueid,omitempty"`
-	Plot      string        `xml:"plot,omitempty"`
-	Rating    float64       `xml:"rating,omitempty"`
-	Aired     string        `xml:"aired,omitempty"`
-}
-
-func buildNFOUniqueIDs(m *domain.MediaInfo) []nfoUniqueID {
-	var ids []nfoUniqueID
-	if m == nil {
-		return ids
+func extractScrapeEpisodesFromParsed(pm *domain.ParsedMedia) []int {
+	if pm == nil {
+		return nil
 	}
-	if m.TMDBID > 0 {
-		ids = append(ids, nfoUniqueID{Type: "tmdb", Default: true, Value: strconv.Itoa(m.TMDBID)})
+	if len(pm.EpisodeList) > 0 {
+		out := make([]int, 0, len(pm.EpisodeList))
+		for _, ep := range pm.EpisodeList {
+			if ep >= 0 {
+				out = append(out, ep)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
-	if strings.TrimSpace(m.IMDBID) != "" {
-		ids = append(ids, nfoUniqueID{Type: "imdb", Default: len(ids) == 0, Value: strings.TrimSpace(m.IMDBID)})
-	}
-	if strings.TrimSpace(m.TVDBID) != "" {
-		ids = append(ids, nfoUniqueID{Type: "tvdb", Value: strings.TrimSpace(m.TVDBID)})
-	}
-	return ids
-}
-
-func marshalNFOXML(v any) ([]byte, error) {
-	body, err := xml.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	buf.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
-	buf.Write(body)
-	buf.WriteByte('\n')
-	return buf.Bytes(), nil
-}
-
-func atomicWriteFile(targetPath string, content []byte, perm os.FileMode) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	var rb [6]byte
-	_, _ = rand.Read(rb[:])
-	tmpPath := filepath.Join(dir, "."+filepath.Base(targetPath)+".tmp."+hex.EncodeToString(rb[:]))
-	if err := os.WriteFile(tmpPath, content, perm); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+	if pm.BeginEpisode != nil && *pm.BeginEpisode >= 0 {
+		start := *pm.BeginEpisode
+		end := start
+		if pm.EndEpisode != nil && *pm.EndEpisode > start && *pm.EndEpisode-start <= 20 {
+			end = *pm.EndEpisode
+		}
+		out := make([]int, 0, end-start+1)
+		for e := start; e <= end; e++ {
+			out = append(out, e)
+		}
+		return out
 	}
 	return nil
+}
+
+func collectTVScrapeTargets(rootDir string) (targets []string, warnings []string, err error) {
+	if chain.IsLocalBlurayDir(rootDir) {
+		return []string{rootDir}, nil, nil
+	}
+	entries, rerr := os.ReadDir(rootDir)
+	if rerr != nil {
+		return nil, nil, fmt.Errorf("读取刮削目录失败: %w", rerr)
+	}
+	for _, e := range entries {
+		full := filepath.Join(rootDir, e.Name())
+		if !e.IsDir() {
+			if videoFileExts[strings.ToLower(filepath.Ext(full))] {
+				targets = append(targets, full)
+			}
+			continue
+		}
+		if chain.IsLocalBlurayDir(full) {
+			targets = append(targets, full)
+			continue
+		}
+		if !reScrapeSeasonDir.MatchString(strings.TrimSpace(e.Name())) {
+			continue
+		}
+		subEntries, serr := os.ReadDir(full)
+		if serr != nil {
+			warnings = append(warnings, fmt.Sprintf("读取季目录 %s 失败: %v", e.Name(), serr))
+			continue
+		}
+		for _, se := range subEntries {
+			subFull := filepath.Join(full, se.Name())
+			if !se.IsDir() {
+				if videoFileExts[strings.ToLower(filepath.Ext(subFull))] {
+					targets = append(targets, subFull)
+				}
+				continue
+			}
+			if chain.IsLocalBlurayDir(subFull) {
+				targets = append(targets, subFull)
+			}
+		}
+	}
+	sort.Strings(targets)
+	return targets, warnings, nil
+}
+
+type mediaScrapeRequest struct {
+	Storage      string `json:"storage,omitempty"`
+	Path         string `json:"path"`
+	Name         string `json:"name,omitempty"`
+	Type         string `json:"type,omitempty"`
+	MediaSource  string `json:"media_source,omitempty"`
+	MediaID      string `json:"media_id,omitempty"`
+	TMDBID       int    `json:"tmdbid,omitempty"`
+	TypeName     string `json:"type_name,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
 }
 
 func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
@@ -1622,16 +1645,7 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 	if storage == "" {
 		storage = "local"
 	}
-	var req struct {
-		Storage     string `json:"storage"`
-		Path        string `json:"path"`
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		MediaSource string `json:"media_source"`
-		MediaID     string `json:"media_id"`
-		TMDBID      int    `json:"tmdbid"`
-		TypeName    string `json:"type_name"`
-	}
+	var req mediaScrapeRequest
 	if r.Body != nil {
 		rawBody, rerr := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024+1))
 		_ = r.Body.Close()
@@ -1695,18 +1709,27 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 	if typeHint == domain.MediaTypeUnknown {
 		typeHint = domain.NormalizeMediaType(r.URL.Query().Get("type_name"))
 	}
+	epGroup := strings.TrimSpace(req.EpisodeGroup)
+	if epGroup == "" {
+		epGroup = strings.TrimSpace(r.URL.Query().Get("episode_group"))
+	}
 
 	dirChain := extractDirChain(cleanPath)
 	baseName := filepath.Base(cleanPath)
 	isFile := !info.IsDir()
 
-	var parsed *domain.ParsedMedia
-	var media *domain.MediaInfo
+	var (
+		parsed    *domain.ParsedMedia
+		media     *domain.MediaInfo
+		recogErrs []string
+	)
 
 	// 若调用方显式指定了 tmdbid / media_id，直接走精确刮削；否则走 MediaChain.Recognize
 	if (tmdbID > 0 || mediaID != "") && s.deps.Metadata != nil {
 		if s.deps.Recognizer != nil {
-			parsed, _ = s.deps.Recognizer.Parse(ctx, baseName, "", dirChain, isFile)
+			if p, perr := s.deps.Recognizer.Parse(ctx, baseName, "", dirChain, isFile); perr == nil {
+				parsed = p
+			}
 		}
 		sq := metadata.ScrapeQuery{MediaType: typeHint}
 		if tmdbID > 0 {
@@ -1725,14 +1748,24 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 		}
 		if res, serr := s.deps.Metadata.Scrape(ctx, sq); serr == nil && res != nil && res.Media != nil {
 			media = res.Media
+		} else if serr != nil {
+			recogErrs = append(recogErrs, serr.Error())
 		}
 	}
 
 	if media == nil {
 		if s.deps.MediaChain != nil {
-			parsed, media, _ = s.deps.MediaChain.Recognize(ctx, baseName, "", dirChain, isFile)
+			p, m, rerr := s.deps.MediaChain.Recognize(ctx, baseName, "", dirChain, isFile)
+			parsed = p
+			media = m
+			if rerr != nil {
+				recogErrs = append(recogErrs, rerr.Error())
+			}
 		} else if s.deps.Recognizer != nil {
-			parsed, _ = s.deps.Recognizer.Parse(ctx, baseName, "", dirChain, isFile)
+			p, perr := s.deps.Recognizer.Parse(ctx, baseName, "", dirChain, isFile)
+			if perr == nil {
+				parsed = p
+			}
 			if parsed != nil && s.deps.Metadata != nil && strings.TrimSpace(parsed.Title) != "" {
 				sq := metadata.ScrapeQuery{
 					Title:     parsed.Title,
@@ -1744,6 +1777,8 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 				}
 				if res, serr := s.deps.Metadata.Scrape(ctx, sq); serr == nil && res != nil && res.Media != nil {
 					media = res.Media
+				} else if serr != nil {
+					recogErrs = append(recogErrs, serr.Error())
 				}
 			}
 		}
@@ -1768,130 +1803,174 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if media == nil {
-		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "刮削失败，无法识别媒体信息"})
+		msg := "刮削失败，无法识别媒体信息"
+		if len(recogErrs) > 0 {
+			msg = msg + ": " + strings.Join(recogErrs, "; ")
+		}
+		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: msg})
 		return
 	}
 	if typeHint != domain.MediaTypeUnknown {
 		media.Type = typeHint
 	}
+	if epGroup == "" && parsed != nil {
+		epGroup = strings.TrimSpace(parsed.EpisodeGroup)
+	}
+
+	scraper := s.resolveLocalScraper()
+	switches := s.loadScrapingSwitches(ctx)
+	var logger *slog.Logger
+	if s.deps.Logs != nil {
+		logger = s.deps.Logs.Logger(domain.ScopeTransfer)
+	}
+
+	targets := []string{cleanPath}
+	var allWarnings []string
+	if !isFile && media.Type == domain.MediaTypeTV {
+		tvTargets, scanWarns, scanErr := collectTVScrapeTargets(cleanPath)
+		if scanErr != nil {
+			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: scanErr.Error()})
+			return
+		}
+		allWarnings = append(allWarnings, scanWarns...)
+		if len(tvTargets) > 0 {
+			targets = tvTargets
+		}
+	}
+
+	var (
+		writtenFiles []string
+		skippedFiles []string
+		scrapeErrs   []string
+		writtenSeen  = make(map[string]struct{})
+		skippedSeen  = make(map[string]struct{})
+		seenShowRoot bool
+	)
+	appendUnique := func(dst *[]string, seen map[string]struct{}, items []string) {
+		for _, it := range items {
+			if _, ok := seen[it]; ok {
+				continue
+			}
+			seen[it] = struct{}{}
+			*dst = append(*dst, it)
+		}
+	}
+
+	for _, tp := range targets {
+		if s.isBlockedSensitivePath(tp) {
+			allWarnings = append(allWarnings, "跳过受保护敏感路径: "+tp)
+			continue
+		}
+		targetParsed := parsed
+		if tp != cleanPath && s.deps.Recognizer != nil {
+			st, serr := os.Stat(tp)
+			isTargetFile := serr == nil && !st.IsDir()
+			if p, perr := s.deps.Recognizer.Parse(ctx, filepath.Base(tp), "", extractDirChain(tp), isTargetFile); perr == nil && p != nil {
+				targetParsed = p
+			}
+		}
+		season := 0
+		hasSeason := false
+		if targetParsed != nil && targetParsed.BeginSeason != nil && *targetParsed.BeginSeason >= 0 {
+			season = *targetParsed.BeginSeason
+			hasSeason = true
+		}
+		targetSW := switches
+		if seenShowRoot && media.Type == domain.MediaTypeTV {
+			// 多集目录批刮时，避免后续单集重复覆写同一套剧集根目录资产
+			if metadata.ParseScrapingPolicy(targetSW.TVNFO) == metadata.ScrapingPolicyOverwrite {
+				targetSW.TVNFO = metadata.ScrapingPolicyMissingOnly
+			}
+			if metadata.ParseScrapingPolicy(targetSW.TVPoster) == metadata.ScrapingPolicyOverwrite {
+				targetSW.TVPoster = metadata.ScrapingPolicyMissingOnly
+			}
+			if metadata.ParseScrapingPolicy(targetSW.TVBackdrop) == metadata.ScrapingPolicyOverwrite {
+				targetSW.TVBackdrop = metadata.ScrapingPolicyMissingOnly
+			}
+			if metadata.ParseScrapingPolicy(targetSW.TVLogo) == metadata.ScrapingPolicyOverwrite {
+				targetSW.TVLogo = metadata.ScrapingPolicyMissingOnly
+			}
+			if metadata.ParseScrapingPolicy(targetSW.SeasonPoster) == metadata.ScrapingPolicyOverwrite {
+				targetSW.SeasonPoster = metadata.ScrapingPolicyMissingOnly
+			}
+		}
+		rep, serr := scraper.ScrapeLocalMedia(ctx, metadata.LocalScrapeRequest{
+			DestPath:     tp,
+			Media:        media,
+			Parsed:       targetParsed,
+			Season:       season,
+			HasSeason:    hasSeason,
+			Episodes:     extractScrapeEpisodesFromParsed(targetParsed),
+			EpisodeGroup: epGroup,
+			Switches:     targetSW,
+			Logger:       logger,
+		})
+		if serr != nil {
+			scrapeErrs = append(scrapeErrs, fmt.Sprintf("%s: %v", filepath.Base(tp), serr))
+			continue
+		}
+		seenShowRoot = true
+		if rep != nil {
+			appendUnique(&writtenFiles, writtenSeen, rep.WrittenFiles)
+			appendUnique(&skippedFiles, skippedSeen, rep.SkippedFiles)
+			allWarnings = append(allWarnings, rep.Warnings...)
+		}
+	}
+
+	if len(scrapeErrs) > 0 && len(writtenFiles) == 0 && len(skippedFiles) == 0 {
+		writeJSON(w, http.StatusOK, APIResponse{
+			Success: false,
+			Message: "刮削失败: " + strings.Join(scrapeErrs, "; "),
+			Data: map[string]any{
+				"path":     cleanPath,
+				"errors":   scrapeErrs,
+				"warnings": allWarnings,
+			},
+		})
+		return
+	}
+	if len(scrapeErrs) > 0 {
+		allWarnings = append(allWarnings, scrapeErrs...)
+	}
 
 	nfoFiles := make([]string, 0)
-	posterDir := cleanPath
-	if isFile {
-		posterDir = filepath.Dir(cleanPath)
-	}
-
-	if media.Type == domain.MediaTypeTV {
-		tvNFOBytes, err := marshalNFOXML(nfoTVShow{
-			Title:         media.Title,
-			OriginalTitle: media.OriginalTitle,
-			Year:          media.Year,
-			TMDBID:        media.TMDBID,
-			IMDBID:        media.IMDBID,
-			TVDBID:        media.TVDBID,
-			UniqueIDs:     buildNFOUniqueIDs(media),
-			Plot:          media.Overview,
-			Rating:        media.VoteAverage,
-			Premiered:     media.ReleaseDate,
-			Genres:        media.Genres,
-		})
-		if err != nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "生成剧集 NFO 失败: " + err.Error()})
-			return
-		}
-
-		if !isFile {
-			// 目录刮削：写入 tvshow.nfo 并为子视频文件生成 episodedetails .nfo
-			tvNFOPath := filepath.Join(cleanPath, "tvshow.nfo")
-			if err := atomicWriteFile(tvNFOPath, tvNFOBytes, 0o644); err != nil {
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "写入 tvshow.nfo 失败: " + err.Error()})
-				return
-			}
-			nfoFiles = append(nfoFiles, tvNFOPath)
-
-			// 扫描该目录及 Season 子目录下的视频文件生成单集 NFO
-			_ = s.writeDirectoryEpisodeNFOs(ctx, cleanPath, media, &nfoFiles)
-		} else {
-			// 单文件刮削：写入同名 episodedetails .nfo，若目录缺 tvshow.nfo 同步补写
-			epNFOPath := replaceFileExt(cleanPath, ".nfo")
-			epXML, err := s.buildEpisodeNFOBytes(ctx, cleanPath, parsed, media)
-			if err != nil {
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "生成单集 NFO 失败: " + err.Error()})
-				return
-			}
-			if err := atomicWriteFile(epNFOPath, epXML, 0o644); err != nil {
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "写入单集 NFO 失败: " + err.Error()})
-				return
-			}
-			nfoFiles = append(nfoFiles, epNFOPath)
-
-			tvShowDir := posterDir
-			if strings.HasPrefix(strings.ToLower(filepath.Base(posterDir)), "season") {
-				tvShowDir = filepath.Dir(posterDir)
-				posterDir = tvShowDir
-			}
-			tvNFOPath := filepath.Join(tvShowDir, "tvshow.nfo")
-			if _, statErr := os.Stat(tvNFOPath); os.IsNotExist(statErr) && !s.isBlockedSensitivePath(tvShowDir) {
-				if err := atomicWriteFile(tvNFOPath, tvNFOBytes, 0o644); err == nil {
-					nfoFiles = append(nfoFiles, tvNFOPath)
-				}
-			}
-		}
-	} else {
-		// 电影刮削：文件写同名 .nfo，目录写 movie.nfo
-		nfoPath := filepath.Join(cleanPath, "movie.nfo")
-		if isFile {
-			nfoPath = replaceFileExt(cleanPath, ".nfo")
-		}
-		movieXML, err := marshalNFOXML(nfoMovie{
-			Title:         media.Title,
-			OriginalTitle: media.OriginalTitle,
-			Year:          media.Year,
-			TMDBID:        media.TMDBID,
-			IMDBID:        media.IMDBID,
-			UniqueIDs:     buildNFOUniqueIDs(media),
-			Plot:          media.Overview,
-			Rating:        media.VoteAverage,
-			Premiered:     media.ReleaseDate,
-			Runtime:       media.Runtime,
-			Genres:        media.Genres,
-		})
-		if err != nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "生成电影 NFO 失败: " + err.Error()})
-			return
-		}
-		if err := atomicWriteFile(nfoPath, movieXML, 0o644); err != nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "写入电影 NFO 失败: " + err.Error()})
-			return
-		}
-		nfoFiles = append(nfoFiles, nfoPath)
-	}
-
-	// 若含 poster_path，同步尝试原子下载同级 poster.jpg（失败不阻断 NFO 刮削成功）
 	posterSavedPath := ""
 	posterDownloaded := false
-	posterErr := ""
-	if pURL := strings.TrimSpace(media.PosterPath); strings.HasPrefix(pURL, "http://") || strings.HasPrefix(pURL, "https://") {
-		dstPoster := filepath.Join(posterDir, "poster.jpg")
-		if err := s.downloadPosterImageAtomic(ctx, pURL, dstPoster); err != nil {
-			posterErr = err.Error()
-		} else {
-			posterSavedPath = dstPoster
+	for _, wf := range writtenFiles {
+		lowBase := strings.ToLower(filepath.Base(wf))
+		if strings.HasSuffix(lowBase, ".nfo") {
+			nfoFiles = append(nfoFiles, wf)
+		}
+		if lowBase == "poster.jpg" && posterSavedPath == "" {
+			posterSavedPath = wf
 			posterDownloaded = true
 		}
 	}
-
+	posterErr := ""
+	for _, warn := range allWarnings {
+		if strings.Contains(warn, "海报") {
+			posterErr = warn
+			break
+		}
+	}
 	firstNFO := ""
 	if len(nfoFiles) > 0 {
 		firstNFO = nfoFiles[0]
 	}
+	msg := cleanPath + " 刮削完成"
+	if len(allWarnings) > 0 {
+		msg = fmt.Sprintf("%s 刮削完成（%d 条告警）", cleanPath, len(allWarnings))
+	}
 	writeJSON(w, http.StatusOK, APIResponse{
 		Success: true,
-		Message: cleanPath + " 刮削完成",
+		Message: msg,
 		Data: map[string]any{
 			"path":              cleanPath,
 			"nfo_path":          firstNFO,
 			"nfo_files":         nfoFiles,
+			"written_files":     writtenFiles,
+			"skipped_files":     skippedFiles,
+			"warnings":          allWarnings,
 			"poster_path":       posterSavedPath,
 			"poster_downloaded": posterDownloaded,
 			"poster_error":      posterErr,
@@ -1899,119 +1978,6 @@ func (s *Server) handleMediaScrape(w http.ResponseWriter, r *http.Request) {
 			"meta_info":         parsed,
 		},
 	})
-}
-
-func replaceFileExt(path, newExt string) string {
-	ext := filepath.Ext(path)
-	if ext == "" {
-		return path + newExt
-	}
-	return strings.TrimSuffix(path, ext) + newExt
-}
-
-func (s *Server) buildEpisodeNFOBytes(ctx context.Context, filePath string, parsed *domain.ParsedMedia, media *domain.MediaInfo) ([]byte, error) {
-	pm := parsed
-	if pm == nil && s.deps.Recognizer != nil {
-		pm, _ = s.deps.Recognizer.Parse(ctx, filepath.Base(filePath), "", extractDirChain(filePath), true)
-	}
-	season := 1
-	episode := 1
-	if pm != nil {
-		if pm.BeginSeason != nil && *pm.BeginSeason >= 0 {
-			season = *pm.BeginSeason
-		}
-		if pm.BeginEpisode != nil && *pm.BeginEpisode > 0 {
-			episode = *pm.BeginEpisode
-		}
-	} else if media.Season != nil && *media.Season >= 0 {
-		season = *media.Season
-	}
-	epTitle := fmt.Sprintf("第 %d 集", episode)
-	epPlot := media.Overview
-	epAired := media.ReleaseDate
-	epRating := media.VoteAverage
-	return marshalNFOXML(nfoEpisodeDetails{
-		Title:     epTitle,
-		ShowTitle: media.Title,
-		Season:    season,
-		Episode:   episode,
-		Year:      media.Year,
-		TMDBID:    media.TMDBID,
-		IMDBID:    media.IMDBID,
-		UniqueIDs: buildNFOUniqueIDs(media),
-		Plot:      epPlot,
-		Rating:    epRating,
-		Aired:     epAired,
-	})
-}
-
-func (s *Server) writeDirectoryEpisodeNFOs(ctx context.Context, rootDir string, media *domain.MediaInfo, outFiles *[]string) error {
-	entries, err := os.ReadDir(rootDir)
-	if err != nil {
-		return err
-	}
-	writeVideoFile := func(fullPath string) {
-		if !videoFileExts[strings.ToLower(filepath.Ext(fullPath))] {
-			return
-		}
-		epXML, err := s.buildEpisodeNFOBytes(ctx, fullPath, nil, media)
-		if err != nil {
-			return
-		}
-		nfoPath := replaceFileExt(fullPath, ".nfo")
-		if err := atomicWriteFile(nfoPath, epXML, 0o644); err == nil {
-			*outFiles = append(*outFiles, nfoPath)
-		}
-	}
-	for _, e := range entries {
-		full := filepath.Join(rootDir, e.Name())
-		if !e.IsDir() {
-			writeVideoFile(full)
-			continue
-		}
-		// 仅向下扫描一层 Season 目录，避免深层遍历耗时
-		if strings.HasPrefix(strings.ToLower(e.Name()), "season") {
-			if subEntries, err := os.ReadDir(full); err == nil {
-				for _, se := range subEntries {
-					if !se.IsDir() {
-						writeVideoFile(filepath.Join(full, se.Name()))
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Server) downloadPosterImageAtomic(ctx context.Context, imgURL, dstPath string) error {
-	dlCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	cli := s.newConfiguredHTTPClient(dlCtx, 8*time.Second, true)
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, imgURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MoviePilot-Neo-Go/1.0)")
-	resp, err := cli.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("海报下载 HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-	if err != nil {
-		return err
-	}
-	if len(data) == 0 {
-		return errors.New("海报内容为空")
-	}
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if ct != "" && !strings.HasPrefix(ct, "image/") && !strings.HasPrefix(ct, "application/octet-stream") {
-		return fmt.Errorf("非有效图片类型: %s", ct)
-	}
-	return atomicWriteFile(dstPath, data, 0o644)
 }
 
 // ==================== 5. 顶栏 3 大系统工具真实后端 ====================
@@ -3286,7 +3252,38 @@ func (s *Server) fetchRemoteSiteFavicon(ctx context.Context, site *db.SiteRow) *
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cli := s.newConfiguredHTTPClient(fetchCtx, 5*time.Second, site.Proxy > 0)
+	if err := notify.ValidateExternalURL(fetchCtx, faviconURL, false); err != nil {
+		return nil
+	}
+
+	var cli *http.Client
+	if site.Proxy > 0 {
+		cli = s.newConfiguredHTTPClient(fetchCtx, 5*time.Second, true)
+	} else if s.imgProxyClient != nil && s.imgProxyClient.Transport != nil {
+		cli = &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: s.imgProxyClient.Transport,
+		}
+	} else {
+		cli = notify.NewSSRFSafeHTTPClient(5*time.Second, false)
+	}
+	origCheckRedirect := cli.CheckRedirect
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("重定向次数过多")
+		}
+		if err := notify.ValidateExternalURL(req.Context(), req.URL.String(), false); err != nil {
+			return err
+		}
+		// 跨域跳转时剥离站点 Cookie，防止凭据外泄至第三方或跳转目标
+		if len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+			req.Header.Del("Cookie")
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(req, via)
+		}
+		return nil
+	}
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, faviconURL, nil)
 	if err != nil {
 		return nil
@@ -3447,7 +3444,16 @@ func (s *Server) handleSiteResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. 若站点未命中内置爬虫或返回为空，但站点配置了 RSS 链接，流式解析 RSS 并严格传播上游故障与超限错误
-	if len(torrents) == 0 && strings.TrimSpace(site.RSS) != "" {
+	// 若站点已处于健康熔断冷却期，跳过 RSS 兜底避免穿透上游请求并拖慢接口
+	circuitOpen := false
+	sentinelKey := strings.TrimSpace(site.Domain)
+	if sentinelKey == "" {
+		sentinelKey = strings.TrimSpace(site.URL)
+	}
+	if s.deps.SiteSentinel != nil && sentinelKey != "" {
+		circuitOpen, _ = s.deps.SiteSentinel.IsCircuitOpen(sentinelKey, false)
+	}
+	if len(torrents) == 0 && !circuitOpen && strings.TrimSpace(site.RSS) != "" {
 		rssItems, rerr := s.fetchSiteRSSResources(ctx, site, keyword)
 		if rerr != nil {
 			if errors.Is(rerr, errSiteRSSTooLarge) || errors.Is(rerr, indexer.ErrRSSBodyTooLarge) {
@@ -3460,7 +3466,7 @@ func (s *Server) handleSiteResource(w http.ResponseWriter, r *http.Request) {
 		if len(rssItems) > 0 {
 			torrents = rssItems
 		}
-	} else if len(torrents) == 0 && searchErr != nil {
+	} else if len(torrents) == 0 && !circuitOpen && searchErr != nil {
 		writeDetailError(w, http.StatusBadGateway, "拉取站点资源失败: "+searchErr.Error())
 		return
 	}
@@ -3473,9 +3479,10 @@ func (s *Server) fetchSiteRSSResources(ctx context.Context, site *db.SiteRow, ke
 	if rssURL == "" {
 		return nil, nil
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	reqTimeout := indexer.SiteTimeoutDuration(site.Timeout)
+	fetchCtx, cancel := context.WithTimeout(ctx, reqTimeout)
 	defer cancel()
-	cli := s.newConfiguredHTTPClient(fetchCtx, 15*time.Second, site.Proxy > 0)
+	cli := s.newConfiguredHTTPClient(fetchCtx, 0, site.Proxy > 0)
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rssURL, nil)
 	if err != nil {
 		return nil, err

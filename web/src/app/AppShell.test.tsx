@@ -77,7 +77,7 @@ describe('AppShell 全局外框整改验证', () => {
     useAuthStore.setState({ token: null, user: null })
   })
 
-  it('顶栏默认外显高频快捷工具并支持在工具下拉中自定义固定，且 ⌘K 搜索可直接匹配工具', async () => {
+  it('桌面顶栏右侧收敛为 5 个入口（工具/日志/隐私/通知/头像），移除外露快捷图标，工具下拉与 ⌘K 直达全部工具', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'system/logging/scopes') {
         return { scopes: [{ id: 'all', label: '全部', error_count_1h: 3 }] }
@@ -87,10 +87,10 @@ describe('AppShell 全局外框整改验证', () => {
 
     renderAppShell()
 
-    // 顶栏默认外显高频快捷工具（名称识别 / 自定义词表 / 规则测试）与工具菜单/实时日志/隐私/通知/头像
-    expect(screen.getByRole('button', { name: '打开名称识别' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '打开自定义词表' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '打开规则测试' })).toBeInTheDocument()
+    // 顶栏不再平铺外露 3 个快捷工具按钮，仅保留 5 个清晰入口：工具 / 日志 / 隐私 / 通知 / 头像
+    expect(screen.queryByRole('button', { name: '打开名称识别' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开自定义词表' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开规则测试' })).toBeNull()
     expect(screen.getByRole('button', { name: '工具菜单' })).toHaveTextContent('工具')
     expect(screen.getByRole('button', { name: '打开实时日志弹窗' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /隐私模式/ })).toBeInTheDocument()
@@ -107,14 +107,13 @@ describe('AppShell 全局外框整改验证', () => {
     })
     expect(errBadge.className).toContain('bg-[var(--status-err-solid)]')
 
-    // 展开「工具」下拉：包含全部工具与自定义固定按钮，取消固定「规则测试」后顶栏实时移除
+    // 展开「工具」下拉：直接提供全部快捷工具（含名称识别 / 自定义词表 / 规则测试）
     fireEvent.click(screen.getByRole('button', { name: '工具菜单' }))
     expect(await screen.findByText('名称识别')).toBeInTheDocument()
     expect(screen.getByText('自定义词表')).toBeInTheDocument()
+    expect(screen.getByText('规则测试')).toBeInTheDocument()
     expect(screen.getByText('粘贴文件名，查看识别结果与重命名预览')).toBeInTheDocument()
     expect(screen.getByText('管理识别词、制作组与整理屏蔽词')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '取消固定规则测试' }))
-    expect(screen.queryByRole('button', { name: '打开规则测试' })).toBeNull()
     fireEvent.keyDown(document.activeElement || window, { key: 'Escape' })
 
     // ⌘K 搜索框输入「识别」可直接匹配并触发快捷工具
@@ -202,7 +201,7 @@ describe('AppShell 全局外框整改验证', () => {
     expect(screen.getByRole('button', { name: '打开通知中心' }).className).toContain('h-10 w-10')
     expect(screen.getByRole('button', { name: '用户菜单' }).className).toContain('h-10 w-10')
 
-    // 打开「更多」抽屉：第一分组为下载与整理，顶部快捷条含隐私模式与实时日志
+    // 打开「更多」抽屉：顶部 3 列快捷条移除重复的「实时日志」，系统与运维列表保留「日志」直达 /logs
     fireEvent.click(screen.getByRole('button', { name: '更多' }))
     const drawer = screen.getByRole('dialog', { name: '全部功能' })
     expect(drawer).toHaveTextContent('下载与整理')
@@ -213,7 +212,8 @@ describe('AppShell 全局外框整改验证', () => {
     expect(drawer).toHaveTextContent('推荐')
     expect(drawer).toHaveTextContent('探索')
     expect(drawer).toHaveTextContent('隐私模式')
-    expect(drawer).toHaveTextContent('实时日志')
+    expect(drawer).not.toHaveTextContent('实时日志')
+    expect(drawer.querySelector('a[href="/logs"]')).not.toBeNull()
     expect(drawer).toHaveTextContent('快捷工具')
     expect(drawer).toHaveTextContent('名称识别')
   })
@@ -357,5 +357,26 @@ describe('AppShell 全局外框整改验证', () => {
     fireEvent.keyDown(discoverBtn, { key: 'Escape' })
     expect(discoverBtn).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('非超管普通成员登录 AppShell 时门控管理员轮询接口，零 403 请求', async () => {
+    useAuthStore.setState({
+      token: 'normal-token',
+      user: { id: 2, name: 'alice', nickname: '普通成员', is_superuser: false },
+      hydrated: true,
+    })
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue([] as any)
+
+    renderAppShell('/')
+    fireEvent.keyDown(screen.getByRole('button', { name: '用户菜单' }), { key: 'Enter' })
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith('message/notification', { page: 1, count: 20 })
+    })
+
+    const requestedPaths = getSpy.mock.calls.map(([path]) => String(path))
+    expect(requestedPaths).not.toContain('system/logging/scopes')
+    expect(requestedPaths).not.toContain('transfer/queue')
+    expect(requestedPaths).not.toContain('download/')
+    expect(requestedPaths).not.toContain('system/setup-wizard')
   })
 })

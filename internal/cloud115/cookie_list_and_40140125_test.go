@@ -161,7 +161,7 @@ func TestPureTVCookieGetItemStrictAndListDir(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/files/getid":
-			if r.URL.Query().Get("file_name") == "/影视库" {
+			if r.URL.Query().Get("path") == "/影视库" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "id": "2001"})
 				return
 			}

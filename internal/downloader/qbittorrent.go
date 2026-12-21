@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -430,19 +429,14 @@ func resolveQBContentPath(contentPath, savePath, name string) string {
 }
 
 func (q *QBittorrentClient) rawToItem(r qbRawTorrent) TorrentItem {
-	pct := math.Round(r.Progress*10000.0) / 100.0
-	if pct < 0 {
-		pct = 0
-	} else if pct > 100 {
-		pct = 100
-	}
+	pct := progressRatioToPercent(r.Progress)
 	size := r.Size
 	if size <= 0 {
 		size = r.TotalSize
 	}
 	rawState := strings.TrimSpace(r.State)
 	paused := isQBPausedState(rawState)
-	completed := pct >= 100 || isQBSeedingState(rawState) || (r.CompletionOn > 0 && r.Progress >= 0.9999)
+	completed := pct >= 100 || isQBSeedingState(rawState) || (r.CompletionOn > 0 && r.Progress >= 1.0)
 	stalled := !completed && isQBStalledState(rawState)
 
 	normState := rawState
@@ -830,7 +824,7 @@ func (q *QBittorrentClient) AddTorrent(ctx context.Context, opts AddOptions) (*A
 		}
 	}
 
-	if opts.SuperSeeding && addedHash != "" {
+	if opts.SuperSeeding && addedHash != "" && !alreadyExists {
 		if opts.ActionDelay > 0 {
 			timer := time.NewTimer(opts.ActionDelay)
 			select {
@@ -1125,13 +1119,13 @@ func (q *QBittorrentClient) RemoveTorrents(ctx context.Context, hashes []string,
 		return &DeleteResult{}, nil
 	}
 
-	var cleanupDirs []string
+	var cleanup cleanupPlan
 	if deleteFiles && strings.TrimSpace(q.cfg.DownloadRoot) != "" {
 		rows, err := q.fetchRawTorrentsUnlocked(ctx, ListFilter{Hashes: clean})
 		if err == nil {
 			for _, r := range rows {
 				contentPath := resolveQBContentPath(r.ContentPath, r.SavePath, r.Name)
-				cleanupDirs = append(cleanupDirs, collectCleanupCandidates(contentPath, r.SavePath, q.cfg.PathMappings)...)
+				cleanup.merge(collectCleanupPlan(contentPath, r.SavePath, q.cfg.PathMappings))
 			}
 		}
 	}
@@ -1156,8 +1150,8 @@ func (q *QBittorrentClient) RemoveTorrents(ctx context.Context, hashes []string,
 	}
 
 	removedDirs := 0
-	if deleteFiles && len(cleanupDirs) > 0 && strings.TrimSpace(q.cfg.DownloadRoot) != "" {
-		removedDirs = CleanupEmptyDirTree(cleanupDirs, q.cfg.DownloadRoot)
+	if deleteFiles && len(cleanup.dirs) > 0 && strings.TrimSpace(q.cfg.DownloadRoot) != "" {
+		removedDirs = cleanupEmptyDirTreeWithPlan(ctx, cleanup, q.cfg.DownloadRoot)
 	}
 	return &DeleteResult{
 		DeletedCount: len(clean),
@@ -1213,6 +1207,24 @@ func (q *QBittorrentClient) SetTorrentTags(ctx context.Context, hashes []string,
 	}
 	addForm := url.Values{"hashes": {pipe}, "tags": {strings.Join(normTags, ",")}}
 	_, err := q.requestUnlocked(ctx, http.MethodPost, "/api/v2/torrents/addTags", nil, "application/x-www-form-urlencoded", []byte(addForm.Encode()))
+	if err == nil {
+		q.invalidateTagsCacheUnlocked()
+	}
+	return err
+}
+
+// RemoveTorrentTags 安全移除指定种子上的目标标签（直接调用 /api/v2/torrents/removeTags，不影响其他标签）。
+func (q *QBittorrentClient) RemoveTorrentTags(ctx context.Context, hashes []string, tags []string) error {
+	clean := normalizeHashes(hashes)
+	rmTags := NormalizeTags(tags)
+	if len(clean) == 0 || len(rmTags) == 0 {
+		return nil
+	}
+	rmForm := url.Values{
+		"hashes": {strings.Join(clean, "|")},
+		"tags":   {strings.Join(rmTags, ",")},
+	}
+	_, err := q.requestUnlocked(ctx, http.MethodPost, "/api/v2/torrents/removeTags", nil, "application/x-www-form-urlencoded", []byte(rmForm.Encode()))
 	if err == nil {
 		q.invalidateTagsCacheUnlocked()
 	}
@@ -1426,7 +1438,7 @@ func (q *QBittorrentClient) GetTorrentFiles(ctx context.Context, hash string) ([
 			Index:    idx,
 			Name:     f.Name,
 			Size:     f.Size,
-			Progress: math.Round(f.Progress*10000.0) / 100.0,
+			Progress: progressRatioToPercent(f.Progress),
 			Priority: f.Priority,
 			Wanted:   f.Priority > 0,
 		})

@@ -448,14 +448,16 @@ export default function HistoryPage() {
     }
   }, [deleteTargets])
 
-  // 搜索防抖 300ms
+  // 搜索防抖 300ms：仅当规范化搜索词真正变化时才更新并重置回第 1 页，避免首屏挂载 300ms 内翻页被踢回第 1 页
+  const trimmedSearchInput = searchInput.trim()
   useEffect(() => {
+    if (trimmedSearchInput === debouncedSearch) return
     const t = window.setTimeout(() => {
-      setDebouncedSearch(searchInput.trim())
+      setDebouncedSearch(trimmedSearchInput)
       setPage(1)
     }, 300)
     return () => window.clearTimeout(t)
-  }, [searchInput])
+  }, [trimmedSearchInput, debouncedSearch])
 
   // 状态分段与关键词搜索正交叠加；同时兼容用户在「全部」下手动输入「成功」/「失败」
   const effectiveQuery = useMemo(() => {
@@ -494,6 +496,8 @@ export default function HistoryPage() {
       return { list, total }
     },
     placeholderData: keepPreviousData,
+    // 首页默认视图在前台每 5s 自动轻刷新，确保毫秒级同盘 move 等快速整理落盘后无需手动刷新即可可见
+    refetchInterval: page === 1 && !hasActiveFilters ? 5000 : false,
   })
 
   const queueQ = useTransferQueue(true)
@@ -600,11 +604,23 @@ export default function HistoryPage() {
         })
       }
 
+      const clampPageAfterDelete = () => {
+        if (result.deletedIds.length === 0 || page <= 1) return
+        const deletedSet = new Set(result.deletedIds)
+        const currentList = historyQ.data?.list || []
+        const currentTotal = historyQ.data?.total || 0
+        const currentTotalPages = Math.max(1, Math.ceil(currentTotal / pageSize))
+        if (page >= currentTotalPages && currentList.length > 0 && currentList.every(r => deletedSet.has(r.id))) {
+          setPage(Math.max(1, page - 1))
+        }
+      }
+
       if (result.aborted) {
         toast.warning(
           `已停止剩余删除：已删除 ${result.okCount} 条${result.failCount > 0 ? `，失败 ${result.failCount} 条` : ''}，剩余 ${result.remaining} 条未处理`,
         )
         removeDeletedFromSelection()
+        clampPageAfterDelete()
         setDeleteTargets([])
         void queryClient.invalidateQueries({ queryKey: ['history', 'transfer'] })
         return
@@ -618,6 +634,7 @@ export default function HistoryPage() {
         )
         if (result.okCount > 0) {
           removeDeletedFromSelection()
+          clampPageAfterDelete()
           setDeleteTargets([])
           void queryClient.invalidateQueries({ queryKey: ['history', 'transfer'] })
         }
@@ -631,12 +648,20 @@ export default function HistoryPage() {
             : result.deleteDest
               ? '（含媒体库文件）'
               : ''
-      if (result.warnings.length > 0) {
-        toast.warning(`已删除 ${result.okCount} 条历史记录${scopeHint}，部分文件提示：${result.warnings[0]}`)
+      const uniqueWarnings = Array.from(
+        new Set(result.warnings.map(w => String(w || '').trim()).filter(Boolean)),
+      )
+      if (uniqueWarnings.length > 0) {
+        const warnText =
+          uniqueWarnings.length === 1
+            ? uniqueWarnings[0]
+            : `共 ${uniqueWarnings.length} 条提示：${uniqueWarnings.join('；')}`
+        toast.warning(`已删除 ${result.okCount} 条历史记录${scopeHint}，${warnText}`)
       } else {
         toast.success(`已删除 ${result.okCount} 条历史记录${scopeHint}`)
       }
       removeDeletedFromSelection()
+      clampPageAfterDelete()
       setDeleteTargets([])
       void queryClient.invalidateQueries({ queryKey: ['history', 'transfer'] })
     },
@@ -669,9 +694,18 @@ export default function HistoryPage() {
   const rows = useMemo(() => historyQ.data?.list || [], [historyQ.data?.list])
   const total = historyQ.data?.total || 0
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const beginIndex = total === 0 ? 0 : (page - 1) * pageSize + 1
-  const endIndex = Math.min(total, page * pageSize)
-  const paginationItems = useMemo(() => buildPaginationItems(page, totalPages), [page, totalPages])
+  const effectivePage = Math.min(page, totalPages)
+  const beginIndex = total === 0 ? 0 : (effectivePage - 1) * pageSize + 1
+  const endIndex = Math.min(total, effectivePage * pageSize)
+  const paginationItems = useMemo(() => buildPaginationItems(effectivePage, totalPages), [effectivePage, totalPages])
+
+  // 当总页数收缩（如删除末页末条、外部删除或切换每页条数）导致当前页越界时，钳制回 [1, totalPages]
+  useEffect(() => {
+    if (!historyQ.data || historyQ.isPlaceholderData) return
+    if (page > totalPages) {
+      setPage(totalPages)
+    }
+  }, [historyQ.data, historyQ.isPlaceholderData, page, totalPages])
 
   // 搜索建议词（当前页作品名去重；状态筛选已独立至 SegmentedControl）
   const searchSuggestions = useMemo(() => {
@@ -1339,13 +1373,17 @@ export default function HistoryPage() {
   const renderActiveQueueDesktopRow = (qItem: ActiveTransferQueueItem) => {
     const badge = getStageBadgeMeta(qItem)
     const pct = Math.max(0, Math.min(100, Number(qItem.progress) || 0))
-    const isUploading = qItem.state === 'uploading' || qItem.state === 'completing'
+    const isCloudUploading = qItem.state === 'uploading' || qItem.state === 'completing'
+    const isLocalTransfer = qItem.state === 'moving' || qItem.state === 'copying'
+    const isTransferring = isCloudUploading || isLocalTransfer
     const isWaiting = qItem.state === 'waiting_rapid'
     const isChecking = qItem.state === 'hashing' || qItem.state === 'rapid_checking'
     const speedText = formatSpeed(qItem.speed_bps)
     const etaText = formatDurationShort(qItem.eta_seconds)
     const totalBytes = qItem.total_bytes || 0
     const uploadedBytes = qItem.uploaded_bytes || 0
+    const hasByteProgress = isCloudUploading || (isLocalTransfer && (pct > 0 || uploadedBytes > 0))
+    const isIndeterminate = isChecking || ((isLocalTransfer || qItem.state === 'running') && !hasByteProgress)
     const isBusy = queueBusyKey === qItem.key
 
     const synthItem: TransferHistoryItem = {
@@ -1368,7 +1406,10 @@ export default function HistoryPage() {
     const destStorageLabel = getStorageLabel(qItem.dest_storage || 'u115')
 
     const metaSegments: string[] = []
-    if (isUploading) {
+    if (isTransferring) {
+      if (qItem.stage_label && (qItem.state === 'completing' || (isLocalTransfer && !speedText))) {
+        metaSegments.push(qItem.stage_label)
+      }
       if (speedText) metaSegments.push(speedText)
       if (etaText) metaSegments.push(`剩余 ${etaText}`)
       if (qItem.total_parts && qItem.total_parts > 0) {
@@ -1390,7 +1431,7 @@ export default function HistoryPage() {
     }
 
     const sizeProgressText =
-      isUploading && totalBytes > 0
+      hasByteProgress && totalBytes > 0 && uploadedBytes > 0
         ? `${formatBytes(uploadedBytes, 1)} / ${formatBytes(totalBytes, 1)}`
         : totalBytes > 0
           ? formatBytes(totalBytes, 2)
@@ -1503,7 +1544,7 @@ export default function HistoryPage() {
                 aria-label={`${qItem.title || '整理任务'} 进度`}
                 className="h-[3px] w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden"
               >
-                {isChecking ? (
+                {isIndeterminate ? (
                   <div className="h-full w-1/3 rounded-full bg-[var(--status-info)]/80 animate-pulse motion-reduce:animate-none" />
                 ) : isWaiting ? (
                   <div className="h-full w-full rounded-full bg-[var(--status-warn)]/35" />
@@ -1513,7 +1554,7 @@ export default function HistoryPage() {
                       'h-full rounded-full transition-[width] duration-300 ease-out',
                       qItem.state === 'completing' ? 'bg-[var(--status-ok)]' : 'bg-[var(--accent-primary)]',
                     )}
-                    style={{ width: `${Math.max(pct, isUploading ? 2 : 0)}%` }}
+                    style={{ width: `${Math.max(pct, hasByteProgress ? 2 : 0)}%` }}
                   />
                 )}
               </div>
@@ -1551,8 +1592,10 @@ export default function HistoryPage() {
                   badge.className,
                 )}
               >
-                {isUploading ? (
+                {isCloudUploading ? (
                   <CloudUpload className="h-3 w-3 shrink-0" />
+                ) : isLocalTransfer ? (
+                  <HardDrive className="h-3 w-3 shrink-0" />
                 ) : isWaiting ? (
                   <Clock className="h-3 w-3 shrink-0" />
                 ) : isChecking ? (
@@ -1560,7 +1603,7 @@ export default function HistoryPage() {
                 ) : null}
                 {badge.label}
               </span>
-              {isUploading && (
+              {hasByteProgress && (
                 <span className="text-[12px] font-semibold tabular-nums text-[var(--fg-primary)]">
                   {pct.toFixed(1)}%
                 </span>
@@ -2138,13 +2181,16 @@ export default function HistoryPage() {
             {visibleActiveQueueItems.map(qItem => {
               const badge = getStageBadgeMeta(qItem)
               const pct = Math.max(0, Math.min(100, Number(qItem.progress) || 0))
-              const isUploading = qItem.state === 'uploading' || qItem.state === 'completing'
+              const isCloudUploading = qItem.state === 'uploading' || qItem.state === 'completing'
+              const isLocalTransfer = qItem.state === 'moving' || qItem.state === 'copying'
               const isWaiting = qItem.state === 'waiting_rapid'
               const isChecking = qItem.state === 'hashing' || qItem.state === 'rapid_checking'
               const speedText = formatSpeed(qItem.speed_bps)
               const etaText = formatDurationShort(qItem.eta_seconds)
               const totalBytes = qItem.total_bytes || 0
               const uploadedBytes = qItem.uploaded_bytes || 0
+              const hasByteProgress = isCloudUploading || (isLocalTransfer && (pct > 0 || uploadedBytes > 0))
+              const isIndeterminate = isChecking || ((isLocalTransfer || qItem.state === 'running') && !hasByteProgress)
               const synthItem: TransferHistoryItem = {
                 id: -1,
                 title: qItem.title,
@@ -2191,14 +2237,14 @@ export default function HistoryPage() {
                         <span className={cn('px-1.5 py-[1px] rounded-md mp-text-ui font-medium', badge.className)}>
                           {badge.label}
                         </span>
-                        {isUploading && (
+                        {hasByteProgress && (
                           <span className="text-xs font-semibold tabular-nums text-[var(--fg-primary)]">
                             {pct.toFixed(1)}%
                           </span>
                         )}
                         {totalBytes > 0 && (
                           <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
-                            {isUploading
+                            {hasByteProgress && uploadedBytes > 0
                               ? `${formatBytes(uploadedBytes, 1)} / ${formatBytes(totalBytes, 1)}`
                               : formatBytes(totalBytes, 2)}
                           </span>
@@ -2240,7 +2286,7 @@ export default function HistoryPage() {
                     aria-label={`${qItem.title || '整理任务'} 进度`}
                     className="h-[3px] w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden"
                   >
-                    {isChecking ? (
+                    {isIndeterminate ? (
                       <div className="h-full w-1/3 rounded-full bg-[var(--status-info)]/80 animate-pulse motion-reduce:animate-none" />
                     ) : isWaiting ? (
                       <div className="h-full w-full rounded-full bg-[var(--status-warn)]/35" />
@@ -2250,7 +2296,7 @@ export default function HistoryPage() {
                           'h-full rounded-full transition-[width] duration-300 ease-out',
                           qItem.state === 'completing' ? 'bg-[var(--status-ok)]' : 'bg-[var(--accent-primary)]',
                         )}
-                        style={{ width: `${Math.max(pct, isUploading ? 2 : 0)}%` }}
+                        style={{ width: `${Math.max(pct, hasByteProgress ? 2 : 0)}%` }}
                       />
                     )}
                   </div>
@@ -2870,6 +2916,32 @@ export default function HistoryPage() {
                         />
                       </div>
                     </div>
+                  </div>
+
+                  {/* 待删范围高对比度摘要提示（消除开关状态视差误判） */}
+                  <div
+                    data-testid="history-delete-scope-summary"
+                    className={cn(
+                      'rounded-lg border px-3 py-2 flex flex-wrap items-center gap-2 text-xs',
+                      isDestructiveFileOp
+                        ? 'border-[color-mix(in_srgb,var(--status-err)_40%,transparent)] bg-[var(--status-err-soft)] text-[var(--fg-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--surface-recessed)] text-[var(--fg-secondary)]',
+                    )}
+                  >
+                    <span className="font-semibold text-[var(--fg-primary)]">本次将删除：</span>
+                    <span className="inline-flex items-center rounded-md px-2 py-1 mp-text-ui font-medium bg-[var(--surface-elevated)] text-[var(--fg-primary)] border border-[var(--border-subtle)]">
+                      历史记录（{deleteTargets.length} 条）
+                    </span>
+                    {willDeleteSrc && (
+                      <span className="inline-flex items-center rounded-md px-2 py-1 mp-text-ui font-semibold bg-[var(--status-err-solid)] text-white">
+                        源文件与关联种子
+                      </span>
+                    )}
+                    {willDeleteDest && (
+                      <span className="inline-flex items-center rounded-md px-2 py-1 mp-text-ui font-semibold bg-[var(--status-err-solid)] text-white">
+                        媒体库文件
+                      </span>
+                    )}
                   </div>
 
                   {/* 批量串行删除实时进度条 */}

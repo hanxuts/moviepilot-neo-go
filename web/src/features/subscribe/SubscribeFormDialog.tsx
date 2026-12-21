@@ -44,6 +44,7 @@ import {
   toast,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateSubscribeQueries } from '@/lib/api/queryInvalidation'
 import type { EpisodeGroup, MediaItem, SiteItem, SubscribeItem, SubscribeVersionRule } from '@/lib/api/types'
 import { StoragePathPickerDialog } from '@/features/files/StoragePathPickerDialog'
 import { resolveMediaExternalIds } from '@/features/discover/mediaHref'
@@ -1875,9 +1876,24 @@ export function SubscribeFormDialog({
       }
 
       const parsedStartEp = Number(startEpisode)
+      const isStartEpCleared = mediaType !== '电影' && startEpisode.trim() === ''
       const validStartEp =
-        mediaType !== '电影' && startEpisode.trim() !== '' && Number.isFinite(parsedStartEp) && parsedStartEp > 0
+        mediaType !== '电影' && !isStartEpCleared && Number.isFinite(parsedStartEp) && parsedStartEp > 0
           ? Math.trunc(parsedStartEp)
+          : undefined
+      // 编辑态清空开始集数时显式传 start_episode: 0，确保 Go 后端 `if present["start_episode"]` 掩码能真正清空旧值
+      const submitStartEp: number | undefined =
+        validStartEp !== undefined ? validStartEp : isEdit && isStartEpCleared ? 0 : undefined
+
+      // 存在子版本时保留订阅既有 version_mode（如合法的 'any'），仅在清空所有子版本或未设置时回退默认值
+      const existingVersionMode = String(subscribe?.version_mode || '').trim().toLowerCase()
+      const resolvedVersionMode =
+        parsedVersionRules !== undefined
+          ? parsedVersionRules.length > 0
+            ? existingVersionMode === 'any' || existingVersionMode === 'all'
+              ? existingVersionMode
+              : 'all'
+            : 'any'
           : undefined
 
       // 编辑态提交时，已清空的字符串字段必须显式传 ""（而非 undefined 被 JSON 丢弃），
@@ -1899,7 +1915,7 @@ export function SubscribeFormDialog({
         season: mediaType === '电影' ? undefined : Number(season) || 1,
         total_episode: submitTotalEp,
         ...(submitManualTotalEp !== undefined ? { manual_total_episode: submitManualTotalEp } : {}),
-        start_episode: validStartEp,
+        start_episode: submitStartEp,
         quality: optionalString(quality),
         resolution: optionalString(resolution),
         effect: optionalString(effect),
@@ -1924,9 +1940,7 @@ export function SubscribeFormDialog({
         custom_words: optionalString(customWords),
         episode_offset: optionalString(episodeOffset),
         version_rules: parsedVersionRules,
-        ...(parsedVersionRules !== undefined
-          ? { version_mode: parsedVersionRules.length > 0 ? 'all' : 'any' }
-          : {}),
+        ...(resolvedVersionMode !== undefined ? { version_mode: resolvedVersionMode } : {}),
       }
 
       if (isEdit && subscribe?.state) {
@@ -1957,7 +1971,7 @@ export function SubscribeFormDialog({
       }
       const displayTitle = effectiveTitle.trim()
       toast.success(isEdit ? `已更新订阅：${displayTitle}` : `已添加订阅：${displayTitle}`)
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
       onOpenChange(false)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '保存订阅失败'),
@@ -1973,7 +1987,7 @@ export function SubscribeFormDialog({
       }
       toast.success(`已取消订阅：${effectiveTitle}`)
       setDeleteConfirmOpen(false)
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
       onOpenChange(false)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '取消订阅失败'),
@@ -3152,7 +3166,7 @@ export function SubscribeFormDialog({
                           {!bestVersion
                             ? '开启上方「洗版」后可选择按集洗版或仅整季合集包'
                             : bestVersionFull
-                              ? '缺集补齐后跳过单集，仅接受全季合集包统一洗版'
+                              ? '连载期间只补缺集，不对已入库集做单集洗版；完结后仅接受整季合集包统一洗版（开启洗版自动替旧时入库后清理旧单集）'
                               : '每出一集更高质量或目标字幕组资源即逐集洗版'}
                         </p>
                       </div>
@@ -3457,7 +3471,7 @@ export function SubscribeFormDialog({
 
               {versionRules.length === 0 ? (
                 <div className="mp-well p-4 text-xs text-[var(--fg-muted)] leading-5">
-                  当前为单版本监控；点击右上角「新增版本」可为同一作品并行追更多个版本（如 4K HDR 收藏 + 1080p 追更）。
+                  当前为单版本监控；点击「新增版本」可为同一作品并行追更多个版本（如 4K HDR 收藏 + 1080p 追更）。
                 </div>
               ) : (
                 <div className="space-y-3">

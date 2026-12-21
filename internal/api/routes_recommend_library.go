@@ -5,14 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -808,12 +812,224 @@ func resolveCandidateMediaType(rawType string, dirType domain.MediaType) domain.
 	return domain.MediaTypeMovie
 }
 
+// isLocalLibraryStorage 仅当整理记录与命中的白名单目录均为本地存储时才允许执行本机磁盘 stat 校验，
+// 严禁对 u115/u139/alipan 等非本地云盘路径调用 os.Stat。
+func isLocalLibraryStorage(transferStorage, dirStorage string) bool {
+	return normalizeLibraryStorage(transferStorage) == "local" && dirStorage == "local"
+}
+
+func isStatPathNotExist(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+type localPathStatCache struct {
+	statFn      func(string) (os.FileInfo, error)
+	rootExists  map[string]bool
+	pathExists  map[string]bool
+	missingDirs map[string]bool
+}
+
+func newLocalPathStatCache(statFn func(string) (os.FileInfo, error)) *localPathStatCache {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	return &localPathStatCache{
+		statFn:      statFn,
+		rootExists:  make(map[string]bool),
+		pathExists:  make(map[string]bool),
+		missingDirs: make(map[string]bool),
+	}
+}
+
+// RootExists 校验白名单库根目录是否存在于本机磁盘（按单次请求缓存）。
+func (c *localPathStatCache) RootExists(normRoot string) bool {
+	if normRoot == "" {
+		return false
+	}
+	if exists, ok := c.rootExists[normRoot]; ok {
+		return exists
+	}
+	info, err := c.statFn(normRoot)
+	exists := err == nil && info != nil && info.IsDir()
+	c.rootExists[normRoot] = exists
+	return exists
+}
+
+// DestExists 校验本地整理目标路径在磁盘上是否仍存在（按单次请求缓存，并短路已确认缺失的父目录）。
+func (c *localPathStatCache) DestExists(rawDest, normRoot string) bool {
+	trimmed := strings.TrimSpace(rawDest)
+	if trimmed == "" {
+		return false
+	}
+	cleanDest := filepath.Clean(trimmed)
+	if exists, ok := c.pathExists[cleanDest]; ok {
+		return exists
+	}
+	parent := filepath.Dir(cleanDest)
+	canTrackParent := parent != "" && parent != "." && parent != "/" && parent != normRoot
+	if canTrackParent && c.missingDirs[parent] {
+		c.pathExists[cleanDest] = false
+		return false
+	}
+	_, err := c.statFn(cleanDest)
+	if err == nil {
+		c.pathExists[cleanDest] = true
+		return true
+	}
+	if isStatPathNotExist(err) {
+		c.pathExists[cleanDest] = false
+		if canTrackParent {
+			if _, checked := c.missingDirs[parent]; !checked {
+				_, perr := c.statFn(parent)
+				c.missingDirs[parent] = isStatPathNotExist(perr)
+			}
+		}
+		return false
+	}
+	// 非不存在错误（如临时权限/IO 抖动）保守视为存在，避免误清空正常库条目。
+	c.pathExists[cleanDest] = true
+	return true
+}
+
+func resolveMediaServerLibraryDir(allDirs []configuredLibrarySource, ms db.MediaServerLibraryCandidate) (configuredLibrarySource, bool) {
+	if dir, ok := matchLibraryDirectoryByPath(allDirs, "", ms.Path, false); ok {
+		return dir, true
+	}
+	return matchLibraryDirectoryByName(allDirs, ms.Library)
+}
+
+func buildWorkMatchKeys(mt domain.MediaType, title, year string, tmdbID int) (tmdbKey, titleKey string) {
+	typeKey := normalizeWorkTypeKey(mt)
+	if tmdbID > 0 {
+		tmdbKey = fmt.Sprintf("%s:%d", typeKey, tmdbID)
+	}
+	normTitle := normalizeWorkTitleKey(title)
+	if normTitle != "" {
+		titleKey = typeKey + ":" + normTitle + ":" + normalizeWorkYear(year)
+	}
+	return tmdbKey, titleKey
+}
+
+type resolvedMediaServerCandidate struct {
+	ms        db.MediaServerLibraryCandidate
+	dir       configuredLibrarySource
+	mediaType domain.MediaType
+}
+
+type mediaServerAuthRecord struct {
+	tmdbID int
+	dir    configuredLibrarySource
+}
+
+type mediaServerAuthoritativeIndex struct {
+	byTMDB  map[string][]configuredLibrarySource
+	byTitle map[string][]mediaServerAuthRecord
+}
+
+func buildMediaServerAuthoritativeIndex(
+	allDirs []configuredLibrarySource,
+	msItems []db.MediaServerLibraryCandidate,
+) ([]resolvedMediaServerCandidate, *mediaServerAuthoritativeIndex) {
+	resolved := make([]resolvedMediaServerCandidate, 0, len(msItems))
+	idx := &mediaServerAuthoritativeIndex{
+		byTMDB:  make(map[string][]configuredLibrarySource),
+		byTitle: make(map[string][]mediaServerAuthRecord),
+	}
+	for _, ms := range msItems {
+		dir, ok := resolveMediaServerLibraryDir(allDirs, ms)
+		if !ok {
+			continue
+		}
+		mt := resolveCandidateMediaType(ms.ItemType, dir.MediaType)
+		resolved = append(resolved, resolvedMediaServerCandidate{
+			ms:        ms,
+			dir:       dir,
+			mediaType: mt,
+		})
+		tmdbKey, titleKey := buildWorkMatchKeys(mt, ms.Title, ms.Year, ms.TMDBID)
+		if tmdbKey != "" && !containsLibraryDirID(idx.byTMDB[tmdbKey], dir.ID) {
+			idx.byTMDB[tmdbKey] = append(idx.byTMDB[tmdbKey], dir)
+		}
+		if titleKey != "" {
+			dup := false
+			for _, rec := range idx.byTitle[titleKey] {
+				if rec.tmdbID == ms.TMDBID && rec.dir.ID == dir.ID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				idx.byTitle[titleKey] = append(idx.byTitle[titleKey], mediaServerAuthRecord{
+					tmdbID: ms.TMDBID,
+					dir:    dir,
+				})
+			}
+		}
+	}
+	return resolved, idx
+}
+
+// lookup 按 byTMDB 优先、byTitle（带 TMDBID 兼容护栏）回落查询媒体服务器对该作品的权威库集合。
+func (idx *mediaServerAuthoritativeIndex) lookup(mt domain.MediaType, title, year string, tmdbID int) []configuredLibrarySource {
+	if idx == nil {
+		return nil
+	}
+	tmdbKey, titleKey := buildWorkMatchKeys(mt, title, year, tmdbID)
+	if tmdbKey != "" {
+		if dirs := idx.byTMDB[tmdbKey]; len(dirs) > 0 {
+			return dirs
+		}
+	}
+	if titleKey != "" {
+		if recs := idx.byTitle[titleKey]; len(recs) > 0 {
+			var dirs []configuredLibrarySource
+			for _, rec := range recs {
+				if rec.tmdbID == 0 || tmdbID == 0 || rec.tmdbID == tmdbID {
+					if !containsLibraryDirID(dirs, rec.dir.ID) {
+						dirs = append(dirs, rec.dir)
+					}
+				}
+			}
+			return dirs
+		}
+	}
+	return nil
+}
+
+func containsLibraryDirID(dirs []configuredLibrarySource, id string) bool {
+	for _, d := range dirs {
+		if d.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func firstSelectedLibraryDir(dirs []configuredLibrarySource, selectedIDs map[string]struct{}) (configuredLibrarySource, bool) {
+	for _, d := range dirs {
+		if _, ok := selectedIDs[d.ID]; ok {
+			return d, true
+		}
+	}
+	return configuredLibrarySource{}, false
+}
+
 // aggregateLibraryRecommendItems 融合 transferhistory 与 mediaserveritem，按最长前缀白名单归属与作品级去重输出。
 func aggregateLibraryRecommendItems(
 	allDirs []configuredLibrarySource,
 	selectedIDs map[string]struct{},
 	transfers []db.TransferLibraryCandidate,
 	msItems []db.MediaServerLibraryCandidate,
+) []LibraryRecommendItem {
+	return aggregateLibraryRecommendItemsWithStat(allDirs, selectedIDs, transfers, msItems, os.Stat)
+}
+
+func aggregateLibraryRecommendItemsWithStat(
+	allDirs []configuredLibrarySource,
+	selectedIDs map[string]struct{},
+	transfers []db.TransferLibraryCandidate,
+	msItems []db.MediaServerLibraryCandidate,
+	statFn func(string) (os.FileInfo, error),
 ) []LibraryRecommendItem {
 	type workEntry struct {
 		item     LibraryRecommendItem
@@ -831,16 +1047,7 @@ func aggregateLibraryRecommendItems(
 		}
 		cand.Year = normalizeWorkYear(cand.Year)
 		cand.Overview = metadata.SanitizePlainTextOverview(cand.Overview)
-		typeKey := normalizeWorkTypeKey(cand.Type)
-		normTitle := normalizeWorkTitleKey(cand.Title)
-		titleKey := ""
-		if normTitle != "" {
-			titleKey = typeKey + ":" + normTitle + ":" + cand.Year
-		}
-		tmdbKey := ""
-		if cand.TMDBID > 0 {
-			tmdbKey = fmt.Sprintf("%s:%d", typeKey, cand.TMDBID)
-		}
+		tmdbKey, titleKey := buildWorkMatchKeys(cand.Type, cand.Title, cand.Year, cand.TMDBID)
 
 		var target *workEntry
 		if tmdbKey != "" {
@@ -879,16 +1086,48 @@ func aggregateLibraryRecommendItems(
 		}
 	}
 
+	// 0. 在按 selectedIDs 过滤前先预解析全量 mediaserveritem，构建作品级权威库归属索引，
+	// 防止仅筛选旧库时把属于新库的 mediaserveritem 提前丢弃而失去纠正机会。
+	resolvedMS, authIdx := buildMediaServerAuthoritativeIndex(allDirs, msItems)
+	statCache := newLocalPathStatCache(statFn)
+
 	// 1. transferhistory（按 date DESC, id DESC 输入）
 	for _, tr := range transfers {
 		dir, ok := matchLibraryDirectoryByPath(allDirs, tr.DestStorage, tr.Dest, true)
 		if !ok {
 			continue
 		}
+		mt := resolveCandidateMediaType(tr.Type, dir.MediaType)
+
+		// 1a. 媒体服务器权威归属优先纠正：
+		// 若媒体服务器存在该作品的权威库集合且不含来源 1 声称的旧库，则以权威库覆盖/纠正；
+		// 若多库共存且包含 dir.ID，则保留原归属不误伤。
+		correctedByAuthority := false
+		if authDirs := authIdx.lookup(mt, tr.Title, tr.Year, tr.TMDBID); len(authDirs) > 0 && !containsLibraryDirID(authDirs, dir.ID) {
+			corrected, matched := firstSelectedLibraryDir(authDirs, selectedIDs)
+			if !matched {
+				continue
+			}
+			dir = corrected
+			mt = resolveCandidateMediaType(tr.Type, dir.MediaType)
+			correctedByAuthority = true
+		}
+
 		if _, allowed := selectedIDs[dir.ID]; !allowed {
 			continue
 		}
-		mt := resolveCandidateMediaType(tr.Type, dir.MediaType)
+
+		// 1b. 本地存储存在性校验（仅对 local 存储执行，严禁对 u115/u139/alipan 等非本地云盘调用 os.Stat）：
+		// 挂载点/单测兼容护栏：先校验库根目录 dir.LibraryPath 是否真实存在于本机磁盘；
+		// 仅当根目录存在时校验 tr.Dest，若文件已移走/删除则跳过该条历史记录；
+		// 若根目录本身不存在（纯内存单测虚拟路径或容器外挂盘临时未就绪），不因磁盘检查误清空整库，
+		// 由上方来源 2 权威归属继续兜底。
+		if !correctedByAuthority && isLocalLibraryStorage(tr.DestStorage, dir.Storage) {
+			if statCache.RootExists(dir.LibraryPath) && !statCache.DestExists(tr.Dest, dir.LibraryPath) {
+				continue
+			}
+		}
+
 		item := LibraryRecommendItem{
 			Source:         "library",
 			Type:           mt,
@@ -915,22 +1154,16 @@ func aggregateLibraryRecommendItems(
 	}
 
 	// 2. mediaserveritem（补充未走本机整理的存量入库作品、原始片名与媒体服务器 ID）
-	for _, ms := range msItems {
-		dir, ok := matchLibraryDirectoryByPath(allDirs, "", ms.Path, false)
-		if !ok {
-			dir, ok = matchLibraryDirectoryByName(allDirs, ms.Library)
-		}
-		if !ok {
+	for _, rms := range resolvedMS {
+		if _, allowed := selectedIDs[rms.dir.ID]; !allowed {
 			continue
 		}
-		if _, allowed := selectedIDs[dir.ID]; !allowed {
-			continue
-		}
-		mt := resolveCandidateMediaType(ms.ItemType, dir.MediaType)
+		ms := rms.ms
+		dir := rms.dir
 		noteMeta := extractMediaServerNoteMeta(ms.Note)
 		item := LibraryRecommendItem{
 			Source:                    "library",
-			Type:                      mt,
+			Type:                      rms.mediaType,
 			Title:                     ms.Title,
 			OriginalTitle:             ms.OriginalTitle,
 			Year:                      ms.Year,

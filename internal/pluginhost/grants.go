@@ -42,7 +42,9 @@ type InstalledPluginMeta struct {
 	InstalledBy     string `json:"installed_by,omitempty"`
 }
 
-// isBuiltinOfficialPlugin 判断是否为仓内内置的官方插件（首次升级自动迁移一次授权）。
+// isBuiltinOfficialPlugin 仅保留给 v1.0.4 及更早历史版本已预置的 8 款官方插件做一次性权限/元数据迁移兜底（已冻结）。
+// 新增官方插件一律由独立插件仓经官方源 ed25519 验签安装并在 PluginMeta:<id> 中写入 TrustLevel=official，
+// 严禁继续往此静态列表中追加新插件 ID。
 func isBuiltinOfficialPlugin(pluginID string) bool {
 	switch pluginID {
 	case "SeedCleaner",
@@ -148,22 +150,53 @@ func (m *Manager) ensureInitialGrantsAndMeta(ctx context.Context, mp *managedPlu
 	mp.mu.Unlock()
 }
 
+// isPermissionInRecord 判断给定授权快照记录是否包含目标权限。
+func isPermissionInRecord(rec *PluginGrantRecord, perm string) bool {
+	target := strings.TrimSpace(perm)
+	if target == "" {
+		return true
+	}
+	if rec == nil {
+		return false
+	}
+	for _, g := range rec.Granted {
+		if strings.TrimSpace(g) == target {
+			return true
+		}
+	}
+	return false
+}
+
 // isPermissionGranted 校验指定插件的授权快照是否包含某项权限（用于 host_bridge 强校验 manifest ∩ granted）。
 func (m *Manager) isPermissionGranted(mp *managedPlugin, perm string) bool {
 	if perm == "" {
 		return true
 	}
 	mp.mu.RLock()
-	defer mp.mu.RUnlock()
-	if mp.grants == nil {
+	grants := mp.grants
+	mp.mu.RUnlock()
+	return isPermissionInRecord(grants, perm)
+}
+
+// hasUIESMAccess 严格执行高危权限 ui:esm 的 A4 交集校验（manifest.Permissions ∩ PluginGrants:<id>.Granted），
+// 仅当插件在 manifest.yaml 显式声明 ui:esm 且当前已获用户授权时返回 true（Fail-Closed）。
+func (m *Manager) hasUIESMAccess(mp *managedPlugin) bool {
+	if mp == nil {
 		return false
 	}
-	for _, g := range mp.grants.Granted {
-		if g == perm {
-			return true
-		}
+	mp.mu.RLock()
+	manifest := mp.manifest
+	grants := mp.grants
+	mp.mu.RUnlock()
+	return manifest.HasPermission(pluginsdk.PermUIESM) && isPermissionInRecord(grants, pluginsdk.PermUIESM)
+}
+
+// HasUIESMAccess 返回指定插件当前是否已声明并获授高危权限 ui:esm（未找到插件或未授权一律返回 false）。
+func (m *Manager) HasUIESMAccess(pluginID string) bool {
+	if m == nil {
+		return false
 	}
-	return false
+	return m.hasUIESMAccess(m.findPlugin(pluginID))
 }
 
 // computeGrantState 计算单个插件的授权状态（granted | pending_grant）、已授权列表与待授权差异列表。
@@ -208,12 +241,43 @@ func (m *Manager) GetPluginGrants(ctx context.Context, pluginID string) (*Plugin
 }
 
 // UpdatePluginGrants 更新用户对指定插件的权限授权快照（仅允许授予 manifest 中合法声明的权限），实时生效无需重启。
+// 接入 beginLifecycleOp 与 pluginOpLock 与并发卸载/启停严格串行，持锁后复检插件卸载状态防僵尸授权残留。
 func (m *Manager) UpdatePluginGrants(ctx context.Context, pluginID string, granted []string, grantedBy string) (*PluginGrantRecord, error) {
-	mp := m.findPlugin(pluginID)
-	if mp == nil {
+	if err := m.beginLifecycleOp(); err != nil {
+		return nil, err
+	}
+	defer m.endLifecycleOp()
+
+	canonicalID := strings.TrimSpace(pluginID)
+	if initial := m.findPlugin(pluginID); initial != nil {
+		canonicalID = initial.getManifest().ID
+	}
+	if canonicalID == "" {
 		return nil, fmt.Errorf("未找到插件: %s", pluginID)
 	}
-	manifest := mp.getManifest()
+
+	opLock := m.pluginOpLock(canonicalID)
+	opLock.Lock()
+
+	if m.isClosed() {
+		opLock.Unlock()
+		return nil, ErrManagerClosed
+	}
+
+	mp := m.findPlugin(canonicalID)
+	if mp == nil {
+		opLock.Unlock()
+		return nil, fmt.Errorf("未找到插件: %s", pluginID)
+	}
+	mp.mu.RLock()
+	uninstalled := mp.uninstalled
+	manifest := mp.manifest
+	mp.mu.RUnlock()
+	if uninstalled {
+		opLock.Unlock()
+		return nil, fmt.Errorf("插件 %s 已卸载，禁止更新授权快照", manifest.ID)
+	}
+
 	declared := make(map[string]struct{}, len(manifest.Permissions))
 	for _, p := range manifest.Permissions {
 		declared[p] = struct{}{}
@@ -227,9 +291,11 @@ func (m *Manager) UpdatePluginGrants(ctx context.Context, pluginID string, grant
 			continue
 		}
 		if !pluginsdk.IsValidPermission(p) {
+			opLock.Unlock()
 			return nil, fmt.Errorf("包含非法权限标识: %q", p)
 		}
 		if _, ok := declared[p]; !ok {
+			opLock.Unlock()
 			return nil, fmt.Errorf("权限 %q 未在插件 %s 的 manifest.yaml 中声明", p, manifest.ID)
 		}
 		if _, dup := seen[p]; dup {
@@ -251,6 +317,7 @@ func (m *Manager) UpdatePluginGrants(ctx context.Context, pluginID string, grant
 		GrantedBy: grantedBy,
 	}
 	if err := m.saveGrantRecord(ctx, rec); err != nil {
+		opLock.Unlock()
 		return nil, fmt.Errorf("保存插件授权快照失败: %w", err)
 	}
 
@@ -259,6 +326,8 @@ func (m *Manager) UpdatePluginGrants(ctx context.Context, pluginID string, grant
 	cp.Granted = append([]string(nil), rec.Granted...)
 	mp.grants = &cp
 	mp.mu.Unlock()
+
+	opLock.Unlock()
 
 	m.logHost("INFO", "plugin:"+manifest.ID, "更新插件权限授权快照", map[string]any{
 		"version":    manifest.Version,

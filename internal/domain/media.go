@@ -163,9 +163,11 @@ type ParsedMedia struct {
 	TotalSeason   int    `json:"total_season,omitempty"`
 	BeginEpisode  *int   `json:"begin_episode,omitempty"`
 	EndEpisode    *int   `json:"end_episode,omitempty"`
-	EpisodeList   []int  `json:"episode_list,omitempty"`
-	TotalEpisode  int    `json:"total_episode,omitempty"`
-	SeasonEpisode string `json:"season_episode,omitempty"`
+	EpisodeList            []int         `json:"episode_list,omitempty"`
+	TotalEpisode           int           `json:"total_episode,omitempty"`
+	SeasonEpisode          string        `json:"season_episode,omitempty"`
+	RemappedSeasonEpisodes map[int][]int `json:"remapped_season_episodes,omitempty"`
+	EpisodeRemapped        bool          `json:"-"` // 运行期内部标记：已由 episode.remap 插件修正季集，避免下游叠加 EpisodeOffset 二次偏移
 	Part          string `json:"part,omitempty"`
 	Disc          string `json:"disc,omitempty"`
 

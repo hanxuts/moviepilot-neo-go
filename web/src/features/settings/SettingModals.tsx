@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
   Send,
   Share2,
   Sliders,
+  Trash2,
   Tv,
   Upload,
   X,
@@ -368,8 +369,16 @@ export function MediaServerModal({
   const syncDeleteQ = useQuery({
     queryKey: ['cloud', 'sync-delete', 'config'],
     queryFn: async () => {
-      const res = await api.get<{ data?: SyncDeleteConfigSnapshot }>('cloud/sync-delete/config').catch(() => null)
-      return res?.data || null
+      const res = await api.get<{ success?: boolean; message?: string; data?: SyncDeleteConfigSnapshot }>(
+        'cloud/sync-delete/config',
+      )
+      if (res && typeof res === 'object' && res.success === false) {
+        throw new Error(res.message || '加载 Emby 同步删除配置失败')
+      }
+      if (!res?.data || typeof res.data !== 'object') {
+        throw new Error('Emby 同步删除配置响应异常')
+      }
+      return res.data
     },
     enabled: open && typeKey === 'emby',
     staleTime: 10_000,
@@ -425,7 +434,9 @@ export function MediaServerModal({
   const updateCfg = (key: string, val: any) =>
     setDraft(prev => (prev ? { ...prev, config: { ...(prev.config || {}), [key]: val } } : prev))
 
-  const needsAutoBothConfirm = typeKey === 'emby' && syncDeleteDirty && syncDeleteEnabled && syncDeleteMode === 'auto_both'
+  const syncDeleteReady = !syncDeleteQ.isError && (syncDeleteHydrated || Boolean(syncDeleteQ.data))
+  const needsAutoBothConfirm =
+    typeKey === 'emby' && syncDeleteReady && syncDeleteDirty && syncDeleteEnabled && syncDeleteMode === 'auto_both'
 
   const handleSubmit = () => {
     if (!draft.name.trim()) {
@@ -457,7 +468,7 @@ export function MediaServerModal({
       delete nextConfig.path_mappings
     }
     const extra: MediaServerSaveExtra = {}
-    if (typeKey === 'emby' && syncDeleteDirty) {
+    if (typeKey === 'emby' && syncDeleteDirty && syncDeleteReady) {
       extra.syncDelete = {
         enabled: syncDeleteEnabled,
         mode: syncDeleteMode,
@@ -637,17 +648,48 @@ export function MediaServerModal({
                 )}
               </div>
 
+              {syncDeleteQ.isError && (
+                <InlineNote tone="err" role="alert">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span>
+                      同步删除配置加载失败，已禁用此处修改以防默认值覆盖后端配置：
+                      {syncDeleteQ.error instanceof Error ? syncDeleteQ.error.message : '请重试'}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      loading={syncDeleteQ.isFetching}
+                      onClick={() => void syncDeleteQ.refetch()}
+                    >
+                      重试加载
+                    </Button>
+                  </div>
+                </InlineNote>
+              )}
+
+              {!syncDeleteQ.isError && !syncDeleteReady && (
+                <div className="text-xs text-[var(--fg-muted)]">正在加载 Emby 同步删除配置…</div>
+              )}
+
               <SettingSwitchTile
                 label="启用 Emby 同步删除"
                 description="Emby 删除影片时联动清理 STRM 与云端文件"
                 checked={syncDeleteEnabled}
+                disabled={!syncDeleteReady}
                 onCheckedChange={v => {
+                  if (!syncDeleteReady) return
                   setSyncDeleteEnabled(v)
                   setSyncDeleteDirty(true)
                 }}
               />
 
-              <div className={cn('space-y-1.5 transition-opacity', !syncDeleteEnabled && 'opacity-50 pointer-events-none')}>
+              <div
+                className={cn(
+                  'space-y-1.5 transition-opacity',
+                  (!syncDeleteReady || !syncDeleteEnabled) && 'opacity-50 pointer-events-none',
+                )}
+              >
                 <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">删片处理策略</div>
                 <div className="grid grid-cols-1 gap-1.5">
                   {SYNC_DELETE_MODE_OPTIONS.map(opt => {
@@ -656,8 +698,9 @@ export function MediaServerModal({
                       <button
                         key={opt.value}
                         type="button"
-                        disabled={!syncDeleteEnabled}
+                        disabled={!syncDeleteReady || !syncDeleteEnabled}
                         onClick={() => {
+                          if (!syncDeleteReady) return
                           setSyncDeleteMode(opt.value)
                           setSyncDeleteDirty(true)
                           if (opt.value !== 'auto_both') setAutoBothConfirmed(false)
@@ -820,9 +863,11 @@ export function StorageModal({
   onCloudAuthorized?: () => void
 }) {
   const idPrefix = useId()
+  const queryClient = useQueryClient()
   const [draft, setDraft] = useState<StorageConf | null>(null)
   const [baselineJson, setBaselineJson] = useState('')
   const [cloudAuthedHint, setCloudAuthedHint] = useState<string | null>(null)
+  const [confirmClearU139, setConfirmClearU139] = useState(false)
 
   const typeKey = String(draft?.type || initial?.type || 'local').toLowerCase()
 
@@ -861,6 +906,52 @@ export function StorageModal({
     },
   })
 
+  const clear139Mut = useMutation({
+    mutationFn: () => api.delete<{ success?: boolean; message?: string }>('cloud/139/auth'),
+    onSuccess: res => {
+      if (res && res.success === false) {
+        toast.error(res.message || '清除移动云盘凭据失败')
+        return
+      }
+      setConfirmClearU139(false)
+      setU139TestedInfo(null)
+      setDraft(prev => {
+        if (!prev) return prev
+        const nextCfg = { ...(prev.config || {}) }
+        delete nextCfg.authorization
+        delete nextCfg.auth
+        delete nextCfg.token
+        delete nextCfg.api_host
+        return { ...prev, config: nextCfg }
+      })
+      setBaselineJson(prevBase => {
+        if (!prevBase) return prevBase
+        try {
+          const parsed = JSON.parse(prevBase) as StorageConf
+          const nextCfg = { ...(parsed.config || {}) }
+          delete nextCfg.authorization
+          delete nextCfg.auth
+          delete nextCfg.token
+          delete nextCfg.api_host
+          parsed.config = nextCfg
+          return JSON.stringify(parsed)
+        } catch {
+          return prevBase
+        }
+      })
+      toast.success(res?.message || '已清除移动云盘凭据')
+      void u139InfoQ.refetch()
+      void queryClient.invalidateQueries({ queryKey: ['cloud', '139', 'status'] })
+      void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u139'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
+      void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
+      onCloudAuthorized?.()
+    },
+    onError: err => {
+      toast.error(err instanceof Error ? err.message : '清除移动云盘凭据失败')
+    },
+  })
+
   useEffect(() => {
     if (open && initial) {
       const cloned = structuredClone(initial)
@@ -873,6 +964,7 @@ export function StorageModal({
       setBaselineJson(JSON.stringify(cloned))
       setCloudAuthedHint(null)
       setU139TestedInfo(null)
+      setConfirmClearU139(false)
     }
   }, [open, initial])
 
@@ -1107,6 +1199,35 @@ export function StorageModal({
                     void u115InfoQ.refetch()
                     onCloudAuthorized?.()
                   }}
+                  onCookieDeleted={({ remainingApps }) => {
+                    if (remainingApps.length === 0) {
+                      setDraft(prev => {
+                        if (!prev) return prev
+                        const nextCfg = { ...(prev.config || {}) }
+                        delete nextCfg.cookie
+                        delete nextCfg.cookies
+                        delete nextCfg.cookie_app
+                        return { ...prev, config: nextCfg }
+                      })
+                      setBaselineJson(prevBase => {
+                        if (!prevBase) return prevBase
+                        try {
+                          const parsed = JSON.parse(prevBase) as StorageConf
+                          const nextCfg = { ...(parsed.config || {}) }
+                          delete nextCfg.cookie
+                          delete nextCfg.cookies
+                          delete nextCfg.cookie_app
+                          parsed.config = nextCfg
+                          return JSON.stringify(parsed)
+                        } catch {
+                          return prevBase
+                        }
+                      })
+                    }
+                    setCloudAuthedHint(null)
+                    void u115InfoQ.refetch()
+                    onCloudAuthorized?.()
+                  }}
                 />
                 {cloudAuthedHint && (
                   <div className="flex items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--status-ok)_35%,transparent)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] px-3 py-2 text-xs text-[var(--status-ok)]">
@@ -1225,15 +1346,52 @@ export function StorageModal({
                     <Label htmlFor="storage-modal-u139-auth" className="mb-0">
                       {isNew ? 'Authorization 凭据' : 'Authorization 凭据（留空保留原值）'}
                     </Label>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="xs"
-                      loading={test139Mut.isPending}
-                      onClick={() => test139Mut.mutate()}
-                    >
-                      <FlaskConical className="h-3.5 w-3.5" /> 测试连接
-                    </Button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(u139Info?.configured || Boolean(String(draft.config?.authorization || '').trim())) &&
+                        !isNew &&
+                        (confirmClearU139 ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="danger"
+                              size="xs"
+                              loading={clear139Mut.isPending}
+                              onClick={() => clear139Mut.mutate()}
+                            >
+                              确认清除
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={clear139Mut.isPending}
+                              onClick={() => setConfirmClearU139(false)}
+                            >
+                              取消
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={clear139Mut.isPending || test139Mut.isPending}
+                            className="text-[var(--status-err)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)]"
+                            onClick={() => setConfirmClearU139(true)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> 清除凭据
+                          </Button>
+                        ))}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        loading={test139Mut.isPending}
+                        onClick={() => test139Mut.mutate()}
+                      >
+                        <FlaskConical className="h-3.5 w-3.5" /> 测试连接
+                      </Button>
+                    </div>
                   </div>
                   <SecretInput
                     id="storage-modal-u139-auth"
@@ -1691,7 +1849,6 @@ export function AdvancedSettingsModal({
         TMDB_API_KEY: e.TMDB_API_KEY || '',
         TMDB_LOCALE: e.TMDB_LOCALE || 'zh-CN',
         META_CACHE_EXPIRE: Number(e.META_CACHE_EXPIRE || 7),
-        FANART_ENABLE: Boolean(e.FANART_ENABLE),
         PROXY_HOST: e.PROXY_HOST || '',
         GITHUB_PROXY: e.GITHUB_PROXY || '',
         SECURITY_IMAGE_DOMAINS: Array.isArray(e.SECURITY_IMAGE_DOMAINS)

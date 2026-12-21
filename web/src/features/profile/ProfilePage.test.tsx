@@ -323,6 +323,8 @@ describe('ProfilePage', () => {
 
     const avatarHint = await screen.findByText('PNG / JPG / WebP · 最大 2MB')
     expect(avatarHint.className).toContain('tabular-nums')
+    expect(screen.getByRole('button', { name: '更换头像' })).toHaveAttribute('title', '更换头像')
+    expect(screen.queryByRole('button', { name: '上传头像' })).toBeNull()
     expect(screen.getByText('通知渠道账号绑定')).toBeInTheDocument()
     expect(screen.queryByText(/用于精准定向推送/)).toBeNull()
 

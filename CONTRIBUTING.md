@@ -50,7 +50,7 @@
 
 | 目录 | 职责边界 |
 | --- | --- |
-| `cmd/mp-neo/`、`cmd/mp-corpus/` | 二进制入口、装配与语料压测 CLI，不堆积核心业务算法 |
+| `cmd/mp-neo/`、`cmd/mp-corpus/`、`cmd/mp-plugin-pack/` | 二进制入口、装配、语料压测 CLI 与轻量独立插件打包工具，不堆积核心业务算法 |
 | `internal/` | 后端核心代码，**严格遵守五层单向 DAG**（见第 3 节） |
 | `pkg/pluginsdk/` | 对外公开的独立插件 Go SDK 子模块（含 `conformance` 一致性套件），**零依赖 `internal/*`** |
 | `plugins/` | 兼容镜像目录（仅保留 `registry.json(.sig)`；官方插件源码与四架构分发已迁至独立仓 `4Nest/moviepilot-neo-go-plugins`） |
@@ -96,18 +96,18 @@ L0 领域契约层   domain / pkg/pluginsdk / web         -> 零基础设施依�
 
 ---
 
-## 5. 插件开发与内置插件同步清单
+## 5. 插件开发与独立发布规范
 
 完整协议见 `docs/plugin-sdk/PLUGIN_SDK_SPEC.md`，参考模板见 `docs/plugin-sdk/templates/hyrule-starter/`。
 
 - **隔离红线**：插件**严禁**导入 `internal/*`、直连宿主数据库或读取宿主 `app.env`/Cookie/密钥，所有受权能力必须经由 UDS `/host/v1/*` 能力桥按最小权限申请。
-- **优先独立分发**：非核心通用能力的插件建议在独立仓库开发，通过 `mp-neo plugin pack` 发布 `registry.json`；仅经管理员确认的官方核心插件才合入本仓 `plugins/`。
-- **新增/修改官方插件的 5 处必改同步点**（官方插件改由插件商店远程按需安装/升级，不再内置塞进 Docker 镜像）：
-  1. `Dockerfile`：Stage 1 **必须在 `cd /src/web && pnpm build` 之前** `COPY plugins/<name>/ui`（保证 Tailwind v4 `@source "../../../plugins"` 扫到官方插件 UI 独有样式类）；
-  2. `Makefile`：`build-plugins`、`build-plugins-linux`、`unraid-hot-plugins`、`unraid-hot-full`；
-  3. `.github/workflows/ci.yml` 与 `.github/workflows/publish-official-plugins.yml`：补齐对应插件 UI 构建与发布列表；
-  4. 通过 `.github/workflows/publish-official-plugins.yml` 或本地 `mp-neo plugin pack` 发布四架构压缩包至 `plugins-dist` Release，并同步签名更新 `plugins/registry.json`（`.sig`）及 `internal/pluginhost/builtin_official_registry.json`（`.sig`）；
-  5. 运行 `mp-neo plugin validate --build ./plugins/<name>` 与 `conformance` 一致性测试。
+- **官方插件独立仓与零主程序发版**：
+  - 全部官方插件源码、CI、多架构分发包与已签名 `registry.json(.sig)` 均托管在独立仓库 `4Nest/moviepilot-neo-go-plugins`，主程序 `v1.0.5+` 直接从独立插件仓在线拉取并原子热更新，**常规插件更新（修 Bug、调 UI、上新官方插件）不再需要主程序改代码或重新发版**；
+  - 新增官方插件由官方源 Ed25519 验签自动授予 `trust_level=official`，**严禁再往主仓 `isBuiltinOfficialPlugin` 或前端 `OFFICIAL_BUILTIN_PLUGINS` 追加硬编码插件 ID**；
+  - 插件前端样式鼓励自包含打包（输出 `ui/dist/style.css` 或运行期内联样式），宿主已同时在 Shadow DOM 与 `legacy_react` 模式自动探测加载，不再依赖主站 `tokens.css` 手工白名单；
+  - 当插件需要依赖宿主新增的可选桥接能力时，优先通过 `InitRequest.HostFeatures` 或 `GET /host/v1/capabilities` 做运行时能力探测与优雅降级，避免为单个增强特性一刀切抬高 `min_core_version`；
+  - 本地或独立仓 CI 打包统一使用轻量独立工具 `CGO_ENABLED=0 go build ./cmd/mp-plugin-pack`（零 `web/dist` 与数据库依赖），不再需要编译完整主程序 `mp-neo`。
+- **关于主仓兼容快照**：主仓 `internal/pluginhost/builtin_official_registry.json(.sig)` 仅作为极少数完全离线冷启动兜底（线上运行态优先回退 `<CONFIG_DIR>/plugin_registry_cache/official.cache.json`），日常插件小版本发版**不需要**再回主仓提 PR 同步索引快照。
 
 ---
 
@@ -127,7 +127,7 @@ CGO_ENABLED=1 go test -race -p 4 -count=1 ./...
 # 3. 若修改了识别/词法/RSS 解析（internal/metainfo / internal/indexer）
 CGO_ENABLED=0 go run ./cmd/mp-corpus bench --fail-on-gate
 
-# 4. 若修改了前端或内置插件 UI
+# 4. 若修改了前端
 cd web && pnpm typecheck && pnpm test && pnpm build
 ```
 
@@ -140,8 +140,8 @@ cd web && pnpm typecheck && pnpm test && pnpm build
 - **正式发版 5 步标准流程（防漏合 Bot/协作者提交）**：
   1. **确认合并窗口**：核查 `gh pr list --state open`，等在途必要 PR 合完或明确排到下一版，发版窗口内暂停合入新 PR；
   2. **强对齐 `origin/main`**：执行 `git fetch origin --prune && git pull --ff-only origin main`，确保本地 `HEAD == origin/main`；
-  3. **官方插件源先行**（仅当 `plugins/` 自上一版本有新增或源码修改时）：递增受影响插件版本 → 运行 `.github/workflows/publish-official-plugins.yml` → 合入签名更新后的 `plugins/registry.json(.sig)` 与内置兜底索引至 `main`；
-  4. **合并态全量体检**：基于最终 `HEAD` 执行第 6 节全套验证（Go/SDK `-race` + NeoLex 语料门禁 + 前端构建与全官方插件 UI 构建）；
+  3. **核心与插件独立发版**：官方插件在 `4Nest/moviepilot-neo-go-plugins` 独立构建发布，不阻塞主程序发版；仅当主程序大/中版本需要刷新离线兜底快照时，才按需同步一次 `builtin_official_registry.json(.sig)`；
+  4. **合并态全量体检**：基于最终 `HEAD` 执行第 6 节全套验证（Go/SDK `-race` + NeoLex 语料门禁 + 前端构建）；
   5. **创建 Release 与 Tag**：更新 `Makefile` 默认 `VERSION` 推送 `main` → 创建 `v1.0.x` GitHub Release（同时生成 `v1.0.x` Tag）→ 盯防 `Build moviepilot-neo-go Image` 全绿并核验 `ghcr.io/<仓库所属账号>/moviepilot-neo-go` 的双架构镜像。
 - `.github/workflows/ci.yml` 故意不开启 `on.push` 以节约编译资源，**不要重新加回 `push: branches: [main]`**。
 - 修改 `Dockerfile` 或 `.github/workflows/*` 时，须单独说明并由管理员复核。

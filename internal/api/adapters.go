@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
 	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
@@ -232,19 +233,33 @@ func (s *dbDeleteConfirmStore) UpdateStatus(ctx context.Context, id int64, statu
 	return s.db.UpdateEmbyDeleteConfirmStatus(ctx, id, status, tgMsgID)
 }
 
+func (s *dbDeleteConfirmStore) UpdateLastError(ctx context.Context, id int64, lastError string) error {
+	return s.db.UpdateEmbyDeleteConfirmLastError(ctx, id, lastError)
+}
+
+func (s *dbDeleteConfirmStore) ResetAllExecuting(ctx context.Context) (int64, error) {
+	return s.db.ResetExecutingEmbyDeleteConfirms(ctx)
+}
+
+func (s *dbDeleteConfirmStore) ResetStaleExecuting(ctx context.Context, olderThan time.Time, excludeIDs []int64) (int64, error) {
+	return s.db.ResetStaleExecutingEmbyDeleteConfirms(ctx, olderThan, excludeIDs)
+}
+
 func toMediaServerDeleteConfirm(r db.EmbyDeleteConfirmRecord) *mediaserver.DeleteConfirmRecord {
 	return &mediaserver.DeleteConfirmRecord{
-		ID:         r.ID,
-		ServerName: r.ServerName,
-		ItemID:     r.ItemID,
-		ItemName:   r.ItemName,
-		ItemPath:   r.ItemPath,
-		CloudPath:  r.CloudPath,
-		StrmPath:   r.StrmPath,
-		EventRaw:   r.EventRaw,
-		Status:     r.Status,
-		TGMsgID:    r.TGMsgID,
-		CreatedAt:  r.CreatedAt,
+		ID:          r.ID,
+		ServerName:  r.ServerName,
+		ItemID:      r.ItemID,
+		ItemName:    r.ItemName,
+		ItemPath:    r.ItemPath,
+		CloudPath:   r.CloudPath,
+		StrmPath:    r.StrmPath,
+		EventRaw:    r.EventRaw,
+		Status:      r.Status,
+		TGMsgID:     r.TGMsgID,
+		ExecutingAt: r.ExecutingAt,
+		LastError:   r.LastError,
+		CreatedAt:   r.CreatedAt,
 	}
 }
 
@@ -1467,6 +1482,14 @@ func dispatchEmbyDeleteCallback(ctx context.Context, proc *mediaserver.WebhookPr
 		if err != nil {
 			return &notify.CallbackResponse{ToastText: "执行失败: " + err.Error()}, nil
 		}
+		if rec != nil && rec.Status == "executing" {
+			return &notify.CallbackResponse{
+				ToastText:    "正在后台删除本地 STRM",
+				UpdateCard:   true,
+				UpdatedTitle: "Emby 删片执行中（仅 STRM）",
+				UpdatedText:  fmt.Sprintf("删片确认 #%d（%s）正在后台清理本地 STRM，完成后状态将自动更新。", rec.ID, rec.ItemName),
+			}, nil
+		}
 		return &notify.CallbackResponse{
 			ToastText:    "已仅删除本地 STRM",
 			UpdateCard:   true,
@@ -1477,6 +1500,14 @@ func dispatchEmbyDeleteCallback(ctx context.Context, proc *mediaserver.WebhookPr
 		rec, err := proc.ApproveDelete(ctx, id, true)
 		if err != nil {
 			return &notify.CallbackResponse{ToastText: "执行失败: " + err.Error()}, nil
+		}
+		if rec != nil && rec.Status == "executing" {
+			return &notify.CallbackResponse{
+				ToastText:    "正在后台删除 STRM 与云端文件",
+				UpdateCard:   true,
+				UpdatedTitle: "Emby 删片执行中（含云端）",
+				UpdatedText:  fmt.Sprintf("删片确认 #%d（%s）正在后台清理本地 STRM 及云端文件，完成后状态将自动更新。", rec.ID, rec.ItemName),
+			}, nil
 		}
 		return &notify.CallbackResponse{
 			ToastText:    "已删除 STRM 与 115 云端文件",
@@ -1533,24 +1564,295 @@ func NewMCPBackend(deps Dependencies) *mcp.Backend {
 
 type mcpMediaAdapter struct{ deps Dependencies }
 
-func (a *mcpMediaAdapter) Search(ctx context.Context, title, _ string) (*domain.ParsedMedia, []domain.MediaInfo, error) {
-	if a.deps.MediaChain == nil {
-		return nil, []domain.MediaInfo{}, nil
-	}
-	parsed, _, _ := a.deps.MediaChain.Recognize(ctx, title, "", nil, false)
-	items, err := a.deps.MediaChain.Search(ctx, title, domain.MediaTypeUnknown, 1)
-	return parsed, items, err
+func (a *mcpMediaAdapter) Search(ctx context.Context, title, source string) (*domain.ParsedMedia, []domain.MediaInfo, error) {
+	return a.SearchWithType(ctx, title, source, domain.MediaTypeUnknown)
 }
 
-func (a *mcpMediaAdapter) Recognize(ctx context.Context, title, subtitle, _ string) (*domain.ParsedMedia, *domain.MediaInfo, error) {
+func (a *mcpMediaAdapter) SearchWithType(ctx context.Context, title, source string, explicitType domain.MediaType) (*domain.ParsedMedia, []domain.MediaInfo, error) {
+	if a.deps.MediaChain == nil && a.deps.Metadata == nil {
+		return nil, []domain.MediaInfo{}, nil
+	}
+	normSource := strings.ToLower(strings.TrimSpace(source))
+	if normSource != "" && !metadata.IsValidSearchSource(normSource) {
+		return nil, nil, fmt.Errorf("%w: %s", metadata.ErrUnsupportedSearchSource, source)
+	}
+	rawTitle := strings.TrimSpace(title)
+	if rawTitle == "" {
+		return nil, []domain.MediaInfo{}, nil
+	}
+	searchCtx := metadata.WithSearchMode(ctx)
+
+	var (
+		parsed     *domain.ParsedMedia
+		recognized *domain.MediaInfo
+	)
+	// 指定单一 source 时仅做本地词法解析，严禁走全源 Recognize 混入异源结果或吞掉指定源报错
+	if normSource == "" && a.deps.MediaChain != nil {
+		parsed, recognized, _ = a.deps.MediaChain.Recognize(searchCtx, rawTitle, "", nil, false)
+	} else if a.deps.Recognizer != nil {
+		parsed, _ = a.deps.Recognizer.Parse(ctx, rawTitle, "", nil, false)
+	}
+
+	searchKeyword := resolveMCPSearchKeyword(rawTitle, parsed, recognized)
+	searchType := resolveMCPSearchMediaType(explicitType, parsed, recognized)
+
+	runSearch := func(kw string, mt domain.MediaType) ([]domain.MediaInfo, error) {
+		if normSource != "" {
+			if a.deps.Metadata != nil {
+				return a.deps.Metadata.SearchBySource(searchCtx, normSource, kw, mt, 1)
+			}
+			return []domain.MediaInfo{}, nil
+		}
+		if a.deps.MediaChain != nil {
+			return a.deps.MediaChain.Search(searchCtx, kw, mt, 1)
+		}
+		if a.deps.Metadata != nil {
+			return a.deps.Metadata.SearchBySource(searchCtx, normSource, kw, mt, 1)
+		}
+		return []domain.MediaInfo{}, nil
+	}
+
+	items, err := runSearch(searchKeyword, searchType)
+	if errors.Is(err, metadata.ErrNoMetadataResult) {
+		err = nil
+	}
+	// 若使用解析后片名搜空、输入并非发布名格式且解析词与原始词不同，回退原词兜底防止召回退化
+	if err == nil && len(items) == 0 && !hasReleaseNameSignals(parsed) && !strings.EqualFold(searchKeyword, rawTitle) {
+		fallbackType := domain.MediaTypeUnknown
+		if isConcreteMediaType(explicitType) {
+			fallbackType = explicitType
+		}
+		fbItems, fbErr := runSearch(rawTitle, fallbackType)
+		if errors.Is(fbErr, metadata.ErrNoMetadataResult) {
+			fbErr = nil
+		}
+		if fbErr == nil && len(fbItems) > 0 {
+			items, err = fbItems, nil
+		} else if fbErr != nil {
+			err = fbErr
+		}
+	}
+
+	if err != nil {
+		// 指定 source 出错或不支持时必须显式返回错误，不得被其它源结果掩盖
+		if normSource != "" || errors.Is(err, metadata.ErrUnsupportedSearchSource) {
+			return parsed, nil, err
+		}
+	}
+
+	merged := mergeMCPSearchResults(recognized, explicitType, items)
+	if len(merged) > 0 {
+		return parsed, merged, nil
+	}
+	if err != nil {
+		return parsed, nil, err
+	}
+	return parsed, []domain.MediaInfo{}, nil
+}
+
+func isConcreteMediaType(mt domain.MediaType) bool {
+	return mt == domain.MediaTypeMovie || mt == domain.MediaTypeTV
+}
+
+func isMeaningfulSearchKeyword(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasReleaseNameSignals(parsed *domain.ParsedMedia) bool {
+	if parsed == nil {
+		return false
+	}
+	return parsed.ResourcePix != "" ||
+		parsed.ResourceType != "" ||
+		parsed.ResourceEffect != "" ||
+		parsed.VideoEncode != "" ||
+		parsed.AudioEncode != "" ||
+		parsed.ResourceTeam != "" ||
+		parsed.WebSource != "" ||
+		parsed.BeginSeason != nil ||
+		parsed.BeginEpisode != nil
+}
+
+func resolveMCPSearchKeyword(rawTitle string, parsed *domain.ParsedMedia, recognized *domain.MediaInfo) string {
+	if parsed != nil {
+		for _, cand := range []string{parsed.Title, parsed.CNName, parsed.ENName, parsed.OriginalName} {
+			if s := strings.TrimSpace(cand); isMeaningfulSearchKeyword(s) {
+				return s
+			}
+		}
+	}
+	if recognized != nil {
+		for _, cand := range []string{recognized.Title, recognized.OriginalTitle, recognized.EnTitle} {
+			if s := strings.TrimSpace(cand); isMeaningfulSearchKeyword(s) {
+				return s
+			}
+		}
+	}
+	return strings.TrimSpace(rawTitle)
+}
+
+func resolveMCPSearchMediaType(explicitType domain.MediaType, parsed *domain.ParsedMedia, recognized *domain.MediaInfo) domain.MediaType {
+	if isConcreteMediaType(explicitType) {
+		return explicitType
+	}
+	if parsed != nil && isConcreteMediaType(parsed.Type) {
+		return parsed.Type
+	}
+	if hasReleaseNameSignals(parsed) && recognized != nil && isConcreteMediaType(recognized.Type) {
+		return recognized.Type
+	}
+	return domain.MediaTypeUnknown
+}
+
+func sameMediaSearchItem(a, b domain.MediaInfo) bool {
+	if a.TMDBID > 0 && b.TMDBID > 0 {
+		if a.TMDBID != b.TMDBID {
+			return false
+		}
+		if isConcreteMediaType(a.Type) && isConcreteMediaType(b.Type) {
+			return a.Type == b.Type
+		}
+		return true
+	}
+	if da, db := strings.TrimSpace(a.DoubanID), strings.TrimSpace(b.DoubanID); da != "" && db != "" {
+		return da == db
+	}
+	if a.BangumiID > 0 && b.BangumiID > 0 {
+		return a.BangumiID == b.BangumiID
+	}
+	if ia, ib := strings.TrimSpace(a.IMDBID), strings.TrimSpace(b.IMDBID); ia != "" && ib != "" {
+		return strings.EqualFold(ia, ib)
+	}
+	return false
+}
+
+func mergeMCPSearchResults(recognized *domain.MediaInfo, explicitType domain.MediaType, items []domain.MediaInfo) []domain.MediaInfo {
+	out := make([]domain.MediaInfo, 0, len(items)+1)
+	appendUnique := func(cand domain.MediaInfo) {
+		for _, existing := range out {
+			if sameMediaSearchItem(existing, cand) {
+				return
+			}
+		}
+		out = append(out, cand)
+	}
+	if recognized != nil && recognized.TMDBID > 0 {
+		typeCompatible := !isConcreteMediaType(explicitType) ||
+			!isConcreteMediaType(recognized.Type) ||
+			recognized.Type == explicitType
+		if typeCompatible {
+			appendUnique(*recognized)
+		}
+	}
+	for _, it := range items {
+		appendUnique(it)
+	}
+	return out
+}
+
+func (a *mcpMediaAdapter) Recognize(ctx context.Context, title, subtitle, source string) (*domain.ParsedMedia, *domain.MediaInfo, error) {
+	normSource := strings.ToLower(strings.TrimSpace(source))
+	if normSource != "" && !metadata.IsValidSearchSource(normSource) {
+		return nil, nil, fmt.Errorf("%w: %s", metadata.ErrUnsupportedSearchSource, source)
+	}
+	// 指定单一元数据来源时，严格仅查该源（禁止退化为全源 TMDB 覆盖指定 source）
+	if normSource != "" {
+		var (
+			parsed *domain.ParsedMedia
+			err    error
+		)
+		if a.deps.Recognizer != nil {
+			parsed, err = a.deps.Recognizer.Parse(ctx, title, subtitle, nil, false)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			parsed = &domain.ParsedMedia{OrgString: title, Title: strings.TrimSpace(title), Type: domain.MediaTypeUnknown}
+		}
+		if a.deps.Metadata == nil {
+			return parsed, nil, nil
+		}
+		searchCtx := metadata.WithSearchMode(ctx)
+		kw := resolveMCPSearchKeyword(title, parsed, nil)
+		mtype := resolveMCPSearchMediaType(domain.MediaTypeUnknown, parsed, nil)
+		items, serr := a.deps.Metadata.SearchBySource(searchCtx, normSource, kw, mtype, 1)
+		if errors.Is(serr, metadata.ErrNoMetadataResult) {
+			return parsed, nil, nil
+		}
+		if serr != nil {
+			return parsed, nil, serr
+		}
+		rawTitle := strings.TrimSpace(title)
+		if len(items) == 0 && !hasReleaseNameSignals(parsed) && rawTitle != "" && !strings.EqualFold(kw, rawTitle) {
+			fbItems, fbErr := a.deps.Metadata.SearchBySource(searchCtx, normSource, rawTitle, domain.MediaTypeUnknown, 1)
+			if errors.Is(fbErr, metadata.ErrNoMetadataResult) {
+				return parsed, nil, nil
+			}
+			if fbErr != nil {
+				return parsed, nil, fbErr
+			}
+			items = fbItems
+		}
+		if len(items) == 0 {
+			return parsed, nil, nil
+		}
+		best := pickBestSourceRecognizeCandidate(items, kw, parsed)
+		return parsed, &best, nil
+	}
+
 	if a.deps.MediaChain != nil {
-		return a.deps.MediaChain.Recognize(ctx, title, subtitle, nil, false)
+		parsed, media, err := a.deps.MediaChain.Recognize(ctx, title, subtitle, nil, false)
+		if errors.Is(err, metadata.ErrNoMetadataResult) {
+			return parsed, nil, nil
+		}
+		return parsed, media, err
 	}
 	if a.deps.Recognizer != nil {
 		p, err := a.deps.Recognizer.Parse(ctx, title, subtitle, nil, false)
 		return p, nil, err
 	}
 	return &domain.ParsedMedia{OrgString: title, Title: title, Type: domain.MediaTypeUnknown}, nil, nil
+}
+
+func pickBestSourceRecognizeCandidate(items []domain.MediaInfo, keyword string, parsed *domain.ParsedMedia) domain.MediaInfo {
+	best := items[0]
+	bestScore := -1
+	wantYear := ""
+	wantType := domain.MediaTypeUnknown
+	if parsed != nil {
+		wantYear = strings.TrimSpace(parsed.Year)
+		wantType = parsed.Type
+	}
+	kwLower := strings.ToLower(strings.TrimSpace(keyword))
+	for _, it := range items {
+		score := 0
+		if wantYear != "" && strings.TrimSpace(it.Year) == wantYear {
+			score += 4
+		}
+		if isConcreteMediaType(wantType) && isConcreteMediaType(it.Type) && it.Type == wantType {
+			score += 2
+		}
+		for _, candTitle := range []string{it.Title, it.OriginalTitle, it.EnTitle} {
+			if t := strings.ToLower(strings.TrimSpace(candTitle)); t != "" && t == kwLower {
+				score += 3
+				break
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			best = it
+		}
+	}
+	return best
 }
 
 func (a *mcpMediaAdapter) resolveServerType(ctx context.Context, serverName string) string {
@@ -2252,7 +2554,14 @@ func (a *mcpSubscribeAdapter) Add(ctx context.Context, username string, args map
 		rec.EpisodeGroup = &egTrim
 	}
 
-	id, err := a.deps.SubscribeChain.AddSubscribe(ctx, rec, true, true)
+	isSuper := false
+	if mp, ok := mcp.PrincipalFromContext(ctx); ok && mp != nil {
+		isSuper = mp.IsAdmin
+	} else if ap, ok := PrincipalFromContext(ctx); ok && ap != nil {
+		isSuper = ap.IsAdmin()
+	}
+
+	id, err := a.deps.SubscribeChain.AddSubscribe(ctx, rec, isSuper, true)
 	if err != nil {
 		return 0, err.Error(), err
 	}
@@ -2615,33 +2924,9 @@ func (a *mcpDownloadAdapter) List(ctx context.Context, dlName string) ([]mcp.Dow
 	return out, nil
 }
 
-// findTorrentInDriver 在单个下载器实例中按规范化 InfoHash（兼容 BEP-52 Hybrid/v2 候选）精确定位真实存在的种子及其索引 Hash。
-// 首轮按 Hashes 候选列表走 O(1) 过滤；若无错但未命中（如 qBittorrent 5.2.0 对 Hybrid 种子仅按 v2 截断主 hash 索引，
-// 传 40 位 infohash_v1 服务端会返回空数组），则回退执行一次全量 ListTorrents 并遍历 MatchTorrentByHash 匹配 Hash/InfoHashV1/InfoHashV2。
+// findTorrentInDriver 委托 L2 downloader.FindTorrentInDriver 按 BEP-52 Hybrid/v2 兼容口径定位真实种子与主索引 Hash。
 func findTorrentInDriver(ctx context.Context, drv downloader.Downloader, rawHash string) (downloader.TorrentItem, string, bool, error) {
-	cands := downloader.TorrentHashCandidates(rawHash)
-	if drv == nil || len(cands) == 0 {
-		return downloader.TorrentItem{}, "", false, nil
-	}
-	torrents, err := drv.ListTorrents(ctx, downloader.ListFilter{Hashes: cands})
-	if err != nil {
-		return downloader.TorrentItem{}, "", false, err
-	}
-	for _, t := range torrents {
-		if targetHash, ok := downloader.MatchTorrentByHash(t, rawHash); ok {
-			return t, targetHash, true, nil
-		}
-	}
-	allTorrents, err := drv.ListTorrents(ctx, downloader.ListFilter{})
-	if err != nil {
-		return downloader.TorrentItem{}, "", false, err
-	}
-	for _, t := range allTorrents {
-		if targetHash, ok := downloader.MatchTorrentByHash(t, rawHash); ok {
-			return t, targetHash, true, nil
-		}
-	}
-	return downloader.TorrentItem{}, "", false, nil
+	return downloader.FindTorrentInDriver(ctx, drv, rawHash)
 }
 
 // releaseSubscribeLeasesForTorrent 释放入参 hash、真实索引 targetHash 及 Hybrid v1/v2 关联 hash 上的全部订阅在途租约。
@@ -3030,6 +3315,44 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 	}
 
 	submittedRemoteURLOnly := len(opts.TorrentBytes) == 0 && strings.TrimSpace(opts.Magnet) == "" && strings.TrimSpace(opts.URL) != ""
+	preHashes, _ := downloader.ExtractInfoHashes(opts.TorrentBytes, firstNonEmptyAPI(opts.Magnet, opts.URL))
+	preHashCandidates := preHashes.Candidates()
+	unlockDownloadAdd, lockedDownloadKeys := sharedDownloadAddLocker.LockAll(dlName, preHashCandidates...)
+	defer func() {
+		if unlockDownloadAdd != nil {
+			unlockDownloadAdd()
+		}
+	}()
+
+	preVerifiedOwned := false
+	if len(preHashCandidates) > 0 {
+		preCheck := checkExistingTorrentOwnershipForAPI(ctx, a.deps.Downloader, drv, a.deps.DB, dlName, opts, preHashCandidates, false)
+		if preCheck.Found {
+			if preCheck.ForeignOwned {
+				msg := "下载器中已存在相同任务但归属/保存路径不属于当前实例，已拒绝接管以免串扰原任务"
+				if a.deps.Logs != nil {
+					a.deps.Logs.Logger(domain.ScopeDownload).WarnContext(ctx, "MCP 推送下载命中外部实例同 hash 任务，已拒绝接管且未修改原任务标签",
+						"channel", "MCP",
+						"downloader", dlName,
+						"title", strings.TrimSpace(title),
+						"hash", preCheck.MatchedHash,
+						"existing_save_path", preCheck.Existing.SavePath,
+						"existing_tags", strings.Join(preCheck.Existing.Tags, ","),
+						"expected_save_path", opts.SavePath,
+						"reason", preCheck.Ownership.Reason,
+					)
+				}
+				return false, msg, map[string]any{
+					"downloader":    dlName,
+					"hash":          preCheck.MatchedHash,
+					"foreign_owned": true,
+					"reason":        preCheck.Ownership.Reason,
+				}, fmt.Errorf("%w: %s", downloader.ErrTorrentOwnedByForeignInstance, preCheck.Ownership.Reason)
+			}
+			preVerifiedOwned = true
+		}
+	}
+
 	startAt := time.Now()
 	res, err := drv.AddTorrent(ctx, opts)
 	if err != nil {
@@ -3054,11 +3377,83 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 		}
 		return false, msg, res, errors.New(msg)
 	}
-	if resAlreadyExists && resHash != "" && len(opts.Tags) > 0 {
-		_ = drv.SetTorrentTags(ctx, []string{resHash}, opts.Tags, true)
+	if resAlreadyExists {
+		if !preVerifiedOwned {
+			var postHashes []string
+			if resHash != "" {
+				postHashes = append(postHashes, resHash)
+			}
+			postHashes = append(postHashes, preHashCandidates...)
+			postCheck := checkExistingTorrentOwnershipForAPI(ctx, a.deps.Downloader, drv, a.deps.DB, dlName, opts, postHashes, true)
+			if postCheck.Err != nil || !postCheck.Found {
+				verifyReason := "下载器未返回该已存在任务的详细信息，无法核验归属"
+				if postCheck.Err != nil {
+					verifyReason = postCheck.Err.Error()
+				}
+				msg := "下载器中已存在相同任务但归属核验失败，已拒绝接管以免串扰外部任务"
+				if a.deps.Logs != nil {
+					a.deps.Logs.Logger(domain.ScopeDownload).WarnContext(ctx, "MCP 推送下载返回已存在任务但 Post-Add 归属校验失败，已 Fail-Closed 拒绝修改标签与落库",
+						"channel", "MCP",
+						"downloader", dlName,
+						"title", strings.TrimSpace(title),
+						"hash", resHash,
+						"reason", verifyReason,
+					)
+				}
+				var retErr error
+				if postCheck.Err != nil {
+					retErr = fmt.Errorf("%s: %w", msg, postCheck.Err)
+				} else {
+					retErr = fmt.Errorf("%s: %s", msg, verifyReason)
+				}
+				return false, msg, map[string]any{
+					"downloader":           dlName,
+					"hash":                 resHash,
+					"ownership_unverified": true,
+					"reason":               verifyReason,
+				}, retErr
+			}
+			if postCheck.ForeignOwned {
+				msg := "下载器中已存在相同任务但归属/保存路径不属于当前实例，已拒绝接管以免串扰原任务"
+				if a.deps.Logs != nil {
+					a.deps.Logs.Logger(domain.ScopeDownload).WarnContext(ctx, "MCP 推送下载返回已存在外部实例同 hash 任务，已拒绝修改标签与落库",
+						"channel", "MCP",
+						"downloader", dlName,
+						"title", strings.TrimSpace(title),
+						"hash", postCheck.MatchedHash,
+						"existing_save_path", postCheck.Existing.SavePath,
+						"existing_tags", strings.Join(postCheck.Existing.Tags, ","),
+						"expected_save_path", opts.SavePath,
+						"reason", postCheck.Ownership.Reason,
+					)
+				}
+				return false, msg, map[string]any{
+					"downloader":    dlName,
+					"hash":          postCheck.MatchedHash,
+					"foreign_owned": true,
+					"reason":        postCheck.Ownership.Reason,
+				}, fmt.Errorf("%w: %s", downloader.ErrTorrentOwnedByForeignInstance, postCheck.Ownership.Reason)
+			}
+		}
+		if resHash != "" {
+			if len(opts.Tags) > 0 {
+				_ = drv.SetTorrentTags(ctx, []string{resHash}, opts.Tags, true)
+			}
+			// 已有种子重新下单时移除旧「已整理」标签，使自动整理巡检可重新接管入库
+			_ = downloader.RemoveTorrentTags(ctx, drv, []string{resHash}, []string{downloader.TransferredTag})
+		}
 	}
 
 	// 6. 写入 downloadhistory 表、广播 EventDownloadAdded 并记录 ScopeDownload 结构化日志
+	if resHash != "" {
+		resLockKey := strings.ToLower(strings.TrimSpace(dlName)) + "\x00" + strings.ToLower(resHash)
+		if _, alreadyLocked := lockedDownloadKeys[resLockKey]; !alreadyLocked {
+			if unlockDownloadAdd != nil {
+				unlockDownloadAdd()
+			}
+			unlockDownloadAdd, lockedDownloadKeys = sharedDownloadAddLocker.LockAll(dlName, resHash)
+		}
+	}
 	torrentName := strings.TrimSpace(title)
 	if torrentName == "" {
 		torrentName = resName
@@ -3074,15 +3469,14 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 	if histSavePath == "" {
 		histSavePath = "/"
 	}
+	skipHistInsert := false
 	if a.deps.DB != nil {
-		skipHistInsert := false
-		if resAlreadyExists && resHash != "" {
-			if existingHist, herr := a.deps.DB.GetDownloadHistoryByHashes(ctx, []string{resHash}); herr == nil {
-				if _, found := existingHist[strings.ToLower(resHash)]; found {
-					skipHistInsert = true
-				}
-			}
+		histCheckHashes := make([]string, 0, 1+len(preHashCandidates))
+		if resHash != "" {
+			histCheckHashes = append(histCheckHashes, resHash)
 		}
+		histCheckHashes = append(histCheckHashes, preHashCandidates...)
+		skipHistInsert = hasExistingDownloadHistoryLocked(ctx, a.deps.DB, dlName, resAlreadyExists, histCheckHashes...)
 		if !skipHistInsert {
 			_, _ = a.deps.DB.InsertDownloadHistory(ctx, &db.DownloadHistoryRow{
 				Path:               histSavePath,
@@ -3104,7 +3498,7 @@ func (a *mcpDownloadAdapter) Add(ctx context.Context, username string, args map[
 			})
 		}
 	}
-	if a.deps.Bus != nil && !resAlreadyExists {
+	if a.deps.Bus != nil && !resAlreadyExists && !skipHistInsert {
 		titleYear := mediaTitle
 		if mediaYear != "" && !strings.Contains(titleYear, mediaYear) {
 			titleYear = fmt.Sprintf("%s (%s)", mediaTitle, mediaYear)
@@ -3302,6 +3696,17 @@ func (a *mcpTransferAdapter) Preview(ctx context.Context, args map[string]any) (
 	if media.Category == "" && a.deps.CategoryMatcher != nil {
 		media.Category = strings.TrimSpace(a.deps.CategoryMatcher.MatchMediaInfo(media))
 	}
+	var remapInvoker domain.EpisodeRemapHookInvoker
+	if a.deps.PluginManager != nil {
+		remapInvoker = a.deps.PluginManager
+	} else if inv, ok := a.deps.PluginHost.(domain.EpisodeRemapHookInvoker); ok {
+		remapInvoker = inv
+	} else if a.deps.TransferChain != nil {
+		remapInvoker = a.deps.TransferChain.EpisodeRemapHook()
+	}
+	if remapInvoker != nil && parsed != nil {
+		parsed, _ = chain.ApplyTransferEpisodeRemap(ctx, remapInvoker, title, "", parsed, media, 0, nil, strings.TrimSpace(parsed.EpisodeGroup))
+	}
 
 	ext := metainfo.ExtractSafeMediaExt(title)
 	if ext == "" {
@@ -3378,7 +3783,84 @@ func (a *mcpTransferAdapter) History(ctx context.Context, title string, status *
 }
 
 func (a *mcpTransferAdapter) Queue(_ context.Context) ([]mcp.TransferQueueJob, error) {
-	return []mcp.TransferQueueJob{}, nil
+	if a.deps.TransferChain == nil {
+		return []mcp.TransferQueueJob{}, nil
+	}
+	active := a.deps.TransferChain.ActiveTasks()
+	if len(active) == 0 {
+		return []mcp.TransferQueueJob{}, nil
+	}
+	type groupKey struct {
+		title     string
+		hasSeason bool
+		season    int
+	}
+	jobs := make([]mcp.TransferQueueJob, 0, len(active))
+	indexByKey := make(map[groupKey]int, len(active))
+	for _, t := range active {
+		title := strings.TrimSpace(t.Title)
+		src := strings.TrimSpace(t.Src)
+		if title == "" && src != "" {
+			title = filepath.Base(src)
+		}
+		if title == "" {
+			title = strings.TrimSpace(t.Key)
+		}
+		var seasonPtr *int
+		var gk groupKey
+		gk.title = title
+		if t.SeasonNum > 0 {
+			sn := t.SeasonNum
+			seasonPtr = &sn
+			gk.hasSeason = true
+			gk.season = sn
+		} else if sn, ok := parseMCPTransferSeasonNum(t.Seasons); ok {
+			seasonPtr = &sn
+			gk.hasSeason = true
+			gk.season = sn
+		}
+		maskedSrc := maskSensitiveURLCredentials(src)
+		taskName := filepath.Base(maskedSrc)
+		if u, uerr := url.Parse(maskedSrc); uerr == nil && u.Scheme != "" && u.Path != "" {
+			taskName = filepath.Base(u.Path)
+		}
+		if maskedSrc == "" || taskName == "." || taskName == "/" {
+			taskName = title
+		}
+		task := mcp.TransferQueueTask{
+			Name:       taskName,
+			Path:       maskedSrc,
+			Size:       t.TotalBytes,
+			State:      strings.TrimSpace(t.State),
+			Mode:       strings.TrimSpace(t.Mode),
+			Progress:   t.Progress,
+			StageLabel: strings.TrimSpace(t.StageLabel),
+		}
+		if idx, exists := indexByKey[gk]; exists {
+			jobs[idx].Tasks = append(jobs[idx].Tasks, task)
+		} else {
+			indexByKey[gk] = len(jobs)
+			jobs = append(jobs, mcp.TransferQueueJob{
+				Title:  title,
+				Season: seasonPtr,
+				Tasks:  []mcp.TransferQueueTask{task},
+			})
+		}
+	}
+	return jobs, nil
+}
+
+func parseMCPTransferSeasonNum(raw string) (int, bool) {
+	s := strings.TrimSpace(strings.ToUpper(raw))
+	if s == "" {
+		return 0, false
+	}
+	s = strings.TrimPrefix(s, "S")
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func (a *mcpTransferAdapter) RunAsync(ctx context.Context) error {
@@ -3391,6 +3873,9 @@ func (a *mcpTransferAdapter) RunAsync(ctx context.Context) error {
 type mcpSiteAdapter struct{ deps Dependencies }
 
 func (a *mcpSiteAdapter) List(ctx context.Context, activeOnly bool) ([]mcp.SiteSummary, error) {
+	if a.deps.DB == nil {
+		return []mcp.SiteSummary{}, nil
+	}
 	rows, err := a.deps.DB.ListSites(ctx)
 	if err != nil {
 		return nil, err

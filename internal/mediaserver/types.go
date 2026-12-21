@@ -101,6 +101,7 @@ type MediaPresence struct {
 	MovieExists    bool          // 电影已存在
 	SeasonEpisodes map[int][]int // 剧集各季已存在集号（季号 -> 升序去重集号）
 	MatchedItems   []MediaItem   // 本次实时命中的媒体条目（供回写 mediaserveritem 保持本地缓存鲜活）
+	FailedServers  []string      // 本次实时查询失败/离线的媒体服务器实例名称（升序去重，供上层按实例回退本地快照）
 }
 
 // Statistic 描述媒体服务器统计数。
@@ -133,19 +134,24 @@ type WebhookEvent struct {
 	Raw        map[string]any `json:"raw,omitempty"`
 }
 
+// PersistFailedErrorPrefix 标记“删片已成功但终态 executed 落库失败”的持久化保护前缀（BUG-242）。
+const PersistFailedErrorPrefix = "[persist_failed]"
+
 // DeleteConfirmRecord 对应数据库 emby_delete_confirm 表。
 type DeleteConfirmRecord struct {
-	ID         int64     `json:"id"`
-	ServerName string    `json:"server_name"`
-	ItemID     string    `json:"item_id"`
-	ItemName   string    `json:"item_name"`
-	ItemPath   string    `json:"item_path"`
-	CloudPath  string    `json:"cloud_path,omitempty"`
-	StrmPath   string    `json:"strm_path,omitempty"`
-	EventRaw   string    `json:"event_raw,omitempty"`
-	Status     string    `json:"status"` // pending | executed | rejected
-	TGMsgID    string    `json:"tg_msg_id,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          int64      `json:"id"`
+	ServerName  string     `json:"server_name"`
+	ItemID      string     `json:"item_id"`
+	ItemName    string     `json:"item_name"`
+	ItemPath    string     `json:"item_path"`
+	CloudPath   string     `json:"cloud_path,omitempty"`
+	StrmPath    string     `json:"strm_path,omitempty"`
+	EventRaw    string     `json:"event_raw,omitempty"`
+	Status      string     `json:"status"` // pending | executing | executed | rejected
+	TGMsgID     string     `json:"tg_msg_id,omitempty"`
+	ExecutingAt *time.Time `json:"executing_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // DeleteConfirmStore 窄存储接口：由 L4 装配 internal/db 的 emby_delete_confirm 表操作。
@@ -156,9 +162,20 @@ type DeleteConfirmStore interface {
 	UpdateStatus(ctx context.Context, id int64, status string, tgMsgID string) error
 }
 
+// DeleteConfirmErrorStore 可选扩展接口：支持持久化记录最近一次同步删除失败摘要或 [persist_failed] 保护标记。
+type DeleteConfirmErrorStore interface {
+	UpdateLastError(ctx context.Context, id int64, lastError string) error
+}
+
 // DeleteConfirmClaimer 可选扩展接口：支持原子 CAS 将 pending 记录占位为 executing/rejected，杜绝并发重复审批。
 type DeleteConfirmClaimer interface {
 	ClaimPending(ctx context.Context, id int64, toStatus string) (*DeleteConfirmRecord, error)
+}
+
+// DeleteConfirmRecoveryStore 可选扩展接口：支持启动期全量自愈与运行期超期僵尸 executing 记录复位回 pending。
+type DeleteConfirmRecoveryStore interface {
+	ResetAllExecuting(ctx context.Context) (int64, error)
+	ResetStaleExecuting(ctx context.Context, olderThan time.Time, excludeIDs []int64) (int64, error)
 }
 
 // MemoryDeleteConfirmStore 是线程安全的内存 DeleteConfirmStore，供单测或无 DB 场景使用。
@@ -191,8 +208,8 @@ func (s *MemoryDeleteConfirmStore) Create(_ context.Context, rec *DeleteConfirmR
 
 func (s *MemoryDeleteConfirmStore) GetByID(_ context.Context, id int64) (*DeleteConfirmRecord, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	r := s.records[id]
-	s.mu.RUnlock()
 	if r == nil {
 		return nil, nil
 	}
@@ -220,6 +237,11 @@ func (s *MemoryDeleteConfirmStore) ClaimPending(_ context.Context, id int64, toS
 		return nil, ErrDeleteNotPending
 	}
 	r.Status = toStatus
+	if toStatus == "executing" {
+		now := time.Now().UTC()
+		r.ExecutingAt = &now
+		r.LastError = ""
+	}
 	cp := *r
 	return &cp, nil
 }
@@ -236,11 +258,71 @@ func (s *MemoryDeleteConfirmStore) UpdateStatus(_ context.Context, id int64, sta
 	}
 	if status != "" {
 		r.Status = status
+		if status == "executing" {
+			now := time.Now().UTC()
+			r.ExecutingAt = &now
+			r.LastError = ""
+		} else if status == "executed" || status == "rejected" {
+			r.LastError = ""
+		}
 	}
 	if tgMsgID != "" {
 		r.TGMsgID = tgMsgID
 	}
 	return nil
+}
+
+func (s *MemoryDeleteConfirmStore) UpdateLastError(_ context.Context, id int64, lastError string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.records[id]
+	if r == nil {
+		return nil
+	}
+	r.LastError = strings.TrimSpace(lastError)
+	return nil
+}
+
+func (s *MemoryDeleteConfirmStore) ResetAllExecuting(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count int64
+	for _, r := range s.records {
+		if r.Status == "executing" && !strings.HasPrefix(strings.TrimSpace(r.LastError), PersistFailedErrorPrefix) {
+			r.Status = "pending"
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *MemoryDeleteConfirmStore) ResetStaleExecuting(_ context.Context, olderThan time.Time, excludeIDs []int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exclude := make(map[int64]bool, len(excludeIDs))
+	for _, id := range excludeIDs {
+		exclude[id] = true
+	}
+	cutoff := olderThan.UTC()
+	var count int64
+	for _, r := range s.records {
+		if r.Status != "executing" || exclude[r.ID] {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(r.LastError), PersistFailedErrorPrefix) {
+			continue
+		}
+		refTime := r.CreatedAt
+		if r.ExecutingAt != nil && !r.ExecutingAt.IsZero() {
+			refTime = *r.ExecutingAt
+		}
+		if !cutoff.IsZero() && !refTime.IsZero() && !refTime.UTC().Before(cutoff) {
+			continue
+		}
+		r.Status = "pending"
+		count++
+	}
+	return count, nil
 }
 
 // ServerClient 定义单实例媒体服务器统一内部接口。

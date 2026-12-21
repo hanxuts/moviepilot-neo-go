@@ -27,6 +27,7 @@ const defaultSingleflightTimeout = 30 * time.Second
 
 type resolveFlight struct {
 	key       string
+	clearGen  uint64
 	done      chan struct{}
 	cancel    context.CancelFunc
 	waiters   int
@@ -305,8 +306,9 @@ func (c *LinkCache) GetOrResolve(ctx context.Context, req domain.CloudLinkReques
 	if c.flights == nil {
 		c.flights = make(map[string]*resolveFlight)
 	}
+	curGen := c.clearGen.Load()
 	fl, exists := c.flights[key]
-	if !exists {
+	if !exists || fl.clearGen != curGen {
 		timeout := defaultSingleflightTimeout
 		if dl, ok := ctx.Deadline(); ok {
 			if rem := time.Until(dl); rem > timeout {
@@ -315,10 +317,11 @@ func (c *LinkCache) GetOrResolve(ctx context.Context, req domain.CloudLinkReques
 		}
 		flightCtx, flightCancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		fl = &resolveFlight{
-			key:     key,
-			done:    make(chan struct{}),
-			cancel:  flightCancel,
-			waiters: 1,
+			key:      key,
+			clearGen: curGen,
+			done:     make(chan struct{}),
+			cancel:   flightCancel,
+			waiters:  1,
 		}
 		c.flights[key] = fl
 		c.flightMu.Unlock()
@@ -392,7 +395,8 @@ func (c *LinkCache) runResolveFlight(flightCtx context.Context, fl *resolveFligh
 	if err = flightCtx.Err(); err != nil {
 		return
 	}
-	link, err = c.fetchAndStore(flightCtx, fl.key, req, c.clearGen.Load(), false)
+	// HUNT2-08：开启 checkGen=true，确保 Clear() 之前发起的前台解析在代数变更后仅返回当次调用方而不复活旧直链
+	link, err = c.fetchAndStore(flightCtx, fl.key, req, fl.clearGen, true)
 }
 
 func (c *LinkCache) lookup(key string, now time.Time) (*domain.CloudDirectLink, bool, bool) {
@@ -485,16 +489,20 @@ func (c *LinkCache) CleanUp() {
 	c.mu.Unlock()
 }
 
-// Clear 清空全部直链缓存条目并返回清除数量（递增代际号阻止在途后台续期复活旧项）。
+// Clear 清空全部直链缓存条目并返回清除数量（按固定锁序 flightMu -> mu 同步解绑在途 singleflight 映射并递增代际号，
+// 既阻止在途旧请求写回复活旧项，又防止 Clear 后的新请求折叠复用到 Clear 前的旧在途 flight）。
 func (c *LinkCache) Clear() int {
 	if c == nil {
 		return 0
 	}
+	c.flightMu.Lock()
 	c.mu.Lock()
 	c.clearGen.Add(1)
 	n := len(c.entries)
 	clear(c.entries)
+	clear(c.flights)
 	c.mu.Unlock()
+	c.flightMu.Unlock()
 	return n
 }
 

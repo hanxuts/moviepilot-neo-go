@@ -87,6 +87,7 @@ type Dependencies struct {
 	SearchEngine    *indexer.SearchEngine
 	Downloader      *downloader.MultiManager
 	Metadata        *metadata.Aggregator
+	LocalScraper    *metadata.LocalScraper
 	Notifier        *notify.Dispatcher
 	TemplateSandbox *notify.TemplateSandbox
 	TelegramClient  *notify.TelegramClient
@@ -141,8 +142,16 @@ type userLastSearchEntry struct {
 // Server 封装 L4 HTTP 路由树、中间件链与按用户隔离的最近搜索结果缓存。
 type Server struct {
 	deps Dependencies
-	mux  *http.ServeMux
+	mux  *trackedServeMux
 	root http.Handler
+
+	registeringRoutes bool
+	pendingAuthLevel  routeAuthLevel
+	pendingAuthSet    bool
+
+	openAPIMu            sync.RWMutex
+	openAPICachedVersion string
+	openAPICachedBytes   []byte
 
 	tgMu sync.RWMutex
 
@@ -180,17 +189,18 @@ type Server struct {
 
 	logDownloadWriteErrors atomic.Int64
 
-	tplSaveMu       sync.Mutex
-	tplImgMu        sync.Mutex
-	notifyReadMu    sync.Mutex
-	tplLastImg      map[string]string
-	imgProxyClient  *http.Client
-	httpPoolMu      sync.Mutex
-	directTransport *http.Transport
-	proxyTransport  *http.Transport
-	proxyTransURL   string
-	restartInFlight atomic.Bool
-	restartDelay    time.Duration
+	tplSaveMu         sync.Mutex
+	tplImgMu          sync.Mutex
+	notifyReadMu      sync.Mutex
+	tplLastImg        map[string]string
+	imgProxyClient    *http.Client
+	httpPoolMu        sync.Mutex
+	directTransport   *http.Transport
+	envProxyTransport *http.Transport
+	proxyTransport    *http.Transport
+	proxyTransURL     string
+	restartInFlight   atomic.Bool
+	restartDelay      time.Duration
 
 	dlPosterGroup       singleflight.Group
 	dlRecogGroup        singleflight.Group
@@ -198,12 +208,24 @@ type Server struct {
 	dlBackfillCloseOnce sync.Once
 	dlBackfillSem       chan struct{}
 	dlBackfillDone      chan struct{}
+
+	workflowLifeMu    sync.Mutex
+	workflowLifeLocks map[int64]*workflowLifeLockEntry
 	dlBackfillMu        sync.Mutex
 	dlBackfillQueued    map[string]struct{}
 	dlBackfillWG        sync.WaitGroup
 	dlBackfillClosed    atomic.Bool
 	dlFallbackCacheMu   sync.RWMutex
 	dlFallbackCache     map[string]dlFallbackCacheItem
+
+	bgTransferInitOnce sync.Once
+	bgTransferMu       sync.Mutex
+	bgTransferClosed   bool
+	bgTransferDrainCh  chan struct{}
+	bgTransferCtx      context.Context
+	bgTransferCancel   context.CancelFunc
+	bgTransferWG       sync.WaitGroup
+	bgTransferGrace    time.Duration
 
 	offlineSyncMu         sync.Mutex
 	offlineLastSyncAt     time.Time
@@ -232,14 +254,16 @@ func NewServer(deps Dependencies) *Server {
 
 	s := &Server{
 		deps:           deps,
-		mux:            http.NewServeMux(),
 		imgProxyClient: notify.NewSSRFSafeHTTPClient(10*time.Second, false),
 		restartDelay:   250 * time.Millisecond,
 	}
+	s.mux = newTrackedServeMux(s)
+	s.registeringRoutes = true
 	s.registerCoreRoutes()
+	s.registeringRoutes = false
 	for _, reg := range deps.ExtraRegistrars {
 		if reg != nil {
-			reg(s.mux, s)
+			reg(s.mux.ServeMux, s)
 		}
 	}
 	s.registerSPAFallback()
@@ -290,6 +314,8 @@ func (s *Server) sharedHTTPTransport(ctx context.Context, useProxy bool) *http.T
 		if s.directTransport == nil {
 			tr := http.DefaultTransport.(*http.Transport).Clone()
 			tr.MaxIdleConnsPerHost = 16
+			// 显式直连（useProxy=false）严禁继承宿主机 HTTP_PROXY / HTTPS_PROXY 环境变量
+			tr.Proxy = nil
 			s.directTransport = tr
 		}
 		tr := s.directTransport
@@ -309,24 +335,26 @@ func (s *Server) sharedHTTPTransport(ctx context.Context, useProxy bool) *http.T
 			s.proxyTransport = nil
 			s.proxyTransURL = ""
 		}
-		if s.directTransport == nil {
+		if s.envProxyTransport == nil {
 			tr := http.DefaultTransport.(*http.Transport).Clone()
 			tr.MaxIdleConnsPerHost = 16
-			s.directTransport = tr
+			tr.Proxy = http.ProxyFromEnvironment
+			s.envProxyTransport = tr
 		}
-		return s.directTransport
+		return s.envProxyTransport
 	}
 	if s.proxyTransport != nil && s.proxyTransURL == proxyStr {
 		return s.proxyTransport
 	}
 	pu, err := url.Parse(proxyStr)
 	if err != nil || pu.Host == "" {
-		if s.directTransport == nil {
+		if s.envProxyTransport == nil {
 			tr := http.DefaultTransport.(*http.Transport).Clone()
 			tr.MaxIdleConnsPerHost = 16
-			s.directTransport = tr
+			tr.Proxy = http.ProxyFromEnvironment
+			s.envProxyTransport = tr
 		}
-		return s.directTransport
+		return s.envProxyTransport
 	}
 	if s.proxyTransport != nil {
 		s.proxyTransport.CloseIdleConnections()
@@ -367,6 +395,23 @@ func (s *Server) transferRenameHooks() domain.TransferRenameHookInvoker {
 	}
 	if inv, ok := s.deps.PluginHost.(domain.TransferRenameHookInvoker); ok {
 		return inv
+	}
+	return nil
+}
+
+// episodeRemapHooks 返回实现了 domain.EpisodeRemapHookInvoker 的运行期插件宿主（未启用时返回 nil）。
+func (s *Server) episodeRemapHooks() domain.EpisodeRemapHookInvoker {
+	if s == nil {
+		return nil
+	}
+	if s.deps.PluginManager != nil {
+		return s.deps.PluginManager
+	}
+	if inv, ok := s.deps.PluginHost.(domain.EpisodeRemapHookInvoker); ok {
+		return inv
+	}
+	if s.deps.TransferChain != nil {
+		return s.deps.TransferChain.EpisodeRemapHook()
 	}
 	return nil
 }
@@ -430,6 +475,7 @@ func (s *Server) registerCoreRoutes() {
 	s.registerWorkflowPluginMCPRoutes()  // /workflow, /plugin, /mcp
 	s.registerCloudWarpNotifyRoutes()    // /cloud, /mediaproxy, /redirect, /message, /notification, /webhook
 	s.registerLegacyParityRoutes()       // 老 Neo 1:1 复刻补齐端点
+	s.registerOpenAPIRoutes()            // /api/v1/openapi.json, /openapi.json 内置 OpenAPI 3.0.3 规范
 }
 
 // APIResponse 100% 对齐存量 schemas.Response 信封结构。

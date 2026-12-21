@@ -2,10 +2,12 @@ package strm
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -411,6 +413,7 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var fallbackCloudPaths []string
 	if matchedRec != nil {
 		if storage == "" {
 			storage = matchedRec.StorageSlug
@@ -427,8 +430,10 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		resolvedCloudPath = matchedRec.CloudPath
 	} else if len(cloudPathCands) > 0 {
+		fallbackCloudPaths = cloudPathCands
 		resolvedCloudPath = cloudPathCands[0]
 	} else if len(pathCands) > 0 {
+		fallbackCloudPaths = pathCands
 		resolvedCloudPath = pathCands[0]
 	}
 
@@ -437,7 +442,7 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	link, err := h.Resolver.ResolveDirectLink(r.Context(), domain.CloudLinkRequest{
+	baseReq := domain.CloudLinkRequest{
 		StorageSlug:      storage,
 		PickCode:         pickCode,
 		CloudPath:        resolvedCloudPath,
@@ -448,7 +453,27 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ClientIP:         extractRedirectClientIP(r),
 		DeviceID:         extractRedirectDeviceID(r),
 		Priority:         domain.QoSP0Realtime,
-	})
+	}
+	link, err := h.Resolver.ResolveDirectLink(r.Context(), baseReq)
+	// LOOP8-08：纯路径且 DB 未命中时，保留 PathUnescape（保护 Disney+/HDR10+）为第一候选，
+	// 仅在首个候选返回未找到错误时按候选序回退尝试 QueryUnescape 等后续候选（兼容 QueryEscape 编码空格 '+'）。
+	if err != nil && matchedRec == nil && pickCode == "" && fileID == "" && shareCode == "" && len(fallbackCloudPaths) > 1 && isCloudLinkNotFoundErr(err) {
+		for _, altPath := range fallbackCloudPaths[1:] {
+			altReq := baseReq
+			altReq.CloudPath = altPath
+			altLink, altErr := h.Resolver.ResolveDirectLink(r.Context(), altReq)
+			if altErr == nil {
+				link = altLink
+				err = nil
+				resolvedCloudPath = altPath
+				break
+			}
+			err = altErr
+			if !isCloudLinkNotFoundErr(altErr) {
+				break
+			}
+		}
+	}
 	if err != nil {
 		if h.Logger != nil {
 			h.Logger.WarnContext(r.Context(), "STRM 302 重定向解析云端直链失败",
@@ -478,6 +503,19 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Health != nil && matchedRec != nil {
 		h.Health.RecordOutcomeAsync(matchedRec.StrmPath, true)
 	}
+}
+
+func isCloudLinkNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "不存在") ||
+		strings.Contains(msg, "404")
 }
 
 func extractRedirectClientIP(r *http.Request) string {

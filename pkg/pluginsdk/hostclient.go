@@ -70,6 +70,18 @@ const (
 // ErrResponseTooLarge 表示宿主单次 JSON 响应体超过客户端安全读取上限。
 var ErrResponseTooLarge = errors.New("宿主响应体超过单次读取上限")
 
+// ErrUnsupportedCapability 表示较老版本宿主尚未实现对应能力探测或桥接端点（如 HTTP 404/501）。
+var ErrUnsupportedCapability = errors.New("当前宿主版本不支持该能力端点")
+
+type hostStatusError struct {
+	statusCode int
+	message    string
+}
+
+func (e *hostStatusError) Error() string {
+	return fmt.Sprintf("宿主返回错误 (%d): %s", e.statusCode, e.message)
+}
+
 // HostClient 封装插件通过 Unix Domain Socket + Scoped Token 访问宿主 /host/v1/* 受权能力的客户端。
 // 插件进程严禁直接连接 SQLite / PostgreSQL，必须经由本客户端调用受权 API。
 type HostClient struct {
@@ -179,9 +191,9 @@ func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, met
 	if resp.StatusCode >= 400 {
 		var apiErr APIResponse
 		if json.Unmarshal(rawResp, &apiErr) == nil && apiErr.Message != "" {
-			return fmt.Errorf("宿主返回错误 (%d): %s", resp.StatusCode, apiErr.Message)
+			return &hostStatusError{statusCode: resp.StatusCode, message: apiErr.Message}
 		}
-		return fmt.Errorf("宿主返回错误 (%d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+		return &hostStatusError{statusCode: resp.StatusCode, message: strings.TrimSpace(string(rawResp))}
 	}
 	if respOut == nil || len(rawResp) == 0 {
 		return nil
@@ -824,7 +836,7 @@ func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 	return out.Sites, nil
 }
 
-// SiteFetch 请求宿主代表指定站点发起受控 HTTP GET/POST 请求（自动注入站点 Cookie、UA 与代理，严格同域与 SSRF 校验，凭据永不出宿主）。
+// SiteFetch 请求宿主代表指定站点发起受控 HTTP GET/POST 请求（按 target=web|api 自动注入站点 Cookie 或 API Key、UA 与代理，严格同源/路径边界与 SSRF 校验，凭据永不出宿主）。
 func (c *HostClient) SiteFetch(ctx context.Context, req SiteFetchRequest) (*SiteFetchResponse, error) {
 	var out SiteFetchResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/sites/fetch", req, &out); err != nil {
@@ -951,4 +963,102 @@ func (c *HostClient) NetFetch(ctx context.Context, req NetFetchRequest) (*NetFet
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ---------------- 轻量只读媒体库聚合、文件目标与沙箱安全封面 ----------------
+
+// ListLibraryMedia 分页查询基于宿主现有记录聚合的只读媒体库作品列表（不触发扫盘，响应不含任何物理路径；需要 metadata:read 权限）。
+func (c *HostClient) ListLibraryMedia(ctx context.Context, query LibraryMediaQuery) (*LibraryMediaPage, error) {
+	q := url.Values{}
+	if t := strings.TrimSpace(query.Type); t != "" {
+		q.Set("type", t)
+	}
+	if kw := strings.TrimSpace(query.Query); kw != "" {
+		q.Set("query", kw)
+	}
+	if query.Page > 0 {
+		q.Set("page", strconv.Itoa(query.Page))
+	}
+	if query.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+	path := "/host/v1/library/media"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out LibraryMediaPage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		out.Items = []LibraryMediaItem{}
+	}
+	return &out, nil
+}
+
+// ListLibraryTargets 分页查询指定作品位于当前授权目录内的文件目标清单（可直接传给 ReadStorageStream；需要 storage:read 权限）。
+func (c *HostClient) ListLibraryTargets(ctx context.Context, query LibraryTargetQuery) (*LibraryTargetPage, error) {
+	mediaID := strings.TrimSpace(query.MediaID)
+	if mediaID == "" {
+		return nil, errors.New("media_id 不能为空")
+	}
+	q := url.Values{}
+	if query.Season != nil {
+		q.Set("season", strconv.Itoa(*query.Season))
+	}
+	if query.Page > 0 {
+		q.Set("page", strconv.Itoa(query.Page))
+	}
+	if query.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+	path := "/host/v1/library/media/" + url.PathEscape(mediaID) + "/targets"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out LibraryTargetPage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		out.Items = []LibraryTargetItem{}
+	}
+	return &out, nil
+}
+
+// ResolveLibraryArtwork 将受控封面引用解析为可供社区隔离 iframe 直接 <img src> 加载的短时安全只读 URL（需要 metadata:read 权限）。
+func (c *HostClient) ResolveLibraryArtwork(ctx context.Context, req ResolveLibraryArtworkRequest) (*ResolveLibraryArtworkResponse, error) {
+	var out ResolveLibraryArtworkResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/library/artwork/resolve", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ---------------- 宿主运行时能力探测（免提高 min_core_version 优雅降级） ----------------
+
+// GetHostCapabilities 查询宿主当前版本、协议版本、已启用的特性清单与当前插件已获授权权限。
+// 对不支持该端点的老版本宿主（HTTP 404/501），返回包装了 ErrUnsupportedCapability 的错误。
+func (c *HostClient) GetHostCapabilities(ctx context.Context) (*HostCapabilitiesResponse, error) {
+	var out HostCapabilitiesResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/capabilities", nil, &out); err != nil {
+		var stErr *hostStatusError
+		if errors.As(err, &stErr) && (stErr.statusCode == http.StatusNotFound || stErr.statusCode == http.StatusNotImplemented) {
+			return nil, fmt.Errorf("%w: %v", ErrUnsupportedCapability, err)
+		}
+		return nil, err
+	}
+	if out.Features == nil {
+		out.Features = []string{}
+	}
+	return &out, nil
+}
+
+// HasHostFeature 便捷探测宿主是否支持指定能力特性；若宿主较老不支持探测端点或调用失败则安全降级返回 false。
+func (c *HostClient) HasHostFeature(ctx context.Context, feature string) bool {
+	caps, err := c.GetHostCapabilities(ctx)
+	if err != nil {
+		return false
+	}
+	return caps.HasFeature(feature)
 }

@@ -37,6 +37,43 @@ func (b *BootstrapConfig) SetAPIToken(tok string) {
 	apiTokenMu.Unlock()
 }
 
+// IsMaskedPlaceholder 判断字符串是否为系统脱敏掩码占位符，避免回写时误覆盖真实凭据。
+func IsMaskedPlaceholder(s string) bool {
+	return isMaskedPlaceholder(s)
+}
+
+// lookupPersistedAPIToken 读取 DB 中显式保存过的 API_TOKEN（优先 Env:API_TOKEN，兼容历史裸键 API_TOKEN）。
+// 只要 DB 中存在该键（包括显式清空写入的 "" 或 nil），即返回 found=true，以防重启后旧 env/dotenv 复活旧令牌。
+func (m *Manager) lookupPersistedAPIToken(ctx context.Context) (string, bool) {
+	if m == nil || m.Store == nil {
+		return "", false
+	}
+	for _, key := range []string{EnvConfigKeyPrefix + "API_TOKEN", "API_TOKEN"} {
+		rawTok, ok, err := m.Store.GetConfig(ctx, key)
+		if err != nil || !ok {
+			continue
+		}
+		if rawTok == nil {
+			return "", true
+		}
+		if s, isStr := rawTok.(string); isStr {
+			return strings.TrimSpace(s), true
+		}
+	}
+	return "", false
+}
+
+// RestoreAPIToken 在启动阶段将 DB 中显式持久化的 API_TOKEN（含显式清空语义）同步至运行期 Bootstrap。
+// 若 DB 中不存在任何持久化记录，则保留环境变量 / app.env 吸收的初始值。
+func (m *Manager) RestoreAPIToken(ctx context.Context) {
+	if m == nil || m.Bootstrap == nil || m.Store == nil {
+		return
+	}
+	if tok, found := m.lookupPersistedAPIToken(ctx); found {
+		m.Bootstrap.SetAPIToken(tok)
+	}
+}
+
 const (
 	// EnvConfigKeyPrefix 标识从旧 app.env 吸收或经 /api/v1/system/env 写入的运行期配置键前缀。
 	EnvConfigKeyPrefix = "Env:"
@@ -182,6 +219,15 @@ func (m *Manager) GetRuntimeEnv(ctx context.Context, key string) (any, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	if SensitiveReadBlocklist[upper] || IsDeprecatedKey(upper) {
 		return nil, false
+	}
+	if upper == "API_TOKEN" {
+		if tok, found := m.lookupPersistedAPIToken(ctx); found {
+			return tok, true
+		}
+		if m.Bootstrap != nil {
+			return m.Bootstrap.GetAPIToken(), true
+		}
+		return "", false
 	}
 	if m.Store != nil {
 		if val, ok, err := m.Store.GetConfig(ctx, EnvConfigKeyPrefix+upper); err == nil && ok {
@@ -347,14 +393,8 @@ func (m *Manager) EnvProjection(ctx context.Context, maskSecrets bool) (map[stri
 		out["DB_WAL_ENABLE"] = m.Bootstrap.DBWALEnable
 		out["SUPERUSER"] = m.Bootstrap.Superuser
 		apiTok := m.Bootstrap.GetAPIToken()
-		if m.Store != nil {
-			if rawTok, ok, err := m.Store.GetConfig(ctx, EnvConfigKeyPrefix+"API_TOKEN"); err == nil && ok {
-				if rawTok == nil {
-					apiTok = ""
-				} else if s, ok2 := rawTok.(string); ok2 {
-					apiTok = strings.TrimSpace(s)
-				}
-			}
+		if persistedTok, found := m.lookupPersistedAPIToken(ctx); found {
+			apiTok = persistedTok
 		}
 		if maskSecrets {
 			out["API_TOKEN"] = MaskSecretValue(apiTok)
@@ -507,6 +547,14 @@ func (m *Manager) UpdateEnv(ctx context.Context, updates map[string]any) (succee
 		if m.Store != nil {
 			if err := m.Store.SetConfig(ctx, EnvConfigKeyPrefix+upper, storeVal); err != nil {
 				return succeeded, nil, ignoredDeprecated, err
+			}
+			// 若历史上曾通过 /system/setting/API_TOKEN 写过裸键 API_TOKEN，同步覆写消除双键阴影
+			if upper == "API_TOKEN" {
+				if _, bareExists, berr := m.Store.GetConfig(ctx, "API_TOKEN"); berr == nil && bareExists {
+					if err := m.Store.SetConfig(ctx, "API_TOKEN", storeVal); err != nil {
+						return succeeded, nil, ignoredDeprecated, err
+					}
+				}
 			}
 		}
 		if upper == "API_TOKEN" && m.Bootstrap != nil {

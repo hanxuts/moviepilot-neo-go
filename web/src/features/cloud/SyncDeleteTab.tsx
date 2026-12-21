@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Loader2,
   RefreshCw,
   Save,
   Server,
@@ -86,6 +87,39 @@ function getFailureMsg(res: unknown, fallback: string): string | null {
     return typeof msg === 'string' && msg.trim() ? msg.trim() : fallback
   }
   return null
+}
+
+type DeleteRecordTone = 'warn' | 'info' | 'err' | 'ok' | 'neutral'
+
+interface DeleteRecordStatusMeta {
+  label: string
+  tone: DeleteRecordTone
+  isPending: boolean
+  isExecuting: boolean
+}
+
+function resolveDeleteRecordStatus(rawStatus: string): DeleteRecordStatusMeta {
+  const status = (rawStatus || '').trim().toLowerCase()
+  switch (status) {
+    case 'pending':
+      return { label: '待确认', tone: 'warn', isPending: true, isExecuting: false }
+    case 'executing':
+      return { label: '执行中', tone: 'info', isPending: false, isExecuting: true }
+    case 'executed':
+      return { label: '已删除', tone: 'err', isPending: false, isExecuting: false }
+    case 'rejected':
+    case 'dismissed':
+    case 'retained':
+    case 'ignored':
+      return { label: '已保留', tone: 'ok', isPending: false, isExecuting: false }
+    default:
+      return {
+        label: status ? `未知状态 (${status})` : '未知状态',
+        tone: 'neutral',
+        isPending: false,
+        isExecuting: false,
+      }
+  }
 }
 
 const MODE_OPTIONS: Array<{ value: SyncDeleteMode; title: string; shortTitle: string; desc: string; danger?: boolean }> = [
@@ -344,7 +378,10 @@ export function SyncDeleteTab({
 
   const servers = scripterXQ.data?.servers || []
   const pendingRecords = useMemo(() => records.filter(r => r.status === 'pending'), [records])
+  const executingRecords = useMemo(() => records.filter(r => r.status === 'executing'), [records])
   const pendingCount = pendingRecords.length
+  const executingCount = executingRecords.length
+  const hasActiveRecords = pendingCount > 0 || executingCount > 0
   const selectedPendingItems = useMemo(
     () => pendingRecords.filter(r => Boolean(selectedRecordIds[r.id])),
     [pendingRecords, selectedRecordIds],
@@ -426,12 +463,17 @@ export function SyncDeleteTab({
   const recordsSection = (
     <div className="mp-card overflow-hidden">
       <div className="px-4 py-2.5 border-b border-[var(--mp-hairline)] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Trash2 className="h-4 w-4 text-[var(--fg-muted)]" />
           <h2 className="text-sm font-semibold text-[var(--fg-primary)]">同步删除记录</h2>
-          <Badge tone={pendingCount > 0 ? 'warn' : 'ok'}>
-            {pendingCount > 0 ? `${pendingCount} 条待确认` : '全部已处理'}
-          </Badge>
+          {pendingCount > 0 && <Badge tone="warn">{pendingCount} 条待确认</Badge>}
+          {executingCount > 0 && (
+            <Badge tone="info">
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              执行中 {executingCount} 条
+            </Badge>
+          )}
+          {!hasActiveRecords && <Badge tone="ok">全部已处理</Badge>}
         </div>
         <Button
           size="xs"
@@ -522,8 +564,11 @@ export function SyncDeleteTab({
       ) : (
         <div className="divide-y divide-[var(--mp-hairline)] max-h-[420px] overflow-y-auto">
           {records.map(item => {
-            const isPending = item.status === 'pending'
+            const statusMeta = resolveDeleteRecordStatus(item.status)
+            const isPending = statusMeta.isPending
+            const isExecuting = statusMeta.isExecuting
             const rowBusy =
+              isExecuting ||
               batchBusyAction !== null ||
               (pendingDecisionKey !== null && pendingDecisionKey.startsWith(`${item.id}:`))
             return (
@@ -546,8 +591,9 @@ export function SyncDeleteTab({
                   )}
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Badge tone={isPending ? 'warn' : item.status === 'executed' ? 'err' : 'ok'}>
-                        {isPending ? '待确认' : item.status === 'executed' ? '已删除' : '已保留'}
+                      <Badge tone={statusMeta.tone}>
+                        {isExecuting && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                        {statusMeta.label}
                       </Badge>
                       <span className="text-xs font-medium text-[var(--fg-primary)] truncate mp-privacy">
                         {item.item_name}
@@ -600,6 +646,11 @@ export function SyncDeleteTab({
                       保留
                     </Button>
                   </div>
+                ) : isExecuting ? (
+                  <div className="flex items-center gap-2 shrink-0 mp-text-ui text-[var(--status-info)] tabular-nums">
+                    <span>后台清理中</span>
+                    <span className="text-[var(--fg-muted)]">{formatRelativeTime(item.created_at)}</span>
+                  </div>
                 ) : (
                   <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums shrink-0">
                     {formatRelativeTime(item.created_at)}
@@ -615,8 +666,8 @@ export function SyncDeleteTab({
 
   return (
     <div className="space-y-4">
-      {/* 有待确认删片任务时优先置顶，零滚动即可处置 */}
-      {pendingCount > 0 && recordsSection}
+      {/* 有待确认或正在执行中的删片任务时优先置顶，零滚动即可处置或观测进度 */}
+      {hasActiveRecords && recordsSection}
 
       {/* 上排宽屏一行两列：Emby Scripter-X 回调 | 同步删除策略 */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
@@ -916,8 +967,8 @@ export function SyncDeleteTab({
         </div>
       </div>
 
-      {/* 无待确认任务时历史记录保持在下方 */}
-      {pendingCount === 0 && recordsSection}
+      {/* 无待确认与执行中任务时历史记录保持在下方 */}
+      {!hasActiveRecords && recordsSection}
 
       {/* 切换为同时删除 115 云端源文件（auto_both）前的高危二次确认 */}
       <DangerConfirmDialog

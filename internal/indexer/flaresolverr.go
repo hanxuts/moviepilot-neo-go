@@ -54,6 +54,11 @@ func IsCloudflareChallenge(statusCode int, headers http.Header, body string) boo
 	if statusCode != http.StatusForbidden && statusCode != http.StatusServiceUnavailable {
 		return false
 	}
+	return hasCloudflareChallengeSignals(headers, body)
+}
+
+// hasCloudflareChallengeSignals 基于响应头与 HTML 正文特征识别 Cloudflare 防护质询页（不限定 HTTP 状态码，兼容反代/网关以 200 返回质询页的场景）。
+func hasCloudflareChallengeSignals(headers http.Header, body string) bool {
 	lower := strings.ToLower(body)
 	hasCFHeader := false
 	if headers != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -18,25 +19,31 @@ const SyncDeleteConfigKey = "SyncDeleteConfig"
 
 // SyncDeleteRuntimeConfig 描述同步删除运行期配置与计算后的回调地址。
 type SyncDeleteRuntimeConfig struct {
-	Enabled                 bool   `json:"enabled"`
-	Mode                    string `json:"mode"` // confirm | auto_strm | auto_both
-	NotifyTelegram          bool   `json:"notify_telegram"`
-	SkipVirtual             bool   `json:"skip_virtual"`
-	EmbyPathPrefix          string `json:"emby_path_prefix"`
-	WebhookBaseURL          string `json:"webhook_base_url"`
-	EffectiveWebhookBaseURL string `json:"effective_webhook_base_url"`
-	LocalStrmRoot           string `json:"local_strm_root"`
+	Enabled                 bool     `json:"enabled"`
+	Mode                    string   `json:"mode"` // confirm | auto_strm | auto_both
+	NotifyTelegram          bool     `json:"notify_telegram"`
+	SkipVirtual             bool     `json:"skip_virtual"`
+	EmbyPathPrefix          string   `json:"emby_path_prefix"`
+	WebhookBaseURL          string   `json:"webhook_base_url"`
+	EffectiveWebhookBaseURL string   `json:"effective_webhook_base_url"`
+	LocalStrmRoot           string   `json:"local_strm_root"`
+	AllowedStrmRoots        []string `json:"allowed_strm_roots,omitempty"`
 }
 
-// ToPolicy 转换为 mediaserver.WebhookProcessor 使用的策略结构。
+// ToPolicy 转换为 mediaserver.WebhookProcessor 使用的策略结构（原子携带全部合法 AllowedStrmRoots）。
 func (c SyncDeleteRuntimeConfig) ToPolicy() mediaserver.SyncDeletePolicy {
+	var roots []string
+	if len(c.AllowedStrmRoots) > 0 {
+		roots = append([]string(nil), c.AllowedStrmRoots...)
+	}
 	return mediaserver.SyncDeletePolicy{
-		Enabled:        c.Enabled,
-		Mode:           mediaserver.NormalizeSyncDeleteMode(c.Mode),
-		NotifyTelegram: c.NotifyTelegram,
-		SkipVirtual:    c.SkipVirtual,
-		EmbyPathPrefix: c.EmbyPathPrefix,
-		LocalStrmRoot:  c.LocalStrmRoot,
+		Enabled:          c.Enabled,
+		Mode:             mediaserver.NormalizeSyncDeleteMode(c.Mode),
+		NotifyTelegram:   c.NotifyTelegram,
+		SkipVirtual:      c.SkipVirtual,
+		EmbyPathPrefix:   c.EmbyPathPrefix,
+		LocalStrmRoot:    c.LocalStrmRoot,
+		AllowedStrmRoots: roots,
 	}
 }
 
@@ -51,6 +58,34 @@ func deriveWebhookBaseFromRedirect(redirectBase string) string {
 	return u
 }
 
+func collectSyncDeleteAllowedRoots(defaultStrmRoot string, strmRt StrmRuntimeConfig) []string {
+	seen := make(map[string]struct{})
+	var roots []string
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || domain.HasDotDotSegment(trimmed) {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if clean == "/" || clean == "." {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	add(defaultStrmRoot)
+	add(strmRt.StrmOutputDir)
+	for _, mp := range strmRt.EffectiveMappings {
+		if mp.Enabled {
+			add(mp.StrmDir)
+		}
+	}
+	return roots
+}
+
 // LoadSyncDeleteRuntimeConfig 读取并合并同步删除策略配置，兼容旧 EmbyDeleteConfirmEnabled 开关。
 func LoadSyncDeleteRuntimeConfig(ctx context.Context, database *db.DB, defaultStrmRoot, defaultRedirectBaseURL string) SyncDeleteRuntimeConfig {
 	strmRt := LoadStrmRuntimeConfig(ctx, database, defaultStrmRoot, defaultRedirectBaseURL)
@@ -60,6 +95,7 @@ func LoadSyncDeleteRuntimeConfig(ctx context.Context, database *db.DB, defaultSt
 		NotifyTelegram:          true,
 		SkipVirtual:             true,
 		LocalStrmRoot:           strmRt.StrmOutputDir,
+		AllowedStrmRoots:        collectSyncDeleteAllowedRoots(defaultStrmRoot, strmRt),
 		EffectiveWebhookBaseURL: deriveWebhookBaseFromRedirect(strmRt.EffectiveRedirectURL),
 	}
 	if database == nil {

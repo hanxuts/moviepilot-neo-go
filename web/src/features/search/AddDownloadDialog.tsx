@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDown,
@@ -38,6 +38,7 @@ import {
   toast,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateDownloadQueries } from '@/lib/api/queryInvalidation'
 import type { SearchResultContext } from '@/lib/api/types'
 import { StoragePathPickerDialog } from '@/features/files/StoragePathPickerDialog'
 import { useUIStore } from '@/stores/uiStore'
@@ -199,6 +200,7 @@ export function AddDownloadDialog({
   defaultDownloader,
   onSuccess,
 }: AddDownloadDialogProps) {
+  const queryClient = useQueryClient()
   const fieldIdPrefix = useId()
   const privacyMode = useUIStore(s => s.privacyMode)
   const [presetItems, setPresetItems] = useState<SearchResultContext[]>(items)
@@ -541,7 +543,10 @@ export function AddDownloadDialog({
             }
           }
 
-          if (okCount > 0) onSuccess?.(succeededCtxs)
+          if (okCount > 0) {
+          void invalidateDownloadQueries(queryClient)
+          onSuccess?.(succeededCtxs)
+        }
           if (failCount > 0) {
             if (okCount > 0) {
               toast.error(`批量推送部分失败：成功 ${okCount} 个，失败 ${failCount} 个（${firstError}）`)
@@ -610,7 +615,10 @@ export function AddDownloadDialog({
           }
         }
 
-        if (okCount > 0) onSuccess?.(succeededCtxs)
+        if (okCount > 0) {
+          void invalidateDownloadQueries(queryClient)
+          onSuccess?.(succeededCtxs)
+        }
         if (failCount > 0) {
           if (okCount > 0) {
             toast.error(`批量添加部分失败：成功 ${okCount} 条，失败 ${failCount} 条（${firstError}）`)
@@ -638,6 +646,7 @@ export function AddDownloadDialog({
           return
         }
         toast.success(res?.message || `已推送下载：${label}`)
+        void invalidateDownloadQueries(queryClient)
         onSuccess?.([singleCtx])
         onOpenChange(false)
         return
@@ -670,6 +679,7 @@ export function AddDownloadDialog({
       }
 
       if (succeeded.length > 0) {
+        void invalidateDownloadQueries(queryClient)
         onSuccess?.(succeeded)
       }
       if (failedItems.length > 0) {

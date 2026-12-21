@@ -2,6 +2,7 @@ package pluginhost
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +25,9 @@ const (
 	sysCfgPluginRegistries    = "PluginRegistries"
 	sysCfgPluginDownloadProxy = "PluginDownloadProxy"
 
-	officialRegistryID = "official"
-	maxBackupVersions  = 2
+	officialRegistryID   = "official"
+	maxBackupVersions    = 2
+	registryCacheDirName = "plugin_registry_cache"
 )
 
 // ErrPluginInstallInProgress 标识目标插件已有正在进行的安装或升级操作（对应 HTTP 409）。
@@ -677,24 +679,231 @@ func (m *Manager) fetchRegistryBytes(ctx context.Context, targetURL, proxyPrefix
 	return data, true, nil
 }
 
+type cachedRegistryEnvelope struct {
+	URL      string `json:"url"`
+	RawJSON  []byte `json:"raw_json"`
+	RawSig   []byte `json:"raw_sig"`
+	CachedAt string `json:"cached_at"`
+}
+
+func (m *Manager) officialRegistryCachePath(srcURL string) string {
+	cfgDir := strings.TrimSpace(m.configDir())
+	if cfgDir == "" {
+		return ""
+	}
+	norm := normalizeRegistryURL(srcURL)
+	cacheDir := filepath.Join(cfgDir, registryCacheDirName)
+	if norm == normalizeRegistryURL(DefaultOfficialRegistryURL) {
+		return filepath.Join(cacheDir, "official.cache.json")
+	}
+	sum := sha256.Sum256([]byte(norm))
+	return filepath.Join(cacheDir, fmt.Sprintf("official-%x.cache.json", sum[:8]))
+}
+
+func (m *Manager) verifyOfficialRegistrySignature(pubKey string, rawIndex, sigRaw []byte) error {
+	key := strings.TrimSpace(pubKey)
+	if key == "" {
+		key = strings.TrimSpace(m.cfg.OfficialPublicKey)
+	}
+	if key == "" || strings.EqualFold(key, OfficialRegistryPublicKeyHex) {
+		return VerifyEd25519SignatureMulti(OfficialRegistryTrustedPublicKeys, rawIndex, sigRaw)
+	}
+	return VerifyEd25519Signature(key, rawIndex, sigRaw)
+}
+
+const maxOfficialRegistryCacheBytes int64 = 16 << 20
+
+func (m *Manager) saveVerifiedOfficialRegistryCache(srcURL, pubKey string, incoming *pluginsdk.RegistryIndex, rawIndex, sigRaw []byte) {
+	cachePath := m.officialRegistryCachePath(srcURL)
+	if cachePath == "" || len(rawIndex) == 0 || len(sigRaw) == 0 {
+		return
+	}
+	m.registryCacheMu.Lock()
+	defer m.registryCacheMu.Unlock()
+
+	// 并发防回退：若本地已存在合法验签且 updated_at 严格更新的磁盘缓存，不让较旧并发响应覆盖
+	if incoming != nil {
+		incomingTime := parseRegistryUpdatedAt(incoming.UpdatedAt)
+		if !incomingTime.IsZero() {
+			if existingIdx, ok := m.loadVerifiedOfficialDiskCache(srcURL, pubKey); ok {
+				existingTime := parseRegistryUpdatedAt(existingIdx.UpdatedAt)
+				if !existingTime.IsZero() && existingTime.After(incomingTime) {
+					return
+				}
+			}
+		}
+	}
+
+	cacheDir := filepath.Dir(cachePath)
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		m.logHost("WARN", "plugin", "创建官方插件索引缓存目录失败", map[string]any{"error": err.Error()})
+		return
+	}
+	payload, err := json.Marshal(cachedRegistryEnvelope{
+		URL:      normalizeRegistryURL(srcURL),
+		RawJSON:  rawIndex,
+		RawSig:   sigRaw,
+		CachedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return
+	}
+	tmpF, err := os.CreateTemp(cacheDir, ".official-cache-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmpF.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpF.Write(payload); err != nil {
+		_ = tmpF.Close()
+		return
+	}
+	if err := tmpF.Close(); err != nil {
+		return
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		m.logHost("WARN", "plugin", "写入官方插件索引本地缓存失败", map[string]any{"error": err.Error()})
+		return
+	}
+	cleanupTmp = false
+}
+
+func parseRegistryUpdatedAt(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+func (m *Manager) loadVerifiedOfficialDiskCache(srcURL, pubKey string) (*pluginsdk.RegistryIndex, bool) {
+	cachePath := m.officialRegistryCachePath(srcURL)
+	if cachePath == "" {
+		return nil, false
+	}
+	st, err := os.Lstat(cachePath)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxOfficialRegistryCacheBytes {
+		return nil, false
+	}
+	f, err := os.Open(cachePath)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxOfficialRegistryCacheBytes+1))
+	if err != nil || len(raw) == 0 || int64(len(raw)) > maxOfficialRegistryCacheBytes {
+		return nil, false
+	}
+	var env cachedRegistryEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, false
+	}
+	if normalizeRegistryURL(env.URL) != normalizeRegistryURL(srcURL) || len(env.RawJSON) == 0 || len(env.RawSig) == 0 {
+		return nil, false
+	}
+	if err := m.verifyOfficialRegistrySignature(pubKey, env.RawJSON, env.RawSig); err != nil {
+		m.logHost("WARN", "plugin", "官方插件索引本地缓存验签失败，已忽略", map[string]any{"error": err.Error()})
+		return nil, false
+	}
+	var idx pluginsdk.RegistryIndex
+	if err := json.Unmarshal(env.RawJSON, &idx); err != nil {
+		return nil, false
+	}
+	return &idx, true
+}
+
+func (m *Manager) loadBestOfficialFallback(src RegistrySource, pubKey string, isDefaultOfficial bool) (*pluginsdk.RegistryIndex, string, bool) {
+	diskIdx, hasDisk := m.loadVerifiedOfficialDiskCache(src.URL, pubKey)
+
+	var builtinIdx *pluginsdk.RegistryIndex
+	hasBuiltin := false
+	if isDefaultOfficial && len(builtinOfficialRegistryJSON) > 0 && len(builtinOfficialRegistrySig) > 0 {
+		if err := m.verifyOfficialRegistrySignature(pubKey, builtinOfficialRegistryJSON, builtinOfficialRegistrySig); err == nil {
+			var parsed pluginsdk.RegistryIndex
+			if uErr := json.Unmarshal(builtinOfficialRegistryJSON, &parsed); uErr == nil {
+				builtinIdx = &parsed
+				hasBuiltin = true
+			}
+		}
+	}
+
+	if hasDisk && hasBuiltin {
+		diskTime := parseRegistryUpdatedAt(diskIdx.UpdatedAt)
+		builtinTime := parseRegistryUpdatedAt(builtinIdx.UpdatedAt)
+		if !builtinTime.IsZero() && (diskTime.IsZero() || builtinTime.After(diskTime)) {
+			return builtinIdx, "builtin_snapshot", true
+		}
+		return diskIdx, "disk_cache", true
+	}
+	if hasDisk {
+		return diskIdx, "disk_cache", true
+	}
+	if hasBuiltin {
+		return builtinIdx, "builtin_snapshot", true
+	}
+	return nil, "", false
+}
+
 func (m *Manager) fetchVerifiedRegistry(ctx context.Context, src RegistrySource, proxyPrefix string, verifiedMap map[string]pluginsdk.VerifiedPublisher) (*fetchedRegistry, error) {
-	isDefaultOfficial := (src.ID == officialRegistryID || src.Builtin) &&
+	isOfficial := src.ID == officialRegistryID || src.Builtin
+	isDefaultOfficial := isOfficial &&
 		normalizeRegistryURL(src.URL) == normalizeRegistryURL(DefaultOfficialRegistryURL)
 
-	usedBuiltinFallback := false
+	pubKey := strings.TrimSpace(src.PublicKey)
+	if pubKey == "" {
+		pubKey = strings.TrimSpace(m.cfg.OfficialPublicKey)
+	}
+
 	rawIndex, viaProxy, err := m.fetchRegistryBytes(ctx, src.URL, proxyPrefix)
 	if err != nil {
-		if isDefaultOfficial && len(builtinOfficialRegistryJSON) > 0 && len(builtinOfficialRegistrySig) > 0 {
-			rawIndex = builtinOfficialRegistryJSON
-			viaProxy = false
-			usedBuiltinFallback = true
-		} else {
-			return nil, fmt.Errorf("拉取插件源 %s 失败: %w", src.ID, err)
+		if isOfficial {
+			if fallbackIdx, fallbackSrc, ok := m.loadBestOfficialFallback(src, pubKey, isDefaultOfficial); ok {
+				m.logHost("WARN", "plugin", "远端拉取官方插件索引失败，已回退本地验签快照", map[string]any{
+					"fallback_source": fallbackSrc,
+					"updated_at":      fallbackIdx.UpdatedAt,
+					"error":           err.Error(),
+				})
+				return &fetchedRegistry{
+					source:          src,
+					index:           fallbackIdx,
+					trustLevel:      pluginsdk.TrustLevelOfficial,
+					publisher:       "MoviePilot Official",
+					verified:        true,
+					fetchedViaProxy: false,
+				}, nil
+			}
 		}
+		return nil, fmt.Errorf("拉取插件源 %s 失败: %w", src.ID, err)
 	}
 
 	var idx pluginsdk.RegistryIndex
 	if err := json.Unmarshal(rawIndex, &idx); err != nil {
+		if isOfficial {
+			if fallbackIdx, fallbackSrc, ok := m.loadBestOfficialFallback(src, pubKey, isDefaultOfficial); ok {
+				m.logHost("WARN", "plugin", "远端官方插件索引响应非法 JSON（可能被代理或门户拦截），已回退本地验签快照", map[string]any{
+					"fallback_source": fallbackSrc,
+					"updated_at":      fallbackIdx.UpdatedAt,
+					"error":           err.Error(),
+				})
+				return &fetchedRegistry{
+					source:          src,
+					index:           fallbackIdx,
+					trustLevel:      pluginsdk.TrustLevelOfficial,
+					publisher:       "MoviePilot Official",
+					verified:        true,
+					fetchedViaProxy: false,
+				}, nil
+			}
+		}
 		return nil, fmt.Errorf("解析插件源 %s registry.json 失败: %w", src.ID, err)
 	}
 
@@ -706,45 +915,35 @@ func (m *Manager) fetchVerifiedRegistry(ctx context.Context, src RegistrySource,
 	}
 
 	// 判断是否需要 ed25519 验签（official 强制使用内置公钥，命中 verified_publishers 强制使用对应作者公钥）
-	if src.ID == officialRegistryID || src.Builtin {
-		var sigRaw []byte
-		if usedBuiltinFallback {
-			sigRaw = builtinOfficialRegistrySig
-		} else {
-			sigURL := src.URL + ".sig"
-			var sigViaProxy bool
-			var sigErr error
-			sigRaw, sigViaProxy, sigErr = m.fetchRegistryBytes(ctx, sigURL, proxyPrefix)
-			if sigErr != nil {
-				if isDefaultOfficial && len(builtinOfficialRegistryJSON) > 0 && len(builtinOfficialRegistrySig) > 0 {
-					rawIndex = builtinOfficialRegistryJSON
-					sigRaw = builtinOfficialRegistrySig
-					var fallbackIdx pluginsdk.RegistryIndex
-					if uErr := json.Unmarshal(rawIndex, &fallbackIdx); uErr != nil {
-						return nil, fmt.Errorf("解析内置官方插件源快照失败: %w", uErr)
-					}
-					res.index = &fallbackIdx
-					res.fetchedViaProxy = false
-				} else {
-					return nil, fmt.Errorf("官方源缺少签名文件 registry.json.sig: %w", sigErr)
-				}
-			} else if sigViaProxy {
-				res.fetchedViaProxy = true
+	if isOfficial {
+		sigURL := src.URL + ".sig"
+		sigRaw, sigViaProxy, sigErr := m.fetchRegistryBytes(ctx, sigURL, proxyPrefix)
+		if sigErr != nil {
+			if fallbackIdx, fallbackSrc, ok := m.loadBestOfficialFallback(src, pubKey, isDefaultOfficial); ok {
+				m.logHost("WARN", "plugin", "远端拉取官方插件索引签名失败，已回退本地验签快照", map[string]any{
+					"fallback_source": fallbackSrc,
+					"updated_at":      fallbackIdx.UpdatedAt,
+					"error":           sigErr.Error(),
+				})
+				return &fetchedRegistry{
+					source:          src,
+					index:           fallbackIdx,
+					trustLevel:      pluginsdk.TrustLevelOfficial,
+					publisher:       "MoviePilot Official",
+					verified:        true,
+					fetchedViaProxy: false,
+				}, nil
 			}
+			return nil, fmt.Errorf("官方源缺少签名文件 registry.json.sig: %w", sigErr)
 		}
-		pubKey := strings.TrimSpace(src.PublicKey)
-		if pubKey == "" {
-			pubKey = strings.TrimSpace(m.cfg.OfficialPublicKey)
+		if sigViaProxy {
+			res.fetchedViaProxy = true
 		}
-		var verifyErr error
-		if pubKey == "" || strings.EqualFold(pubKey, OfficialRegistryPublicKeyHex) {
-			verifyErr = VerifyEd25519SignatureMulti(OfficialRegistryTrustedPublicKeys, rawIndex, sigRaw)
-		} else {
-			verifyErr = VerifyEd25519Signature(pubKey, rawIndex, sigRaw)
-		}
-		if verifyErr != nil {
+		if verifyErr := m.verifyOfficialRegistrySignature(pubKey, rawIndex, sigRaw); verifyErr != nil {
 			return nil, fmt.Errorf("官方源签名校验失败: %w", verifyErr)
 		}
+		// 仅在远端索引与签名均验签通过后，原子落盘持久化缓存，确保离线/受限网络优先回退最新已验签索引
+		m.saveVerifiedOfficialRegistryCache(src.URL, pubKey, &idx, rawIndex, sigRaw)
 		res.trustLevel = pluginsdk.TrustLevelOfficial
 		res.publisher = "MoviePilot Official"
 		res.verified = true
@@ -2011,6 +2210,17 @@ func copyOrMoveDir(src, dst string) error {
 }
 
 func copyDirRecursive(src, dst string) error {
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("安全策略禁止拷贝符号链接插件目录: %q", src)
+	}
+	if !srcInfo.IsDir() {
+		return fmt.Errorf("源插件路径不是目录: %q", src)
+	}
+
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -2019,23 +2229,46 @@ func copyDirRecursive(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dst, rel)
-		info, err := d.Info()
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("安全策略禁止插件目录路径穿越: %q", rel)
+		}
+		// 显式通过 os.Lstat 拦截所有符号链接（含目录符号链接与文件符号链接），防逃逸读取或覆写宿主机文件
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("安全策略禁止插件目录包含符号链接: %q", rel)
+		}
+		linfo, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			return os.MkdirAll(target, info.Mode()&0o755|0o700)
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("安全策略禁止插件目录包含符号链接: %q", rel)
+		}
+		target := filepath.Join(dst, rel)
+		if linfo.IsDir() {
+			return os.MkdirAll(target, linfo.Mode()&0o755|0o700)
+		}
+		if !linfo.Mode().IsRegular() {
+			return fmt.Errorf("安全策略禁止插件目录包含非常规文件: %q", rel)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
+		}
+		if tinfo, tErr := os.Lstat(target); tErr == nil && tinfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("安全策略禁止向符号链接目标写入文件: %q", rel)
 		}
 		inF, err := os.Open(p)
 		if err != nil {
 			return err
 		}
 		defer inF.Close()
-		outF, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode()&0o755)
+		finfo, err := inF.Stat()
+		if err != nil {
+			return err
+		}
+		if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+			return fmt.Errorf("安全策略拦截插件目录文件在拷贝期间被替换: %q", rel)
+		}
+		outF, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, linfo.Mode()&0o755)
 		if err != nil {
 			return err
 		}

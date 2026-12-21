@@ -163,6 +163,7 @@ func TestWorkflowActionsSanitizePreserveAndLexTokens(t *testing.T) {
 				},
 			},
 			map[string]any{
+				"id":   "act-2",
 				"type": "FallbackIndexAction",
 				"data": map[string]any{
 					"secret": "******",

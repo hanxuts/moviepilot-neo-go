@@ -263,6 +263,7 @@ describe('FileInfoDrawer', () => {
       onScrape: vi.fn(),
       onRecognize: vi.fn(),
       onRename: vi.fn(),
+      onMove: vi.fn(),
       onDownload: vi.fn(),
       onDelete: vi.fn(),
     }
@@ -292,6 +293,7 @@ describe('FileInfoDrawer', () => {
     click(/^刮削$/)
     click(/识别媒体/)
     click(/重命名/)
+    click(/移动到/)
     click(/下载文件/)
     click(/删除/)
     await waitFor(() => {
@@ -575,5 +577,257 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
     const autoRootSeg = await screen.findByText('自动根目录')
     expect(autoRootSeg.className).toContain('not-italic')
     expect(autoRootSeg.className.split(/\s+/)).not.toContain('italic')
+  })
+
+  it('Phase 4/5：本地存储未配置默认目录但 Directories 已有本地媒体目录时，首次自动定位首个媒体根路径且面包屑可回退 /', async () => {
+    apiGetMock.mockImplementation(async (path: string) => {
+      if (path === 'system/setting/public/Storages') return { data: { value: [] } }
+      if (path === 'system/setting/Directories') {
+        return {
+          data: {
+            value: [
+              {
+                name: '剧集库',
+                storage: 'local',
+                download_path: '/downloads/tv',
+                library_storage: 'local',
+                library_path: '/media/TV',
+              },
+            ],
+          },
+        }
+      }
+      if (path.startsWith('user/config/')) return {}
+      if (path === 'storage/usage/u115') return { configured: false }
+      return null
+    })
+    apiPostMock.mockImplementation(async (path: string, payload?: { path?: string }) => {
+      if (path === 'storage/list') {
+        if (payload?.path === '/media/TV') {
+          return [{ storage: 'local', type: 'dir', name: 'Season 1', path: '/media/TV/Season 1' }]
+        }
+        return FILE_ITEMS
+      }
+      return { success: true }
+    })
+
+    renderPage()
+
+    // 自动定位到首个本地媒体库根路径 /media/TV
+    expect(await screen.findByRole('button', { name: 'Season 1' })).toBeInTheDocument()
+    expect(apiPostMock).toHaveBeenCalledWith(
+      'storage/list',
+      expect.objectContaining({ storage: 'local', path: '/media/TV' }),
+    )
+
+    // 点击面包屑根目录按钮可随时回退 `/` 浏览，不会被再次拉回
+    const rootBreadcrumbBtn = screen.getByRole('button', { name: '根目录' })
+    fireEvent.click(rootBreadcrumbBtn)
+    expect(await screen.findByRole('button', { name: 'Demo.2024.1080p.mkv' })).toBeInTheDocument()
+  })
+})
+
+describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回收站删除文案', () => {
+  it('行内单选移动：打开锁定当前存储的目录选择器并调用 storage/move', async () => {
+    apiPostMock.mockImplementation(async (path: string, payload?: { path?: string }) => {
+      if (path === 'storage/list') {
+        if (payload?.path === '/') return FILE_ITEMS
+        if (payload?.path === '/Movies') return []
+        return []
+      }
+      if (path === 'storage/move') {
+        return {
+          success: true,
+          message: '移动成功',
+          total: 1,
+          succeeded: 1,
+          skipped: 0,
+          failed: 0,
+          results: [{ name: 'Demo.2024.1080p.mkv', path: '/Demo.2024.1080p.mkv', status: 'moved', new_path: '/Movies/Demo.2024.1080p.mkv' }],
+        }
+      }
+      return { success: true }
+    })
+
+    renderPage()
+    await screen.findByRole('button', { name: 'Demo.2024.1080p.mkv' })
+
+    // 桌面行内「移动」按钮触发目录选择器
+    fireEvent.click(screen.getByRole('button', { name: '移动 Demo.2024.1080p.mkv' }))
+    const picker = await screen.findByRole('dialog', { name: /移动「Demo.2024.1080p.mkv」/ })
+    expect(within(picker).getByText(/不支持跨存储移动/)).toBeInTheDocument()
+
+    // 单击选中目标目录 Movies 并确认
+    fireEvent.click(await within(picker).findByRole('button', { name: '选择目录 Movies' }))
+    fireEvent.click(within(picker).getByRole('button', { name: '选择此目录' }))
+
+    await waitFor(() => {
+      expect(apiPostMock).toHaveBeenCalledWith(
+        'storage/move',
+        expect.objectContaining({
+          storage: 'local',
+          target_path: '/Movies',
+          on_conflict: 'error',
+          items: [expect.objectContaining({ path: '/Demo.2024.1080p.mkv', name: 'Demo.2024.1080p.mkv' })],
+        }),
+      )
+    })
+  })
+
+  it('批量移动遇 409 同名冲突展示冲突清单，并支持「跳过冲突项继续移动其余 N 项」展示逐项明细', async () => {
+    const batchItems: FileItem[] = [
+      { storage: 'u115', type: 'dir', name: 'Archive', path: '/Archive', fileid: '300' },
+      { storage: 'u115', type: 'file', name: 'alpha.mkv', path: '/alpha.mkv', fileid: '201', size: 1024 },
+      { storage: 'u115', type: 'file', name: 'beta.mkv', path: '/beta.mkv', fileid: '202', size: 2048 },
+    ]
+    apiPostMock.mockImplementation(async (path: string, payload?: { path?: string; on_conflict?: string }) => {
+      if (path === 'storage/list') {
+        return payload?.path === '/' ? batchItems : []
+      }
+      if (path === 'storage/move') {
+        if (payload?.on_conflict === 'error') {
+          const err = Object.assign(new Error('目标目录已存在 1 个同名项（alpha.mkv），已取消移动'), {
+            status: 409,
+            payload: {
+              success: false,
+              message: '目标目录已存在 1 个同名项（alpha.mkv），已取消移动',
+              conflicts: ['alpha.mkv'],
+              total: 2,
+              succeeded: 0,
+              skipped: 0,
+              failed: 1,
+              results: [{ name: 'alpha.mkv', path: '/alpha.mkv', status: 'conflict', reason: '目标目录已存在同名项: alpha.mkv' }],
+            },
+          })
+          throw err
+        }
+        return {
+          success: true,
+          message: '已移动 1 项，跳过 1 项',
+          total: 2,
+          succeeded: 1,
+          skipped: 1,
+          failed: 0,
+          results: [
+            { name: 'alpha.mkv', path: '/alpha.mkv', status: 'skipped', reason: '目标目录已存在同名项（已跳过）' },
+            { name: 'beta.mkv', path: '/beta.mkv', status: 'moved', new_path: '/Archive/beta.mkv' },
+          ],
+        }
+      }
+      return { success: true }
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/files?storage=u115&path=%2F']}>
+          <FilesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByRole('button', { name: 'alpha.mkv' })
+    fireEvent.click(screen.getByRole('button', { name: /多选/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 alpha.mkv' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 beta.mkv' }))
+
+    // 桌面端与移动端多选栏均呈现「移动」按钮
+    const moveBtns = screen.getAllByRole('button', { name: /^移动$/ })
+    expect(moveBtns.length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(moveBtns[0])
+
+    const picker = await screen.findByRole('dialog', { name: '移动所选 2 项' })
+    fireEvent.click(await within(picker).findByRole('button', { name: '选择目录 Archive' }))
+    fireEvent.click(within(picker).getByRole('button', { name: '选择此目录' }))
+
+    // 弹出 409 同名冲突决策弹窗，展示冲突清单与跳过续移按钮
+    const conflictDlg = await screen.findByRole('alertdialog')
+    expect(within(conflictDlg).getByText('目标目录存在同名冲突')).toBeInTheDocument()
+    const conflictList = within(conflictDlg).getByRole('list', { name: '同名冲突项' })
+    expect(within(conflictList).getByText('alpha.mkv')).toBeInTheDocument()
+
+    const skipBtn = within(conflictDlg).getByRole('button', { name: '跳过冲突项继续移动其余 1 项' })
+    fireEvent.click(skipBtn)
+
+    await waitFor(() => {
+      expect(apiPostMock).toHaveBeenCalledWith(
+        'storage/move',
+        expect.objectContaining({
+          storage: 'u115',
+          target_path: '/Archive',
+          on_conflict: 'skip',
+        }),
+      )
+    })
+
+    // 展示逐项移动结果明细弹窗
+    const resultDlg = await screen.findByRole('dialog', { name: '移动任务结果' })
+    expect(within(resultDlg).getByText('目标目录已存在同名项（已跳过）')).toBeInTheDocument()
+    expect(within(resultDlg).getByText('已移动')).toBeInTheDocument()
+  })
+
+  it('重命名返回 409 同名冲突时在弹窗内联提示原因', async () => {
+    apiPostMock.mockImplementation(async (path: string, payload?: { path?: string }) => {
+      if (path === 'storage/list') return payload?.path === '/' ? FILE_ITEMS : []
+      if (path === 'storage/rename') {
+        throw Object.assign(new Error('目标已存在，禁止覆盖: Movies'), { status: 409 })
+      }
+      return { success: true }
+    })
+
+    renderPage()
+    await screen.findByRole('button', { name: 'Demo.2024.1080p.mkv' })
+    fireEvent.click(screen.getByRole('button', { name: '重命名 Demo.2024.1080p.mkv' }))
+    const dlg = await screen.findByRole('dialog', { name: '重命名' })
+    fireEvent.change(within(dlg).getByLabelText('新名称'), { target: { value: 'Movies' } })
+    fireEvent.click(within(dlg).getByRole('button', { name: '确认重命名' }))
+
+    const alertEl = await within(dlg).findByRole('alert')
+    expect(alertEl).toHaveTextContent('目标已存在，禁止覆盖: Movies')
+  })
+
+  it('删除确认弹窗区分网盘移入回收站 vs 本地永久删除，且含目录时醒目提示文件夹风险', async () => {
+    const cloudItems: FileItem[] = [
+      { storage: 'u115', type: 'dir', name: 'Season 1', path: '/Season 1', fileid: '501' },
+      { storage: 'u115', type: 'file', name: 'ep01.mkv', path: '/ep01.mkv', fileid: '502', size: 1024 },
+    ]
+    apiPostMock.mockImplementation(async (path: string, payload?: { storage?: string; path?: string }) => {
+      if (path === 'storage/list') {
+        return payload?.storage === 'u115' ? cloudItems : FILE_ITEMS
+      }
+      return { success: true }
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/files?storage=u115&path=%2F']}>
+          <FilesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await screen.findByRole('button', { name: 'Season 1' })
+    fireEvent.click(screen.getByRole('button', { name: /多选/ }))
+    fireEvent.click(screen.getByRole('button', { name: '全选' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /删除/ })[0])
+
+    const cloudDlg = await screen.findByRole('alertdialog')
+    expect(within(cloudDlg).getByText(/移入网盘回收站（可在网盘回收站恢复）/)).toBeInTheDocument()
+    expect(within(cloudDlg).getByText(/所选包含/)).toBeInTheDocument()
+    expect(within(cloudDlg).getByRole('button', { name: '移入回收站 (2 项)' })).toBeInTheDocument()
+    expect(within(cloudDlg).queryByText(/无法恢复/)).toBeNull()
+    unmount()
+
+    // 本地存储明确提示永久删除且无法恢复
+    renderPage()
+    await screen.findByRole('button', { name: 'Movies' })
+    fireEvent.click(screen.getByRole('button', { name: /多选/ }))
+    fireEvent.click(screen.getByRole('button', { name: '全选' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /删除/ })[0])
+
+    const localDlg = await screen.findByRole('alertdialog')
+    expect(within(localDlg).getByText(/永久删除所选内容（含文件夹及子项），无法恢复/)).toBeInTheDocument()
+    expect(within(localDlg).getByRole('button', { name: '永久删除 2 项' })).toBeInTheDocument()
   })
 })

@@ -12,6 +12,7 @@ import (
 // nonSPAPrefixes 定义严禁回退到 SPA index.html 的后端保留路径前缀。
 var nonSPAPrefixes = []string{
 	"/api/",
+	"/openapi.json",
 	"/redirect",
 	"/emby",
 	"/Videos/",

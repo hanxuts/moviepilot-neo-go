@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -353,16 +355,80 @@ func TestUploadDoesNotRetryOnErrNotExist(t *testing.T) {
 	}
 }
 
-// TestDownloaderAdapterCancelInvokesOnDownloadCanceled 验证下载适配器在 CancelDownload 时会先回调通知
-// 上层静默取消关联的延迟上传任务。
+// TestDownloaderAdapterCancelInvokesOnDownloadCanceled 验证下载适配器在 CancelDownload 时严格先确认下载器删种成功，
+// 再回调通知上层静默取消关联的延迟上传任务；下载器离线或删种失败时绝不误杀关联后台任务。
 func TestDownloaderAdapterCancelInvokesOnDownloadCanceled(t *testing.T) {
-	adapter := NewDownloaderDispatcherAdapter(downloader.NewMultiManager(nil))
+	// 1. 下载器不存在（Get 失败）时必须返回错误且绝不触发 onDownloadCanceled
+	emptyAdapter := NewDownloaderDispatcherAdapter(downloader.NewMultiManager(nil))
+	var failedGotHash string
+	emptyAdapter.SetOnDownloadCanceled(func(hash string) {
+		failedGotHash = hash
+	})
+	if err := emptyAdapter.CancelDownload(context.Background(), "Main", "abc123def456", true); err == nil {
+		t.Fatalf("下载器不存在时 CancelDownload 应返回错误")
+	}
+	if failedGotHash != "" {
+		t.Fatalf("下载器删种失败时绝不应触发 onDownloadCanceled 回调，实际 gotHash=%q", failedGotHash)
+	}
+
+	// 2. 下载器 RemoveTorrents 返回失败时同样绝不触发 onDownloadCanceled
+	var order []string
+	var failDelete atomic.Bool
+	failDelete.Store(true)
+	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+		case "/api/v2/torrents/delete":
+			order = append(order, "remove_torrent")
+			if failDelete.Load() {
+				http.Error(w, "delete failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer qbSrv.Close()
+
+	cfg := downloader.InstanceConfig{
+		Name: "Main", Type: downloader.TypeQBittorrent, Host: qbSrv.URL,
+		Username: "admin", Password: "pwd", Default: true, Enabled: true,
+	}
+	cli, err := downloader.NewQBittorrentClient(cfg, qbSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := downloader.NewMultiManager(nil)
+	mgr.RegisterDriver(cfg, cli)
+
+	adapter := NewDownloaderDispatcherAdapter(mgr)
 	var gotHash string
 	adapter.SetOnDownloadCanceled(func(hash string) {
+		order = append(order, "on_canceled:"+hash)
 		gotHash = hash
 	})
-	_ = adapter.CancelDownload(context.Background(), "Main", "abc123def456", true)
+	if err := adapter.CancelDownload(context.Background(), "Main", "abc123def456", true); err == nil {
+		t.Fatalf("下载器删种返回 500 时 CancelDownload 应返回错误")
+	}
+	if gotHash != "" {
+		t.Fatalf("下载器删种失败时绝不应触发 onDownloadCanceled，实际 gotHash=%q", gotHash)
+	}
+
+	// 3. 下载器 RemoveTorrents 成功后，按「先删下载器旧种 -> 再触发 onDownloadCanceled」顺序执行
+	order = nil
+	failDelete.Store(false)
+	if err := adapter.CancelDownload(context.Background(), "Main", "abc123def456", true); err != nil {
+		t.Fatalf("CancelDownload 应成功，实际 err=%v", err)
+	}
 	if gotHash != "abc123def456" {
-		t.Fatalf("期望 CancelDownload 先触发 onDownloadCanceled 回调，实际 gotHash=%q", gotHash)
+		t.Fatalf("期望 CancelDownload 成功后触发 onDownloadCanceled 回调，实际 gotHash=%q", gotHash)
+	}
+	if len(order) != 2 || order[0] != "remove_torrent" || order[1] != "on_canceled:abc123def456" {
+		t.Fatalf("期望先删下载器旧种再取消关联后台上传，实际顺序=%v", order)
 	}
 }

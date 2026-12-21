@@ -1727,30 +1727,50 @@ export default function SettingsPage() {
 
   const saveTslmSection = async (silentToast = false) => {
     const snap = currentSnapshot
+    const normalizedConfidence = Number(cfg.tslm_confidence) || 0.85
+    const normalizedTimeoutMs = Number(cfg.tslm_timeout_ms) || 1800
     const ok = await persistSettingKey(
       'ExtModelConfig',
       {
         mode: cfg.tslm_mode,
         endpoint: cfg.tslm_endpoint,
         token: cfg.tslm_token,
-        confidence_threshold: Number(cfg.tslm_confidence) || 0.85,
-        timeout_ms: Number(cfg.tslm_timeout_ms) || 1800,
+        confidence_threshold: normalizedConfidence,
+        timeout_ms: normalizedTimeoutMs,
       },
       silentToast ? '' : '外置识别模型（TSLM）配置已保存',
       silentToast ? undefined : 'sec-system-tslm',
     )
-    if (ok) commitBaselineSection('tslm', snap)
+    if (ok) {
+      setCfg(prev => ({
+        ...prev,
+        tslm_confidence: normalizedConfidence,
+        tslm_timeout_ms: normalizedTimeoutMs,
+      }))
+      commitBaselineSection('tslm', {
+        ...snap,
+        tslm_confidence: normalizedConfidence,
+        tslm_timeout_ms: normalizedTimeoutMs,
+      })
+    }
     return ok
   }
 
   const saveMediaServerDebounceSection = async (silentToast = false) => {
     const snap = currentSnapshot
+    const normalizedDebounce = Number(cfg.emby_refresh_debounce) || 30
     const ok = await persistEnvPatch(
-      { EMBY_REFRESH_DEBOUNCE_SEC: Number(cfg.emby_refresh_debounce) || 30 },
+      { EMBY_REFRESH_DEBOUNCE_SEC: normalizedDebounce },
       silentToast ? '' : '媒体服务器刷新防抖窗口已保存',
       silentToast ? undefined : 'sec-system-mediaservers',
     )
-    if (ok) commitBaselineSection('mediaservers', snap)
+    if (ok) {
+      setField('emby_refresh_debounce', normalizedDebounce)
+      commitBaselineSection('mediaservers', {
+        ...snap,
+        emby_refresh_debounce: normalizedDebounce,
+      })
+    }
     return ok
   }
 
@@ -1759,7 +1779,7 @@ export default function SettingsPage() {
     const snap = currentSnapshot
     if (!silentToast) setSavingSection('sec-dir-organize')
     try {
-      await Promise.all([
+      const results = await Promise.all([
         api.post('system/env', {
           SCRAP_SOURCE: cfg.scrap_source,
           MOVIE_RENAME_FORMAT: cfg.movie_rename_format,
@@ -1769,6 +1789,9 @@ export default function SettingsPage() {
         api.post('system/setting/MountedLocalDiskDeleteEmptyDirs', Boolean(cfg.mounted_delete_empty_dirs)),
         api.post('system/setting/TransferMediaInfoProbe', Boolean(cfg.transfer_mediainfo_probe)),
       ])
+      for (const res of results) {
+        assertApiSuccess(res, '保存刮削与重命名模板失败')
+      }
       commitBaselineSection('organize', snap)
       if (!silentToast) toast.success('刮削与重命名模板已保存并热生效')
       void queryClient.invalidateQueries({ queryKey: ['system', 'env'] })
@@ -1795,29 +1818,49 @@ export default function SettingsPage() {
     if (!silentToast) setSavingSection('sec-search-basic')
     try {
       const sourceCsv = selectedSearchSources.join(',')
-      await Promise.all([
+      const normalizedTorrentTag = String(cfg.torrent_tag || '').trim()
+      const normalizedPages = Math.max(1, Number(cfg.search_resource_pages) || 1)
+      const normalizedExcludeTagsArr = String(cfg.transfer_exclude_tags || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+      const normalizedExcludeTags = normalizedExcludeTagsArr.join(',')
+      const normalizedTimeoutSec = Number(cfg.search_timeout_sec) || 25
+      const results = await Promise.all([
         api.post('system/env', {
           SEARCH_SOURCE: sourceCsv,
-          TORRENT_TAG: String(cfg.torrent_tag || '').trim(),
-          SEARCH_RESOURCE_PAGES: Math.max(1, Number(cfg.search_resource_pages) || 1),
+          TORRENT_TAG: normalizedTorrentTag,
+          SEARCH_RESOURCE_PAGES: normalizedPages,
           SEARCH_MULTIPLE_NAME: Boolean(cfg.search_multiple_name),
         }),
         api.post('system/setting/SEARCH_SOURCE', sourceCsv),
         api.post('system/setting/SearchFilterRuleGroups', searchFilterRuleGroups),
-        api.post(
-          'system/setting/TransferExcludeTags',
-          String(cfg.transfer_exclude_tags || '')
-            .split(',')
-            .map(s => s.trim())
-            .filter(Boolean),
-        ),
+        api.post('system/setting/TransferExcludeTags', normalizedExcludeTagsArr),
         api.post('system/setting/TorrentsPriority', torrentPriority),
         api.post('system/setting/SearchStrategy', {
           search_early_stop: Boolean(cfg.search_early_stop),
-          search_timeout_sec: Number(cfg.search_timeout_sec) || 25,
+          search_timeout_sec: normalizedTimeoutSec,
         }),
       ])
-      commitBaselineSection('search', snap)
+      for (const res of results) {
+        assertApiSuccess(res, '保存搜索与下载策略失败')
+      }
+      setCfg(prev => ({
+        ...prev,
+        search_source: sourceCsv,
+        torrent_tag: normalizedTorrentTag,
+        search_resource_pages: normalizedPages,
+        transfer_exclude_tags: normalizedExcludeTags,
+        search_timeout_sec: normalizedTimeoutSec,
+      }))
+      commitBaselineSection('search', {
+        ...snap,
+        search_source: sourceCsv,
+        torrent_tag: normalizedTorrentTag,
+        search_resource_pages: normalizedPages,
+        transfer_exclude_tags: normalizedExcludeTags,
+        search_timeout_sec: normalizedTimeoutSec,
+      })
       if (!silentToast) toast.success('搜索与下载策略已保存')
       void queryClient.invalidateQueries({ queryKey: ['system', 'env'] })
       void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
@@ -1844,16 +1887,19 @@ export default function SettingsPage() {
     try {
       const primarySubGroup = subscribeFilterRuleGroups[0] || cfg.default_sub_rule_group || ''
       const primaryBestGroup = bestVersionFilterRuleGroups[0] || cfg.best_version_rule_group || ''
+      const normalizedRssInterval = Number(cfg.subscribe_rss_interval) || 30
       const normalizedIntervalStr = normalizeSubscribeSearchIntervalValue(cfg.subscribe_search_interval) ?? '24'
       const normalizedInterval = Number(normalizedIntervalStr)
+      const normalizedConcurrency = Number(cfg.subscribe_search_concurrency) || 4
+      const normalizedTimeout = Number(cfg.subscribe_search_timeout) || 45
       const searchEnabled = normalizedInterval > 0
       // 先写 FilterSubscribeStrategy 再写 system/env，避免并发双写触发热更新读到旧策略产生竞态覆盖
-      await api.post('system/setting/FilterSubscribeStrategy', {
+      const strategyRes = await api.post('system/setting/FilterSubscribeStrategy', {
         subscribe_mode: cfg.subscribe_mode,
-        subscribe_rss_interval: Number(cfg.subscribe_rss_interval) || 30,
+        subscribe_rss_interval: normalizedRssInterval,
         subscribe_search_interval: normalizedInterval,
-        subscribe_search_concurrency: Number(cfg.subscribe_search_concurrency) || 4,
-        subscribe_search_timeout: Number(cfg.subscribe_search_timeout) || 45,
+        subscribe_search_concurrency: normalizedConcurrency,
+        subscribe_search_timeout: normalizedTimeout,
         default_sub_rule_group: primarySubGroup,
         best_version_rule_group: primaryBestGroup,
         subscribe_search_schedule: searchEnabled,
@@ -1861,21 +1907,37 @@ export default function SettingsPage() {
         subscribe_skip_existing_episodes: cfg.subscribe_skip_existing_episodes !== false,
         first_download_backfill: Boolean(cfg.first_download_backfill),
       })
-      await Promise.all([
+      assertApiSuccess(strategyRes, '保存订阅与洗版策略失败')
+      const batchResults = await Promise.all([
         api.post('system/env', {
           SUBSCRIBE_MODE: cfg.subscribe_mode,
-          SUBSCRIBE_RSS_INTERVAL: Number(cfg.subscribe_rss_interval) || 30,
+          SUBSCRIBE_RSS_INTERVAL: normalizedRssInterval,
           SUBSCRIBE_SEARCH_INTERVAL: normalizedInterval,
         }),
         api.post('system/setting/SubscribeFilterRuleGroups', subscribeFilterRuleGroups),
         api.post('system/setting/BestVersionFilterRuleGroups', bestVersionFilterRuleGroups),
         persistOpenEditAfterAddSubscribe(Boolean(cfg.subscribe_open_edit_after_add), queryClient),
       ])
-      setField('subscribe_search_interval', normalizedIntervalStr)
-      setField('subscribe_search_schedule', searchEnabled)
-      setField('default_sub_rule_group', primarySubGroup)
-      setField('best_version_rule_group', primaryBestGroup)
-      commitBaselineSection('subscribe', snap)
+      for (const res of batchResults) {
+        assertApiSuccess(res, '保存订阅与洗版策略失败')
+      }
+      setCfg(prev => ({
+        ...prev,
+        subscribe_rss_interval: normalizedRssInterval,
+        subscribe_search_interval: normalizedIntervalStr,
+        subscribe_search_schedule: searchEnabled,
+        subscribe_search_concurrency: normalizedConcurrency,
+        subscribe_search_timeout: normalizedTimeout,
+        default_sub_rule_group: primarySubGroup,
+        best_version_rule_group: primaryBestGroup,
+      }))
+      commitBaselineSection('subscribe', {
+        ...snap,
+        subscribe_rss_interval: normalizedRssInterval,
+        subscribe_search_interval: normalizedIntervalStr,
+        subscribe_search_concurrency: normalizedConcurrency,
+        subscribe_search_timeout: normalizedTimeout,
+      })
       if (!silentToast) toast.success('订阅与洗版策略已保存')
       void queryClient.invalidateQueries({ queryKey: ['system', 'env'] })
       void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
@@ -2179,6 +2241,7 @@ export default function SettingsPage() {
       return
     }
     const nextList = [...mediaServers]
+    const savedIndex = msModal.index >= 0 ? msModal.index : nextList.length
     if (msModal.index >= 0) {
       const prevId = mediaServers[msModal.index]?.id
       nextList[msModal.index] = prevId && !next.id ? { ...next, id: prevId } : next
@@ -2186,40 +2249,48 @@ export default function SettingsPage() {
       nextList.push(next)
     }
     setSavingSection('ms-modal')
+    let mediaServersSaved = false
     try {
       const res: any = await api.post('system/setting/MediaServers', nextList)
       if (res && typeof res === 'object' && res.success === false) {
         toast.error(res.message || `保存媒体服务器 ${next.name} 失败`)
         return
       }
+      // 主列表已持久化，立即同步本地状态与新增项索引，避免后续联动保存失败导致下次提交用旧快照覆写丢失实例
+      mediaServersSaved = true
+      setMediaServers(nextList)
+      setMsModal(prev => (prev.open && prev.index < 0 ? { ...prev, index: savedIndex } : prev))
+      void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
       if (extra?.syncDelete) {
         const sdRes: any = await api.post('cloud/sync-delete/config', {
           enabled: extra.syncDelete.enabled,
           mode: extra.syncDelete.mode,
         })
         if (sdRes && typeof sdRes === 'object' && sdRes.success === false) {
-          toast.error(sdRes.message || '保存 Emby 同步删除策略失败')
+          toast.error(`媒体服务器 ${next.name} 已保存，但${sdRes.message || '保存 Emby 同步删除策略失败'}`)
           return
         }
         void queryClient.invalidateQueries({ queryKey: ['cloud', 'sync-delete'] })
       }
       if (extra?.plexLocalRefresh !== undefined) {
-        await Promise.all([
+        const plexResults = await Promise.all([
           api.post('system/env', {
             PLEX_LOCAL_REFRESH: extra.plexLocalRefresh,
             plex_local_refresh: extra.plexLocalRefresh,
           }),
           api.post('system/setting/PlexPartialRefresh', extra.plexLocalRefresh),
         ])
+        for (const r of plexResults) {
+          assertApiSuccess(r, '保存 Plex 局部刷新配置失败')
+        }
         setField('plex_local_refresh', extra.plexLocalRefresh)
         void queryClient.invalidateQueries({ queryKey: ['system', 'env'] })
       }
-      setMediaServers(nextList)
       setMsModal({ open: false, index: -1, item: null })
       toast.success(`已保存媒体服务器 ${next.name}`)
-      void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `保存媒体服务器 ${next.name} 失败`)
+      const msg = err instanceof Error ? err.message : `保存媒体服务器 ${next.name} 失败`
+      toast.error(mediaServersSaved ? `媒体服务器 ${next.name} 已保存，但${msg}` : msg)
     } finally {
       setSavingSection(null)
     }
@@ -4641,7 +4712,7 @@ export default function SettingsPage() {
           >
             {(healthModulesQ.data || []).length === 0 ? (
               <div className="mp-well px-4 py-6 text-center text-xs text-[var(--fg-muted)]">
-                点击右上角「运行自检」开始检测系统连通性
+                点击「运行自检」开始检测系统连通性
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -4905,7 +4976,10 @@ export default function SettingsPage() {
                   nextCustom = Array.from(map.values())
                   tasks.push(api.post('system/setting/CustomFilterRules', nextCustom))
                 }
-                await Promise.all(tasks)
+                const importResults = await Promise.all(tasks)
+                for (const res of importResults) {
+                  assertApiSuccess(res, '导入过滤规则失败')
+                }
                 setFilterProfiles(nextProfiles)
                 setCustomRules(nextCustom)
                 setRuleShareModal(prev => ({ ...prev, open: false }))

@@ -214,13 +214,20 @@ type WriterConfig struct {
 	URLTemplate      string   // 可选自定义 STRM URL 模板（支持 {{filename}}/{{pick_code}}/{{path}}/{{storage}}/{{sig}}）
 	SigningSecret    string   // 可选 HMAC 签名密钥，留空不附加 sig
 	ServerName       string   // 可选默认刷新媒体服名称
-	AllowedStrmRoots []string // 允许写入与删除的合法 STRM 根目录列表（除 Projector.StrmRoot 外的映射目录）
-	ProtectedDirs    []string // 额外受保护敏感目录（如 Bootstrap.ConfigDir）
-	ProtectedFiles   []string // 额外受保护敏感文件（如 Bootstrap.DBSQLitePath）
-	Store            domain.StrmMetaStore
-	Refresher        domain.MediaServerRefresher
-	Publisher        domain.EventPublisher
-	Logger           *slog.Logger
+	AllowedStrmRoots      []string // 允许写入与删除的合法 STRM 根目录列表（除 Projector.StrmRoot 外的映射目录）
+	ProtectedBoundaryDirs []string // 额外受保护的空目录回收停止边界（如共享二级分类目录）
+	ProtectedDirs         []string // 额外受保护敏感目录（如 Bootstrap.ConfigDir）
+	ProtectedFiles        []string // 额外受保护敏感文件（如 Bootstrap.DBSQLitePath）
+	Store                 domain.StrmMetaStore
+	Refresher             domain.MediaServerRefresher
+	Publisher             domain.EventPublisher
+	OnBeforeSelfDelete    func(paths ...string)
+	Logger                *slog.Logger
+}
+
+// StrmRemoteFileIDStore 可选窄接口：供 WriteAtomic 写入新路径前检索同 (storage_slug, remote_file_id) 的旧路径记录并自动收敛。
+type StrmRemoteFileIDStore interface {
+	ListStrmsByRemoteFileID(ctx context.Context, storageSlug, remoteFileID string) ([]domain.StrmRecord, error)
 }
 
 // WriteInput 表示一次原子写 .strm 与落盘 strm_record 的输入参数。
@@ -364,6 +371,28 @@ func (w *Writer) SetLogger(l *slog.Logger) {
 	}
 }
 
+// SetOnBeforeSelfDelete 注入 MP 内部自删 .strm / 空目录前的抑制登记回调（由 L4 装配 SelfDeleteSuppressor.Record）。
+func (w *Writer) SetOnBeforeSelfDelete(fn func(paths ...string)) {
+	if w != nil {
+		w.mu.Lock()
+		w.cfg.OnBeforeSelfDelete = fn
+		w.mu.Unlock()
+	}
+}
+
+// RecordSelfDelete 触发内部自删抑制登记（供 Auditor 等内部清理路径在清理前调用）。
+func (w *Writer) RecordSelfDelete(paths ...string) {
+	if w == nil || len(paths) == 0 {
+		return
+	}
+	w.mu.RLock()
+	fn := w.cfg.OnBeforeSelfDelete
+	w.mu.RUnlock()
+	if fn != nil {
+		fn(paths...)
+	}
+}
+
 // UpdateConfig 线程安全热更新 STRM 投影器、完整可达 RedirectBaseURL 与自定义 URL 模板。
 func (w *Writer) UpdateConfig(projector domain.PathProjector, redirectBaseURL, urlTemplate string) {
 	if w == nil {
@@ -396,6 +425,86 @@ func (w *Writer) SetPathGuard(allowedRoots, protectedDirs, protectedFiles []stri
 	w.cfg.ProtectedDirs = append([]string(nil), protectedDirs...)
 	w.cfg.ProtectedFiles = append([]string(nil), protectedFiles...)
 	w.mu.Unlock()
+}
+
+// EnsureAllowedStrmRoots 以并集方式追加新的允许 STRM 根目录并更新受保护路径护栏，
+// 严禁单目录临时生成任务缩小或覆写全局已有白名单（防止并发整理/同步任务被误判越界）。
+func (w *Writer) EnsureAllowedStrmRoots(extraRoots, protectedDirs, protectedFiles []string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	seen := make(map[string]struct{}, len(w.cfg.AllowedStrmRoots)+len(extraRoots))
+	merged := make([]string, 0, len(w.cfg.AllowedStrmRoots)+len(extraRoots))
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if _, exists := seen[clean]; exists {
+			return
+		}
+		seen[clean] = struct{}{}
+		merged = append(merged, clean)
+	}
+	for _, r := range w.cfg.AllowedStrmRoots {
+		add(r)
+	}
+	for _, r := range extraRoots {
+		add(r)
+	}
+	w.cfg.AllowedStrmRoots = merged
+	if len(protectedDirs) > 0 {
+		w.cfg.ProtectedDirs = append([]string(nil), protectedDirs...)
+	}
+	if len(protectedFiles) > 0 {
+		w.cfg.ProtectedFiles = append([]string(nil), protectedFiles...)
+	}
+	w.mu.Unlock()
+}
+
+// AllowedStrmRoots 返回当前生效的允许 STRM 根目录白名单快照。
+func (w *Writer) AllowedStrmRoots() []string {
+	if w == nil {
+		return nil
+	}
+	w.mu.RLock()
+	out := append([]string(nil), w.cfg.AllowedStrmRoots...)
+	w.mu.RUnlock()
+	return out
+}
+
+// URLTemplateSnapshot 返回当前全局生效的 RedirectBaseURL 与 URLTemplate 快照。
+func (w *Writer) URLTemplateSnapshot() (redirectBaseURL, urlTemplate string) {
+	if w == nil {
+		return "", ""
+	}
+	w.mu.RLock()
+	redirectBaseURL = w.cfg.RedirectBaseURL
+	urlTemplate = w.cfg.URLTemplate
+	w.mu.RUnlock()
+	return redirectBaseURL, urlTemplate
+}
+
+// SetProtectedBoundaryDirs 热更新空目录向上回收时的额外停止边界（如共享二级分类目录）。
+func (w *Writer) SetProtectedBoundaryDirs(dirs []string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.cfg.ProtectedBoundaryDirs = append([]string(nil), dirs...)
+	w.mu.Unlock()
+}
+
+func (c WriterConfig) effectiveProtectedBoundaryDirs() []string {
+	out := make([]string, 0, len(c.AllowedStrmRoots)+len(c.ProtectedBoundaryDirs)+1)
+	if r := strings.TrimSpace(c.Projector.StrmRoot); r != "" {
+		out = append(out, r)
+	}
+	out = append(out, c.AllowedStrmRoots...)
+	out = append(out, c.ProtectedBoundaryDirs...)
+	return out
 }
 
 // isSafeAllowedStrmSubtree 校验候选 STRM 根目录是否可安全豁免配置目录保护：
@@ -863,8 +972,12 @@ func extractOriginPrefix(rawURL string) string {
 // WriteAtomic 原子写入 .strm（tmp + fsync + rename）：
 // - 若目标文件已存在且内容完全一致（非 ForceOverwrite），直接跳过写入以保留 mtime，避免触发 Emby 无效重扫；
 // - 严格断言 cloud_path 绝非 HTTP URL；
-// - 同步更新 strm_record 并可选触发媒体服局部刷新与事件广播。
+// - 同步更新 strm_record 并自动收敛同 (storage_slug, remote_file_id) 的过期旧路径 .strm，再可选触发媒体服局部刷新与事件广播。
 func (w *Writer) WriteAtomic(ctx context.Context, in WriteInput) (*WriteResult, error) {
+	return w.writeAtomicInternal(ctx, in, "")
+}
+
+func (w *Writer) writeAtomicInternal(ctx context.Context, in WriteInput, skipConvergePath string) (*WriteResult, error) {
 	if in.MediaRelPath == "" {
 		return nil, domain.ErrInvalidMediaRelPath
 	}
@@ -928,6 +1041,35 @@ func (w *Writer) WriteAtomic(ctx context.Context, in WriteInput) (*WriteResult, 
 	slug := in.StorageSlug
 	if slug == "" {
 		slug = "u115"
+	}
+
+	// Issue #182/#184 防线 4：在 UpsertStrmRecord 淘汰同 (storage_slug, remote_file_id) 旧 DB 行之前，
+	// 先快照其旧 .strm 路径；待新路径安全落库后再走 SafeDeleteStrm（含自删抑制）清理旧盘面 .strm。
+	var staleOldStrmPaths []string
+	cleanSkip := ""
+	if strings.TrimSpace(skipConvergePath) != "" {
+		cleanSkip = filepath.Clean(strings.TrimSpace(skipConvergePath))
+	}
+	if cfg.Store != nil && !in.SkipDBWrite && strings.TrimSpace(in.RemoteFileID) != "" && strings.TrimSpace(in.ShareCode) == "" {
+		if remoteStore, ok := cfg.Store.(StrmRemoteFileIDStore); ok {
+			if existingRecs, lerr := remoteStore.ListStrmsByRemoteFileID(ctx, slug, in.RemoteFileID); lerr == nil && len(existingRecs) > 0 {
+				seenOld := make(map[string]struct{}, len(existingRecs))
+				for _, old := range existingRecs {
+					if strings.TrimSpace(old.ShareCode) != "" {
+						continue
+					}
+					oldPath := filepath.Clean(strings.TrimSpace(old.StrmPath))
+					if oldPath == "" || oldPath == "." || oldPath == strmPath || (cleanSkip != "" && oldPath == cleanSkip) {
+						continue
+					}
+					if _, dup := seenOld[oldPath]; dup {
+						continue
+					}
+					seenOld[oldPath] = struct{}{}
+					staleOldStrmPaths = append(staleOldStrmPaths, oldPath)
+				}
+			}
+		}
 	}
 
 	var rec *domain.StrmRecord
@@ -1015,6 +1157,14 @@ func (w *Writer) WriteAtomic(ctx context.Context, in WriteInput) (*WriteResult, 
 		return nil, err
 	}
 
+	// 新路径已成功写盘并落库，安全收敛同 (storage_slug, remote_file_id) 的旧路径 .strm（先登记自删抑制再删盘，不删伴生）
+	for _, oldPath := range staleOldStrmPaths {
+		if cerr := w.SafeDeleteStrm(ctx, oldPath); cerr != nil && !os.IsNotExist(cerr) && cfg.Logger != nil {
+			cfg.Logger.WarnContext(ctx, "收敛同 remote_file_id 旧 STRM 路径失败（旧 DB 行已淘汰）",
+				"old_strm_path", oldPath, "new_strm_path", strmPath, "remote_file_id", in.RemoteFileID, "error", cerr.Error())
+		}
+	}
+
 	if !unchanged {
 		if cfg.Logger != nil {
 			cfg.Logger.InfoContext(ctx, fmt.Sprintf("原子写入 STRM 完成：%s", filepath.Base(strmPath)),
@@ -1059,11 +1209,11 @@ func (w *Writer) NotifyWritten(ctx context.Context, rec *domain.StrmRecord, medi
 
 // MoveOrRenameStrm 在云盘文件重命名或移动后原子生成新 .strm，按需同步迁移同主干本地伴生字幕/NFO，再安全清理旧 .strm。
 func (w *Writer) MoveOrRenameStrm(ctx context.Context, oldStrmPath string, newIn WriteInput, followCompanions bool) (*WriteResult, error) {
-	res, err := w.WriteAtomic(ctx, newIn)
+	cleanOld := filepath.Clean(strings.TrimSpace(oldStrmPath))
+	res, err := w.writeAtomicInternal(ctx, newIn, cleanOld)
 	if err != nil {
 		return nil, err
 	}
-	cleanOld := filepath.Clean(strings.TrimSpace(oldStrmPath))
 	cleanNew := filepath.Clean(strings.TrimSpace(res.StrmPath))
 	if cleanOld == "" || cleanOld == "." || cleanOld == cleanNew {
 		return res, nil
@@ -1242,6 +1392,10 @@ func (w *Writer) SafeDeleteStrm(ctx context.Context, strmPath string) error {
 				prevMtime = st.ModTime()
 			}
 		}
+		// 防线 2：先登记内部自删抑制令牌，再执行 os.Remove，彻底阻断 Emby 实时监听回调 media_del 回环
+		if cfg.OnBeforeSelfDelete != nil {
+			cfg.OnBeforeSelfDelete(strmPath)
+		}
 		if err := os.Remove(strmPath); err != nil && !os.IsNotExist(err) {
 			if cfg.Logger != nil {
 				cfg.Logger.WarnContext(ctx, "删除 STRM 文件失败", "strm_path", strmPath, "error", err.Error())
@@ -1269,7 +1423,7 @@ func (w *Writer) SafeDeleteStrm(ctx context.Context, strmPath string) error {
 				return derr
 			}
 		}
-		cleanupEmptyParentDirs(filepath.Dir(strmPath), stopRoot)
+		cleanupEmptyParentDirs(filepath.Dir(strmPath), stopRoot, cfg.OnBeforeSelfDelete, cfg.effectiveProtectedBoundaryDirs())
 		return nil
 	}(); err != nil {
 		return err
@@ -1347,6 +1501,9 @@ func (w *Writer) SafeDeleteOrphanStrm(ctx context.Context, strmPath string, expe
 			}
 		}
 
+		if cfg.OnBeforeSelfDelete != nil {
+			cfg.OnBeforeSelfDelete(strmPath)
+		}
 		if rerr := os.Remove(strmPath); rerr != nil {
 			if os.IsNotExist(rerr) {
 				return nil
@@ -1356,7 +1513,7 @@ func (w *Writer) SafeDeleteOrphanStrm(ctx context.Context, strmPath string, expe
 			}
 			return rerr
 		}
-		cleanupEmptyParentDirs(filepath.Dir(strmPath), stopRoot)
+		cleanupEmptyParentDirs(filepath.Dir(strmPath), stopRoot, cfg.OnBeforeSelfDelete, cfg.effectiveProtectedBoundaryDirs())
 		deleted = true
 		return nil
 	}(); err != nil {
@@ -1385,13 +1542,98 @@ func (w *Writer) SafeDeleteOrphanStrm(ctx context.Context, strmPath string, expe
 	return true, nil
 }
 
-func cleanupEmptyParentDirs(dir, stopRoot string) {
+// defaultProtectedStrmTypeDirs 定义 STRM 根下严禁在空目录回收时被连带删除的共享一级类型目录名（小写匹配）。
+var defaultProtectedStrmTypeDirs = map[string]struct{}{
+	"电影":            {},
+	"电视剧":           {},
+	"动漫":            {},
+	"纪录片":           {},
+	"综艺":            {},
+	"儿童":            {},
+	"其他":            {},
+	"movies":        {},
+	"movie":         {},
+	"tv":            {},
+	"shows":         {},
+	"series":        {},
+	"anime":         {},
+	"documentaries": {},
+	"variety":       {},
+}
+
+func pathMatchesAnyBoundaryDir(cur string, boundaries []string) bool {
+	if len(boundaries) == 0 {
+		return false
+	}
+	curVariants := domain.NormalizePathVariants(cur)
+	if len(curVariants) == 0 {
+		return false
+	}
+	for _, b := range boundaries {
+		trimmed := strings.TrimSpace(b)
+		if trimmed == "" || domain.HasDotDotSegment(trimmed) {
+			continue
+		}
+		for _, bv := range domain.NormalizePathVariants(trimmed) {
+			bNorm := strings.ToLower(filepath.ToSlash(filepath.Clean(bv)))
+			for _, cv := range curVariants {
+				if strings.ToLower(filepath.ToSlash(filepath.Clean(cv))) == bNorm {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isProtectedStrmCategoryOrTypeDir(cur, cleanStop string, extraProtected []string) bool {
+	if pathMatchesAnyBoundaryDir(cur, extraProtected) {
+		return true
+	}
+	// 计算相对于 cleanStop（兼容符号链接变体）的相对路径，精准拦截一级类型目录与标准二级分类分区
+	stopVariants := domain.NormalizePathVariants(cleanStop)
+	curVariants := domain.NormalizePathVariants(cur)
+	for _, cv := range curVariants {
+		cleanC := filepath.Clean(cv)
+		for _, sv := range stopVariants {
+			cleanS := filepath.Clean(sv)
+			rel, err := filepath.Rel(cleanS, cleanC)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			relSlash := strings.Trim(filepath.ToSlash(rel), "/")
+			if relSlash == "" {
+				return true
+			}
+			lowRel := strings.ToLower(relSlash)
+			// 1. 直接一级子目录命中共享媒体类型目录名（如 电影 / 电视剧 / Movies / TV / Anime）
+			if !strings.Contains(lowRel, "/") {
+				if _, ok := defaultProtectedStrmTypeDirs[lowRel]; ok {
+					return true
+				}
+			}
+			// 2. 命中标准子库分类分区（如 电影/华语电影、电视剧/国产剧 等）
+			for _, part := range DefaultLibraryPartitions {
+				if strings.EqualFold(relSlash, strings.Trim(filepath.ToSlash(part), "/")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func cleanupEmptyParentDirs(dir, stopRoot string, onBeforeDelete func(paths ...string), extraProtected ...[]string) {
 	if strings.TrimSpace(stopRoot) == "" {
 		return
 	}
 	cleanStop := filepath.Clean(stopRoot)
 	if cleanStop == "" || cleanStop == "." || cleanStop == "/" {
 		return
+	}
+	var mergedExtra []string
+	for _, grp := range extraProtected {
+		mergedExtra = append(mergedExtra, grp...)
 	}
 	cur := filepath.Clean(dir)
 	for depth := 0; depth < 6; depth++ {
@@ -1401,9 +1643,15 @@ func cleanupEmptyParentDirs(dir, stopRoot string) {
 		if !domain.PathSameOrUnder(cur, cleanStop) || strings.EqualFold(filepath.Clean(cur), cleanStop) {
 			break
 		}
+		if isProtectedStrmCategoryOrTypeDir(cur, cleanStop, mergedExtra) {
+			break
+		}
 		entries, err := os.ReadDir(cur)
 		if err != nil || len(entries) > 0 {
 			break
+		}
+		if onBeforeDelete != nil {
+			onBeforeDelete(cur)
 		}
 		if err := os.Remove(cur); err != nil {
 			break
@@ -1432,9 +1680,10 @@ func atomicWriteFileOpts(dst string, data []byte, perm os.FileMode, mtime time.T
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	rnd := make([]byte, 6)
+	rnd := make([]byte, 8)
 	_, _ = rand.Read(rnd)
-	tmpPath := filepath.Join(dir, "."+filepath.Base(dst)+".tmp."+hex.EncodeToString(rnd))
+	// LOOP8-05：使用固定短临时名（与目标文件名长度完全解耦，28B），避免 238–240B 合法文件名触发 ENAMETOOLONG
+	tmpPath := filepath.Join(dir, ".mp-neo.tmp."+hex.EncodeToString(rnd))
 
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
@@ -1495,9 +1744,30 @@ func (w *Writer) RewriteExistingKeepMtime(ctx context.Context) (*RewriteStats, e
 		return nil, errors.New("strm: Writer 未初始化")
 	}
 	w.mu.RLock()
+	redirectBase := w.cfg.RedirectBaseURL
+	urlTemplate := w.cfg.URLTemplate
+	w.mu.RUnlock()
+	return w.RewriteExistingKeepMtimeWithTemplate(ctx, redirectBase, urlTemplate)
+}
+
+// RewriteExistingKeepMtimeWithTemplate 使用请求局部的 RedirectBaseURL 与 URLTemplate 副本重构存量 .strm URL，
+// 绝不修改 Writer 全局共享模板状态（杜绝 save_template=false 污染全局模板及并发请求互覆），
+// 并对每个目标 .strm 文件加持 lockPath 并发互斥保护。
+func (w *Writer) RewriteExistingKeepMtimeWithTemplate(ctx context.Context, overrideBaseURL, overrideTemplate string) (*RewriteStats, error) {
+	if w == nil {
+		return nil, errors.New("strm: Writer 未初始化")
+	}
+	w.mu.RLock()
 	store := w.cfg.Store
 	logger := w.cfg.Logger
+	localCfg := w.cfg
 	w.mu.RUnlock()
+	if strings.TrimSpace(overrideBaseURL) != "" {
+		localCfg.RedirectBaseURL = strings.TrimSpace(overrideBaseURL)
+	}
+	localCfg.URLTemplate = strings.TrimSpace(overrideTemplate)
+	renderWriter := Writer{cfg: localCfg}
+	allowedRoots := localCfg.effectiveStrmRoots()
 
 	lister, ok := store.(StrmRecordCursorLister)
 	if !ok || lister == nil {
@@ -1543,35 +1813,65 @@ func (w *Writer) RewriteExistingKeepMtime(ctx context.Context) (*RewriteStats, e
 						missing.Add(1)
 						continue
 					}
-					info, serr := os.Stat(p)
-					if serr != nil {
-						missing.Add(1)
-						continue
+					cleanTarget, verr := w.ValidateTargetPath(p)
+					if verr == nil && len(allowedRoots) > 0 {
+						cleanTarget, verr = domain.ValidatePathStrictlyUnderRoots(cleanTarget, allowedRoots...)
 					}
-					rel := domain.MediaRelPath(rec.MediaRelPath)
-					wantURL := w.BuildRedirectURL(WriteInput{
-						MediaRelPath:     rel,
-						TargetStrmPath:   p,
-						StorageSlug:      rec.StorageSlug,
-						RemoteFileID:     rec.RemoteFileID,
-						PickCode:         rec.PickCode,
-						ShareCode:        rec.ShareCode,
-						ShareReceiveCode: rec.ShareReceiveCode,
-						CloudPath:        rec.CloudPath,
-					})
-					wantBytes := []byte(wantURL + "\n")
-					if oldBytes, rerr := os.ReadFile(p); rerr == nil && bytes.Equal(oldBytes, wantBytes) {
-						unchanged.Add(1)
-						continue
-					}
-					if werr := atomicWriteFileKeepMtime(p, wantBytes, 0o644, info.ModTime()); werr != nil {
+					if verr != nil {
 						failed.Add(1)
 						errMu.Lock()
-						lastErr = fmt.Sprintf("%s: %v", p, werr)
+						lastErr = fmt.Sprintf("%s: %v", p, verr)
 						errMu.Unlock()
 						continue
 					}
-					updated.Add(1)
+					func(targetPath string, r domain.StrmRecord) {
+						unlockPath := w.lockPath(targetPath)
+						defer unlockPath()
+
+						info, serr := os.Lstat(targetPath)
+						if serr != nil {
+							if errors.Is(serr, os.ErrNotExist) {
+								missing.Add(1)
+								return
+							}
+							failed.Add(1)
+							errMu.Lock()
+							lastErr = fmt.Sprintf("%s: %v", targetPath, serr)
+							errMu.Unlock()
+							return
+						}
+						if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+							failed.Add(1)
+							errMu.Lock()
+							lastErr = fmt.Sprintf("%s: 拒绝重写软链接或非常规文件", targetPath)
+							errMu.Unlock()
+							return
+						}
+						rel := domain.MediaRelPath(r.MediaRelPath)
+						wantURL := renderWriter.BuildRedirectURL(WriteInput{
+							MediaRelPath:     rel,
+							TargetStrmPath:   targetPath,
+							StorageSlug:      r.StorageSlug,
+							RemoteFileID:     r.RemoteFileID,
+							PickCode:         r.PickCode,
+							ShareCode:        r.ShareCode,
+							ShareReceiveCode: r.ShareReceiveCode,
+							CloudPath:        r.CloudPath,
+						})
+						wantBytes := []byte(wantURL + "\n")
+						if oldBytes, rerr := os.ReadFile(targetPath); rerr == nil && bytes.Equal(oldBytes, wantBytes) {
+							unchanged.Add(1)
+							return
+						}
+						if werr := atomicWriteFileKeepMtime(targetPath, wantBytes, 0o644, info.ModTime()); werr != nil {
+							failed.Add(1)
+							errMu.Lock()
+							lastErr = fmt.Sprintf("%s: %v", targetPath, werr)
+							errMu.Unlock()
+							return
+						}
+						updated.Add(1)
+					}(cleanTarget, rec)
 				}
 			}()
 		}

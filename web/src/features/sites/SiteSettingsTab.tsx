@@ -26,6 +26,7 @@ import {
   useUnsavedGuard,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateSiteQueries } from '@/lib/api/queryInvalidation'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { SiteAuthStatus, SiteStatisticItem } from '@/lib/api/types'
 import { SiteAuthForm } from './SiteAuthForm'
@@ -321,7 +322,7 @@ export function SiteSettingsTab({
     },
     onSuccess: res => {
       toast.success(res?.message || '站点站内信巡检已完成')
-      void qc.invalidateQueries({ queryKey: ['sites', 'statistic'] })
+      void invalidateSiteQueries(qc, 'statistic')
     },
     onError: err => toast.error(err instanceof Error ? err.message : '巡检站点站内信失败，请稍后重试'),
   })
@@ -392,7 +393,7 @@ export function SiteSettingsTab({
     onSuccess: (_, domain) => {
       toast.success(domain ? `已解除 ${domain} 熔断` : '已解除全部站点熔断')
       if (!domain) setResetAllConfirmOpen(false)
-      void qc.invalidateQueries({ queryKey: ['sites', 'statistic'] })
+      void invalidateSiteQueries(qc, 'statistic')
     },
     onError: err => toast.error(err instanceof Error ? err.message : '解除站点熔断失败，请稍后重试'),
   })
@@ -642,7 +643,7 @@ export function SiteSettingsTab({
             )}
             <SiteAuthForm
               initialStatus={siteAuthQ.data ?? null}
-              fetchOnMount={!siteAuthQ.data}
+              fetchOnMount={false}
               showReverifyAction
               submitLabel="提交认证"
               submitVariant={!isDirty ? 'primary' : 'secondary'}

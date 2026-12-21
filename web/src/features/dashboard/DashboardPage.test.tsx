@@ -25,6 +25,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 import DashboardPage from './DashboardPage'
 import {
@@ -89,6 +90,7 @@ function mockHealthyDashboardApis() {
 describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () => {
   beforeEach(() => {
     localStorage.clear()
+    useAuthStore.setState({ token: null, user: null, hydrated: true })
     useUIStore.getState().resetBentoWidgets()
   })
 
@@ -1371,5 +1373,69 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     fireEvent.error(posterImg)
     expect(await screen.findByTestId('hero-library-placeholder')).toBeInTheDocument()
     expect(container.querySelectorAll('img')).toHaveLength(0)
+  })
+
+  it('Phase 4/5：未连接 115（且无移动云盘）且未启用 302 时合并为可关闭单行引导条；非超管首页零管理员请求', async () => {
+    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
+      if (url === 'dashboard/downloader') {
+        return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
+      }
+      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
+      if (url === 'dashboard/statistic') return { movie_count: 10, tv_count: 2, episode_count: 20, user_count: 1 }
+      if (url === 'storage/usage/u115') return { configured: false }
+      if (url === 'storage/usage/u139') return { configured: false }
+      if (url === 'cloud/guard') return { state: 'unconfigured' }
+      if (url === 'mediaproxy/metrics') return { enabled: false, requests_today: 0, redirect_hit_rate: 0, avg_latency_ms: 0 }
+      if (url === 'subscribe/') return []
+      if (url === 'subscribe/calendar') return []
+      if (url === 'download/') return []
+      if (url === 'site/statistic') return []
+      if (url === 'history/transfer') return { list: [] }
+      return []
+    }) as any)
+
+    const r1 = render(wrapQuery(<DashboardPage />))
+    const banner = await screen.findByTestId('dashboard-cloud-warp-banner')
+    expect(banner).toHaveTextContent('尚未连接网盘与 302 直链反代')
+    expect(screen.getByRole('link', { name: /前往云盘 \/ 302 设置/ })).toHaveAttribute('href', '/cloud')
+    expect(screen.queryByRole('heading', { name: '115 网盘' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: '302 直链反代' })).toBeNull()
+
+    // 点击收起引导条并持久化
+    fireEvent.click(screen.getByRole('button', { name: '收起云盘与 302 引导条' }))
+    expect(screen.queryByTestId('dashboard-cloud-warp-banner')).toBeNull()
+    expect(localStorage.getItem('mp-neo-dashboard-cloud-warp-banner-dismissed')).toBe('1')
+    r1.unmount()
+
+    // 非超管普通成员访问仪表板：跳过所有 RequireAdmin 接口，仅保留普通用户接口
+    vi.restoreAllMocks()
+    localStorage.clear()
+    useAuthStore.setState({
+      token: 'normal-tok',
+      user: { id: 2, name: 'member', nickname: '普通成员', is_superuser: false },
+      hydrated: true,
+    })
+    const memberGetSpy = vi.spyOn(api, 'get').mockResolvedValue([] as any)
+    render(wrapQuery(<DashboardPage />))
+    expect(await screen.findByRole('heading', { name: '仪表板' })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(memberGetSpy).toHaveBeenCalledWith('subscribe/')
+    })
+    const calledUrls = memberGetSpy.mock.calls.map(([u]) => String(u))
+    for (const adminPath of [
+      'dashboard/storage',
+      'dashboard/statistic',
+      'dashboard/downloader',
+      'storage/usage/u115',
+      'storage/usage/u139',
+      'cloud/guard',
+      'mediaproxy/metrics',
+      'download/',
+      'site/statistic',
+      'history/transfer',
+      'dashboard/schedule',
+    ]) {
+      expect(calledUrls).not.toContain(adminPath)
+    }
   })
 })

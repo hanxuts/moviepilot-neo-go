@@ -518,15 +518,50 @@ func ValidateRankedCandidates(candidates []RankedCandidate) error {
 // 热路径无锁读取预编译不可变快照，零 map/slice 深拷贝。
 func (e *Engine) EvaluateForMedia(_ context.Context, profileName string, mediaCtx domain.FilterMediaContext, parsed *domain.ParsedMedia, torrent *domain.TorrentInfo) (*domain.FilterDecision, error) {
 	snap := e.loadSnapshot()
-	preFilters, primary, err := snap.resolveProfilesForMedia(profileName, mediaCtx)
+	preFilters, primaries, err := snap.resolveProfilesForMedia(profileName, mediaCtx)
 	if err != nil {
 		return nil, err
 	}
-	dec, cfgErr := evaluateCompiledChainWithErr(preFilters, primary, parsed, torrent, snap.customRules)
+	dec, cfgErr := evaluateCompiledProfileChainWithErr(preFilters, primaries, parsed, torrent, snap.customRules)
 	if cfgErr != nil {
 		return &dec, cfgErr
 	}
 	return &dec, nil
+}
+
+// ResolveMediaScopeStats 解析指定规则组或媒体上下文实际生效的全部串联主规则组的组合总档位数、
+// 最大正向 L3 权重总和与有效洗版门槛，与 EvaluateForMedia 的多规则组串联口径严格保持一致。
+func (e *Engine) ResolveMediaScopeStats(profileName string, mediaCtx domain.FilterMediaContext) (tierCount int, maxPossibleL3 int, upgradeMinDelta int, ok bool) {
+	snap := e.loadSnapshot()
+	_, primaries, err := snap.resolveProfilesForMedia(profileName, mediaCtx)
+	if err != nil || len(primaries) == 0 {
+		return 0, 0, 0, false
+	}
+	const maxCombinedTiers = 10000
+	combinedTierCount := 1
+	totalMaxL3 := 0
+	resolvedDelta := 0
+	for _, p := range primaries {
+		if p == nil {
+			continue
+		}
+		tc := p.tierCount
+		if len(p.l2Tiers) == 0 || tc < 1 {
+			tc = 1
+		}
+		if combinedTierCount <= maxCombinedTiers/tc {
+			combinedTierCount *= tc
+		}
+		for _, w := range p.l3Weights {
+			if w.weight > 0 {
+				totalMaxL3 += w.weight
+			}
+		}
+		if resolvedDelta <= 0 && p.raw.UpgradeMinDelta > 0 {
+			resolvedDelta = p.raw.UpgradeMinDelta
+		}
+	}
+	return combinedTierCount, totalMaxL3, resolvedDelta, true
 }
 
 // EvaluatePK 先校验候选列表、inline 规则组正则/表达式及自定义规则引用合法性，通过后执行多候选 PK 对比评分。
@@ -689,7 +724,6 @@ var (
 	reFilterDTSHD     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(DTS-?HD(?:\s*MA)?|DTSHDMA|DTS[:\-]?X(?:MA)?)(?:$|[^A-Za-z])`)
 	reFilterFLAC      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(FLAC)(?:$|[^A-Za-z]|x[1-9](?:$|[^A-Za-z0-9]))`)
 	reFilterCNSub     = regexp.MustCompile(`(?i)[中国國繁简](?:/|\s|\\|\|)?[繁简英粤]|[英简繁](?:/|\s|\\|\|)?[中繁简]|繁體|简体|簡體|[中国國][字配]|国语|國語|中文|中字|简日|繁日|简繁|簡繁|繁体|(?:简|簡|繁|中|汉|漢|官译|官譯).{0,4}(?:内封|內封|内嵌|內嵌|双语|雙語)|(?:内封|內封|内嵌|內嵌).{0,4}(?:官译|官譯|中|简|簡|繁|双语|雙語)|(?:^|[^a-z0-9])(?:chs|cht|jpsc|jptc|big5|zh[-_]?(?:cn|tw|hans|hant))(?:$|[^a-z0-9])`)
-	reFilterSizeGB    = regexp.MustCompile(`(?i)\d\s*gb(?:$|[^a-z0-9])`)
 	reFilterMandarin  = regexp.MustCompile(`[国國][语語]配音|[国國]配|[国國][语語]`)
 	reFilterCantonese = regexp.MustCompile(`粤语配音|粤语|粵語配音|粵語|粤配|粵配`)
 	reFilter60FPS     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])60fps(?:$|[^A-Za-z0-9])|(?:\D|^)60帧`)

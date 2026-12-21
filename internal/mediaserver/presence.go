@@ -127,6 +127,31 @@ func isDefaultDerivativeVariantFile(rawPath string) bool {
 	return false
 }
 
+type mediaSourcePathItem struct {
+	Path string `json:"Path"`
+}
+
+// isEpisodeOnlyDerivativeVariant 判断单集条目的所有关联文件路径（顶层 Path 与 MediaSources[*].Path）
+// 是否全部属于 Pure/Plus/Special 等衍生变体；只要存在任意一条非衍生正片路径（或无路径信息），即返回 false 保留该集。
+func isEpisodeOnlyDerivativeVariant(primaryPath string, sources []mediaSourcePathItem) bool {
+	hasPath := false
+	if p := strings.TrimSpace(primaryPath); p != "" {
+		hasPath = true
+		if !isDerivativeVariantEpisodePath(p) {
+			return false
+		}
+	}
+	for _, src := range sources {
+		if p := strings.TrimSpace(src.Path); p != "" {
+			hasPath = true
+			if !isDerivativeVariantEpisodePath(p) {
+				return false
+			}
+		}
+	}
+	return hasPath
+}
+
 // GetSeriesSeasonEpisodes 实时查询 Emby/Jellyfin 指定剧集已入库的全部季与集号（自动跳过 Virtual 缺失占位集）。
 func (c *EmbyJellyfinClient) GetSeriesSeasonEpisodes(ctx context.Context, seriesID string) (map[int][]int, error) {
 	safeID, err := SanitizeItemID(seriesID)
@@ -141,15 +166,16 @@ func (c *EmbyJellyfinClient) GetSeriesSeasonEpisodes(ctx context.Context, series
 	q.Set("UserId", uid)
 	q.Set("IsMissing", "false")
 	q.Set("IsVirtualUnaired", "false")
-	q.Set("Fields", "Path")
+	q.Set("Fields", "Path,MediaSources")
 
 	var resp struct {
 		Items []struct {
-			ParentIndexNumber *int   `json:"ParentIndexNumber"`
-			IndexNumber       *int   `json:"IndexNumber"`
-			IndexNumberEnd    *int   `json:"IndexNumberEnd"`
-			LocationType      string `json:"LocationType"`
-			Path              string `json:"Path"`
+			ParentIndexNumber *int                  `json:"ParentIndexNumber"`
+			IndexNumber       *int                  `json:"IndexNumber"`
+			IndexNumberEnd    *int                  `json:"IndexNumberEnd"`
+			LocationType      string                `json:"LocationType"`
+			Path              string                `json:"Path"`
+			MediaSources      []mediaSourcePathItem `json:"MediaSources"`
 		} `json:"Items"`
 	}
 	if _, err := c.doJSON(ctx, http.MethodGet, "/Shows/"+safeID+"/Episodes", q, nil, &resp); err != nil {
@@ -158,7 +184,7 @@ func (c *EmbyJellyfinClient) GetSeriesSeasonEpisodes(ctx context.Context, series
 
 	seasonSets := make(map[int]map[int]struct{})
 	for _, ep := range resp.Items {
-		if isDerivativeVariantEpisodePath(ep.Path) {
+		if isEpisodeOnlyDerivativeVariant(ep.Path, ep.MediaSources) {
 			continue
 		}
 		addEpisodeToSeasonSets(seasonSets, ep.LocationType, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd)
@@ -577,20 +603,21 @@ func (c *EmbyJellyfinClient) getLibraryEpisodesBatch(ctx context.Context, parent
 		q.Set("IncludeItemTypes", "Episode")
 		q.Set("IsMissing", "false")
 		q.Set("IsVirtualUnaired", "false")
-		q.Set("Fields", "Path")
+		q.Set("Fields", "Path,MediaSources")
 		q.Set("StartIndex", strconv.Itoa(start))
 		q.Set("Limit", strconv.Itoa(batchPageSize))
 
 		var resp struct {
 			TotalRecordCount int `json:"TotalRecordCount"`
 			Items            []struct {
-				Type              string `json:"Type"`
-				SeriesID          string `json:"SeriesId"`
-				ParentIndexNumber *int   `json:"ParentIndexNumber"`
-				IndexNumber       *int   `json:"IndexNumber"`
-				IndexNumberEnd    *int   `json:"IndexNumberEnd"`
-				LocationType      string `json:"LocationType"`
-				Path              string `json:"Path"`
+				Type              string                `json:"Type"`
+				SeriesID          string                `json:"SeriesId"`
+				ParentIndexNumber *int                  `json:"ParentIndexNumber"`
+				IndexNumber       *int                  `json:"IndexNumber"`
+				IndexNumberEnd    *int                  `json:"IndexNumberEnd"`
+				LocationType      string                `json:"LocationType"`
+				Path              string                `json:"Path"`
+				MediaSources      []mediaSourcePathItem `json:"MediaSources"`
 			} `json:"Items"`
 		}
 		if _, derr := c.doJSON(ctx, http.MethodGet, "/Users/"+uid+"/Items", q, nil, &resp); derr != nil {
@@ -620,7 +647,7 @@ func (c *EmbyJellyfinClient) getLibraryEpisodesBatch(ctx context.Context, parent
 				sets = make(map[int]map[int]struct{})
 				seasonSetsBySeries[sid] = sets
 			}
-			if isDerivativeVariantEpisodePath(ep.Path) {
+			if isEpisodeOnlyDerivativeVariant(ep.Path, ep.MediaSources) {
 				continue
 			}
 			addEpisodeToSeasonSets(sets, ep.LocationType, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd)
@@ -660,16 +687,23 @@ func (m *Manager) FindMediaPresence(
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	failedSet := make(map[string]struct{})
 	for _, cli := range clients {
 		finder, ok := cli.(MediaPresenceFinder)
 		if !ok {
 			continue
 		}
+		srvName := strings.TrimSpace(cli.Config().Name)
 		wg.Add(1)
-		go func(f MediaPresenceFinder) {
+		go func(f MediaPresenceFinder, name string) {
 			defer wg.Done()
 			p, err := f.FindMediaPresence(ctx, mtype, tmdbID, imdbID, title, year)
 			if err != nil {
+				if name != "" {
+					mu.Lock()
+					failedSet[name] = struct{}{}
+					mu.Unlock()
+				}
 				return
 			}
 			mu.Lock()
@@ -682,9 +716,16 @@ func (m *Manager) FindMediaPresence(
 			mergeSeasonEpisodesMap(out.SeasonEpisodes, p.SeasonEpisodes)
 			out.MatchedItems = append(out.MatchedItems, p.MatchedItems...)
 			mu.Unlock()
-		}(finder)
+		}(finder, srvName)
 	}
 	wg.Wait()
+	if len(failedSet) > 0 {
+		out.FailedServers = make([]string, 0, len(failedSet))
+		for name := range failedSet {
+			out.FailedServers = append(out.FailedServers, name)
+		}
+		sort.Strings(out.FailedServers)
+	}
 	return out
 }
 

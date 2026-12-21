@@ -34,6 +34,7 @@ type SentinelStatus struct {
 
 type siteHealthState struct {
 	consecutiveFails  int
+	lastFailAt        time.Time
 	circuitUntil      *time.Time
 	lastError         string
 	authFailed        bool
@@ -41,6 +42,17 @@ type siteHealthState struct {
 	halfOpenInFlight  bool
 	halfOpenStartedAt *time.Time
 	halfOpenPending   bool
+}
+
+// isFailCountDecayedLocked 判断未处于熔断/半开状态的非鉴权失败计数是否已超过滑窗冷却期而应衰减清零。
+func (s *SiteHealthSentinel) isFailCountDecayedLocked(st *siteHealthState, now time.Time) bool {
+	if st == nil || st.authFailed || st.consecutiveFails <= 0 || st.lastFailAt.IsZero() {
+		return false
+	}
+	if st.circuitUntil != nil || st.halfOpenInFlight || st.halfOpenPending {
+		return false
+	}
+	return now.Sub(st.lastFailAt) > s.cooldown
 }
 
 // SiteHealthSentinel 维护线程安全的站点连续失败熔断、半开单试探防惊群及鉴权失效即时止损。
@@ -199,10 +211,18 @@ func (s *SiteHealthSentinel) RecordFailure(ctx context.Context, domainRaw, reaso
 		st = &siteHealthState{}
 		s.states[norm] = st
 	}
+	// 非鉴权失败滑窗衰减：若距离上次失败已超过冷却窗口且当前未处于熔断/半开试探期，
+	// 先清零陈旧计数再从 1 重新计数，避免相隔数小时的偶发故障无限累积触发误熔断。
+	if !authFailed && s.isFailCountDecayedLocked(st, now) {
+		st.consecutiveFails = 0
+		st.alerted = false
+		st.authFailed = false
+	}
 	st.halfOpenInFlight = false
 	st.halfOpenStartedAt = nil
 	st.halfOpenPending = false
 	st.consecutiveFails++
+	st.lastFailAt = now
 	if reason != "" {
 		st.lastError = reason
 	}
@@ -338,7 +358,7 @@ func (s *SiteHealthSentinel) GetStatus(domainRaw string) SentinelStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.states[norm]
-	if st == nil {
+	if st == nil || s.isFailCountDecayedLocked(st, now) {
 		return SentinelStatus{Domain: norm}
 	}
 	open := s.enabled && st.circuitUntil != nil && now.Before(*st.circuitUntil)
@@ -366,7 +386,7 @@ func (s *SiteHealthSentinel) Snapshot() map[string]SentinelStatus {
 	defer s.mu.Unlock()
 	out := make(map[string]SentinelStatus, len(s.states))
 	for norm, st := range s.states {
-		if st == nil {
+		if st == nil || s.isFailCountDecayedLocked(st, now) {
 			continue
 		}
 		open := s.enabled && st.circuitUntil != nil && now.Before(*st.circuitUntil)

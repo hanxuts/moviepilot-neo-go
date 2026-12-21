@@ -112,6 +112,7 @@ func (p *Proxy) handlePlaybackInfo(w http.ResponseWriter, r *http.Request, itemI
 		writeRawResponse(w, resp, respBody)
 		return
 	}
+	p.recordVerifiedEmbyToken(extractEmbyAuthToken(r))
 
 	rewritten, changed := p.rewritePlaybackInfoJSON(r.Context(), r, itemID, respBody, browserProfile)
 	if !changed {
@@ -424,6 +425,7 @@ func (p *Proxy) handleItemDetail(w http.ResponseWriter, r *http.Request, itemID 
 		writeRawResponse(w, resp, body)
 		return
 	}
+	p.recordVerifiedEmbyToken(extractEmbyAuthToken(r))
 
 	ua := r.Header.Get("User-Agent")
 	ipBucket := p.linkCache.ResolveIPBucket(r)

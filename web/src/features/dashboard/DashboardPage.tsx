@@ -31,6 +31,12 @@ import {
 } from '@/design-system'
 import type { ActiveShortcutModal } from '@/app/ShortcutModals'
 import { api } from '@/lib/api/client'
+import {
+  ACTIVE_DOWNLOADS_QUERY_KEY,
+  SUBSCRIBE_CALENDAR_QUERY_KEY,
+  SUBSCRIBE_LIST_QUERY_KEY,
+  invalidateSubscribeQueries,
+} from '@/lib/api/queryInvalidation'
 import { normalizeNeoWarpMetrics, type RawNeoWarpMetrics } from '@/lib/formatMetrics'
 import type {
   Cloud115AccountInfo,
@@ -47,11 +53,13 @@ import type {
   SubscribeItem,
   TransferHistoryItem,
 } from '@/lib/api/types'
+import { useAuthStore } from '@/stores/authStore'
 import { type BentoWidgetId, DEFAULT_BENTO_WIDGETS, useUIStore } from '@/stores/uiStore'
 import { SiteAuthRequiredNotice } from '@/features/sites/SiteAuthRequiredNotice'
 import {
   AiringTodayWidget,
   Cloud115Widget,
+  CloudWarpSetupBanner,
   CpuWidget,
   type DashboardMemoryPayload,
   type DashboardScheduleItem,
@@ -94,6 +102,7 @@ import {
 } from './recommendSources'
 
 const GRID_LAYOUT_STORAGE_KEY = 'mp-neo-dashboard-grid-layout'
+const CLOUD_WARP_BANNER_DISMISSED_KEY = 'mp-neo-dashboard-cloud-warp-banner-dismissed'
 
 type WidgetColSpan = 4 | 6 | 8 | 12
 
@@ -466,6 +475,24 @@ function unwrapArray<T>(res: unknown): T[] {
  */
 export default function DashboardPage() {
   const queryClient = useQueryClient()
+  const authUser = useAuthStore(s => s.user)
+  // 普通成员（is_superuser === false）跳过后端 RequireAdmin 查询，彻底消除首页 403 Toast；未显式注入 user 的单测场景保持兼容
+  const isSuperuser = authUser ? Boolean(authUser.is_superuser) : true
+  const [cloudWarpBannerDismissed, setCloudWarpBannerDismissed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem(CLOUD_WARP_BANNER_DISMISSED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const handleDismissCloudWarpBanner = useCallback(() => {
+    setCloudWarpBannerDismissed(true)
+    try {
+      window.localStorage?.setItem(CLOUD_WARP_BANNER_DISMISSED_KEY, '1')
+    } catch {
+      // ignore
+    }
+  }, [])
   const [isManualRefreshing, setIsManualRefreshing] = useState(false)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -1047,11 +1074,13 @@ export default function DashboardPage() {
   const storageQ = useQuery({
     queryKey: ['dashboard', 'storage'],
     queryFn: () => api.get<StorageStat>('dashboard/storage'),
+    enabled: isSuperuser,
   })
 
   const cloud115UsageQ = useQuery({
     queryKey: ['storage', 'usage', 'u115'],
     queryFn: () => api.get<Cloud115AccountInfo>('storage/usage/u115'),
+    enabled: isSuperuser,
     retry: false,
     staleTime: 60_000,
   })
@@ -1059,6 +1088,7 @@ export default function DashboardPage() {
   const cloud139UsageQ = useQuery({
     queryKey: ['storage', 'usage', 'u139'],
     queryFn: () => api.get<Cloud139StatusInfo>('storage/usage/u139').catch(() => null),
+    enabled: isSuperuser,
     retry: false,
     staleTime: 60_000,
   })
@@ -1077,12 +1107,13 @@ export default function DashboardPage() {
           })
         | null
     },
-    refetchInterval: 30_000,
+    enabled: isSuperuser,
+    refetchInterval: isSuperuser ? 30_000 : false,
     retry: false,
   })
 
   const subscribesQ = useQuery({
-    queryKey: ['subscribes'],
+    queryKey: SUBSCRIBE_LIST_QUERY_KEY,
     queryFn: async () => unwrapArray<SubscribeItem>(await api.get('subscribe/')),
     enabled: visibleSet.has('opsStatus') || visibleSet.has('airingToday'),
     staleTime: 30_000,
@@ -1090,7 +1121,7 @@ export default function DashboardPage() {
   })
 
   const calendarQ = useQuery({
-    queryKey: ['subscribe', 'calendar'],
+    queryKey: SUBSCRIBE_CALENDAR_QUERY_KEY,
     queryFn: async () => unwrapArray<SubscribeCalendarItem>(await api.get('subscribe/calendar')),
     enabled: visibleSet.has('airingToday'),
     staleTime: 60_000,
@@ -1098,17 +1129,18 @@ export default function DashboardPage() {
   })
 
   const activeDownloadsQ = useQuery({
-    queryKey: ['dashboard', 'activeDownloads'],
+    queryKey: ACTIVE_DOWNLOADS_QUERY_KEY,
     queryFn: async () => unwrapArray<DownloadingTask>(await api.get('download/', { status: 'active' })),
-    enabled: visibleSet.has('opsStatus'),
-    refetchInterval: 15_000,
+    enabled: isSuperuser && visibleSet.has('opsStatus'),
+    refetchInterval: isSuperuser && visibleSet.has('opsStatus') ? 15_000 : false,
+    refetchIntervalInBackground: false,
     retry: false,
   })
 
   const siteStatsQ = useQuery({
     queryKey: ['dashboard', 'siteStats'],
     queryFn: async () => unwrapArray<SiteStatisticItem>(await api.get('site/statistic')),
-    enabled: visibleSet.has('opsStatus'),
+    enabled: isSuperuser && visibleSet.has('opsStatus'),
     staleTime: 60_000,
     retry: false,
   })
@@ -1116,7 +1148,7 @@ export default function DashboardPage() {
   const statQ = useQuery({
     queryKey: ['dashboard', 'statistic'],
     queryFn: () => api.get<MediaStatistic>('dashboard/statistic'),
-    enabled: visibleSet.has('mediaStatistic'),
+    enabled: isSuperuser && visibleSet.has('mediaStatistic'),
   })
 
   const libraryRecommendSourcesQ = useQuery({
@@ -1217,28 +1249,28 @@ export default function DashboardPage() {
       )
       return res?.data?.list || res?.list || (Array.isArray(res) ? res : [])
     },
-    enabled: visibleSet.has('recentImports'),
+    enabled: isSuperuser && visibleSet.has('recentImports'),
   })
 
   const dlQ = useQuery({
     queryKey: ['dashboard', 'downloader'],
     queryFn: () => api.get<DownloaderInfo>('dashboard/downloader'),
-    enabled: visibleSet.has('opsStatus') || visibleSet.has('speed'),
-    refetchInterval: 5000,
+    enabled: isSuperuser && (visibleSet.has('opsStatus') || visibleSet.has('speed')),
+    refetchInterval: isSuperuser && (visibleSet.has('opsStatus') || visibleSet.has('speed')) ? 5000 : false,
   })
 
   const scheduleQ = useQuery({
     queryKey: ['dashboard', 'schedule'],
     queryFn: async () => unwrapArray<DashboardScheduleItem>(await api.get('dashboard/schedule')),
-    enabled: visibleSet.has('scheduler'),
-    refetchInterval: 15000,
+    enabled: isSuperuser && visibleSet.has('scheduler'),
+    refetchInterval: isSuperuser && visibleSet.has('scheduler') ? 15000 : false,
   })
 
   const warpQ = useQuery({
     queryKey: ['mediaproxy', 'metrics'],
     queryFn: async () => normalizeNeoWarpMetrics(await api.get<RawNeoWarpMetrics>('mediaproxy/metrics')),
-    enabled: visibleSet.has('neowarp'),
-    refetchInterval: 15000,
+    enabled: isSuperuser && visibleSet.has('neowarp'),
+    refetchInterval: isSuperuser && visibleSet.has('neowarp') ? 15000 : false,
   })
 
   const libraryQ = useQuery({
@@ -1269,35 +1301,87 @@ export default function DashboardPage() {
       const res = await api.get<number[]>('dashboard/transfer', { days: 7 })
       return Array.isArray(res) ? res : []
     },
-    enabled: visibleSet.has('weeklyOverview'),
+    enabled: isSuperuser && visibleSet.has('weeklyOverview'),
   })
 
   const cpuQ = useQuery({
     queryKey: ['dashboard', 'cpu'],
     queryFn: () => api.get<number>('dashboard/cpu'),
-    enabled: visibleSet.has('cpu'),
-    refetchInterval: 4000,
+    enabled: isSuperuser && visibleSet.has('cpu'),
+    refetchInterval: isSuperuser && visibleSet.has('cpu') ? 4000 : false,
   })
 
   const memoryQ = useQuery({
     queryKey: ['dashboard', 'memory'],
     queryFn: () => api.get<DashboardMemoryPayload>('dashboard/memory'),
-    enabled: visibleSet.has('memory'),
-    refetchInterval: 4000,
+    enabled: isSuperuser && visibleSet.has('memory'),
+    refetchInterval: isSuperuser && visibleSet.has('memory') ? 4000 : false,
   })
 
   const networkQ = useQuery({
     queryKey: ['dashboard', 'network'],
     queryFn: () => api.get<number[]>('dashboard/network'),
-    enabled: visibleSet.has('network'),
-    refetchInterval: 4000,
+    enabled: isSuperuser && visibleSet.has('network'),
+    refetchInterval: isSuperuser && visibleSet.has('network') ? 4000 : false,
   })
 
   const systemQ = useQuery({
     queryKey: ['dashboard', 'system'],
     queryFn: () => api.get<DashboardSystemPayload>('dashboard/system'),
-    enabled: visibleSet.has('systemInfo'),
+    enabled: isSuperuser && visibleSet.has('systemInfo'),
   })
+
+  // 未连接 115（且无其他活跃云盘）且未启用 302 直链反代时，将 2 张空/全 0.0% 大卡片合并为可折叠的单行引导条
+  const shouldCollapseCloudAndWarp = useMemo(() => {
+    if (editLayout || !isSuperuser) return false
+    if (!visibleSet.has('cloud115') || !visibleSet.has('neowarp')) return false
+    if (cloud115UsageQ.isLoading || cloudGuardQ.isLoading || warpQ.isLoading) return false
+    if (!cloud115UsageQ.isFetched || !cloudGuardQ.isFetched || !warpQ.isFetched) return false
+    if (cloud115UsageQ.isError || cloudGuardQ.isError || warpQ.isError) return false
+
+    const effective115 = cloud115UsageQ.data?.configured
+      ? cloud115UsageQ.data
+      : cloudGuardQ.data?.account || cloud115UsageQ.data
+    const is115Configured = Boolean(
+      effective115?.configured ||
+        effective115?.user_name ||
+        effective115?.user_id ||
+        (effective115?.total || 0) > 0 ||
+        (cloudGuardQ.data?.state !== 'unconfigured' && (cloudGuardQ.data?.has_cookie || cloudGuardQ.data?.has_openapi)),
+    )
+    const is139Configured = Boolean(cloud139UsageQ.data?.configured)
+    const warp = warpQ.data
+    const isWarpInactive =
+      !warp?.enabled &&
+      (warp?.requests_today ?? 0) === 0 &&
+      (warp?.mediainfo_cached ?? 0) === 0 &&
+      (warp?.redirect_hit_rate ?? 0) === 0 &&
+      (warp?.avg_latency_ms ?? 0) === 0
+
+    return !is115Configured && !is139Configured && isWarpInactive
+  }, [
+    editLayout,
+    isSuperuser,
+    visibleSet,
+    cloud115UsageQ.isLoading,
+    cloud115UsageQ.isFetched,
+    cloud115UsageQ.isError,
+    cloud115UsageQ.data,
+    cloudGuardQ.isLoading,
+    cloudGuardQ.isFetched,
+    cloudGuardQ.isError,
+    cloudGuardQ.data,
+    cloud139UsageQ.data,
+    warpQ.isLoading,
+    warpQ.isFetched,
+    warpQ.isError,
+    warpQ.data,
+  ])
+
+  const firstCollapsedCloudWarpId = useMemo<BentoWidgetId | null>(() => {
+    if (!shouldCollapseCloudAndWarp) return null
+    return visibleWidgets.find(w => w.id === 'cloud115' || w.id === 'neowarp')?.id ?? null
+  }, [shouldCollapseCloudAndWarp, visibleWidgets])
 
   // 聚合最新刷新时间（供顶栏低噪展示）
   const latestDataUpdatedAt = Math.max(
@@ -1480,8 +1564,8 @@ export default function DashboardPage() {
         queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] }),
         queryClient.invalidateQueries({ queryKey: ['history', 'transfer', 'dashboard'] }),
         queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] }),
-        queryClient.invalidateQueries({ queryKey: ['subscribes'] }),
-        queryClient.invalidateQueries({ queryKey: ['subscribe', 'calendar'] }),
+        queryClient.invalidateQueries({ queryKey: ['download'] }),
+        invalidateSubscribeQueries(queryClient),
         new Promise(resolve => window.setTimeout(resolve, 360)),
       ])
     } finally {
@@ -1897,6 +1981,16 @@ export default function DashboardPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-4 items-stretch">
           {visibleWidgets.map((w, visIdx) => {
+            if (shouldCollapseCloudAndWarp && (w.id === 'cloud115' || w.id === 'neowarp')) {
+              if (cloudWarpBannerDismissed || w.id !== firstCollapsedCloudWarpId) {
+                return null
+              }
+              return (
+                <div key="cloud-warp-setup-banner" className="min-w-0 md:col-span-6 lg:col-span-12">
+                  <CloudWarpSetupBanner onDismiss={handleDismissCloudWarpBanner} />
+                </div>
+              )
+            }
             const span = layoutSpans[w.id] ?? DEFAULT_WIDGET_SPANS[w.id] ?? 4
             const activeResizeH = resizingState?.id === w.id ? resizingState.height : undefined
             const explicitHeight = activeResizeH ?? layoutHeights[w.id]

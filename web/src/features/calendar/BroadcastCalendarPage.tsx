@@ -29,6 +29,11 @@ import {
   toast,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import {
+  SUBSCRIBE_CALENDAR_QUERY_KEY,
+  SUBSCRIBE_LIST_QUERY_KEY,
+  invalidateSubscribeQueries,
+} from '@/lib/api/queryInvalidation'
 import type {
   SubscribeCalendarEpisode,
   SubscribeCalendarItem,
@@ -419,8 +424,7 @@ export function BroadcastCalendarPage() {
       const nextKey = formatLocalDateKey(new Date())
       setTodayKey(prev => {
         if (prev !== nextKey) {
-          void queryClient.invalidateQueries({ queryKey: ['subscribe', 'calendar'] })
-          void queryClient.invalidateQueries({ queryKey: ['subscribes'] })
+          void invalidateSubscribeQueries(queryClient)
           return nextKey
         }
         return prev
@@ -446,7 +450,7 @@ export function BroadcastCalendarPage() {
   }, [todayKey, queryClient])
 
   const subscribeQuery = useQuery({
-    queryKey: ['subscribes'],
+    queryKey: SUBSCRIBE_LIST_QUERY_KEY,
     queryFn: async () => {
       const res = await api.get<SubscribeItem[] | { data?: SubscribeItem[] }>('subscribe/')
       return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
@@ -455,7 +459,7 @@ export function BroadcastCalendarPage() {
   })
 
   const calendarQuery = useQuery({
-    queryKey: ['subscribe', 'calendar'],
+    queryKey: SUBSCRIBE_CALENDAR_QUERY_KEY,
     queryFn: async () => {
       const res = await api.get<SubscribeCalendarItem[] | { data?: SubscribeCalendarItem[] }>('subscribe/calendar')
       return Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
@@ -468,10 +472,10 @@ export function BroadcastCalendarPage() {
     try {
       const [calRes] = await Promise.all([
         api.get<SubscribeCalendarItem[] | { data?: SubscribeCalendarItem[] }>('subscribe/calendar', { refresh: 1 }),
-        queryClient.invalidateQueries({ queryKey: ['subscribes'] }),
+        invalidateSubscribeQueries(queryClient),
       ])
       const list = Array.isArray(calRes) ? calRes : Array.isArray(calRes?.data) ? calRes.data : []
-      queryClient.setQueryData(['subscribe', 'calendar'], list)
+      queryClient.setQueryData(SUBSCRIBE_CALENDAR_QUERY_KEY, list)
       toast.success('播出日历已刷新')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '刷新播出日历失败')

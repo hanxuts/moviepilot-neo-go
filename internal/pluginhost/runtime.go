@@ -89,6 +89,9 @@ func (b *binaryRuntime) Kill() {
 	if b == nil {
 		return
 	}
+	if b.client != nil {
+		b.client.CloseIdleConnections()
+	}
 	b.CloseStdin()
 	if b.cmd != nil {
 		killProcessGroup(b.cmd)

@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/flosch/pongo2/v6"
@@ -25,8 +27,8 @@ var (
 	reIMDbTT              = regexp.MustCompile(`tt\d+`)
 	reDetailIDFallback    = regexp.MustCompile(`(?:details\.php\?id=|/t/)(\d+)`)
 	reDatePrefixYMD       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
-	reFileSizeNum         = regexp.MustCompile(`(?i)([\d,.]+)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)?`)
-	reStrictFileSize      = regexp.MustCompile(`(?i)^\s*([\d,.]+)\s*(tb|tib|gb|gib|mb|mib|kb|kib)\s*$`)
+	reFileSizeNum         = regexp.MustCompile(`(?i)([\d,.]+)\s*(pb|pib|tb|tib|gb|gib|mb|mib|kb|kib|b)?`)
+	reStrictFileSize      = regexp.MustCompile(`(?i)^\s*([\d,.]+)\s*(pb|pib|tb|tib|gb|gib|mb|mib|kb|kib)\s*$`)
 	reFirstInt            = regexp.MustCompile(`\d+`)
 	reStdDatePrefix       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?`)
 	reInlineLimit         = regexp.MustCompile(`(?:限时|限時|剩余时间|剩餘時間)\s*[:：]?\s*([0-9]+\s*[天日时時分秒dhms]+(?:\s*[0-9]+\s*[天日时時分秒dhms]+)*)`)
@@ -36,9 +38,11 @@ var (
 
 // HTMLSpider 实现声明式 CSS 选择器 + 模板渲染的通用站点爬虫（兼容 NexusPHP / Unit3D / HDWinG 等）。
 type HTMLSpider struct {
-	site         *ResolvedSite
-	httpClient   *http.Client
-	flareSolverr *FlareSolverrClient
+	site           *ResolvedSite
+	httpClient     *http.Client
+	clientMu       sync.RWMutex
+	clientSelector HTTPClientSelector
+	flareSolverr   *FlareSolverrClient
 }
 
 // NewHTMLSpider 创建通用声明式 HTML 爬虫实例。
@@ -55,6 +59,34 @@ func NewHTMLSpider(site *ResolvedSite, cli *http.Client, fs *FlareSolverrClient)
 		httpClient:   cli,
 		flareSolverr: fs,
 	}
+}
+
+// SetClientSelector 注入单站代理动态 HTTP 客户端选择器（支持运行期 PROXY_HOST 热更新）。
+func (s *HTMLSpider) SetClientSelector(fn HTTPClientSelector) {
+	if s == nil {
+		return
+	}
+	s.clientMu.Lock()
+	s.clientSelector = fn
+	s.clientMu.Unlock()
+}
+
+func (s *HTMLSpider) resolveClient(ctx context.Context) *http.Client {
+	if s != nil {
+		s.clientMu.RLock()
+		sel := s.clientSelector
+		s.clientMu.RUnlock()
+		if sel != nil {
+			useProxy := s.site != nil && s.site.Runtime.Proxy
+			if cli := sel(ctx, useProxy); cli != nil {
+				return cli
+			}
+		}
+		if s.httpClient != nil {
+			return s.httpClient
+		}
+	}
+	return &http.Client{Timeout: 15 * time.Second}
 }
 
 // PageSize 返回该站点单页容量（供早停翻页判断）。
@@ -211,7 +243,7 @@ func (s *HTMLSpider) Search(ctx context.Context, keyword string, mtype domain.Me
 	}
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.resolveClient(ctx).Do(req)
 	if err != nil {
 		return nil, false, err
 	}
@@ -220,7 +252,11 @@ func (s *HTMLSpider) Search(ctx context.Context, keyword string, mtype domain.Me
 	if rerr != nil {
 		return nil, false, rerr
 	}
-	htmlBody := string(bodyBytes)
+	siteEnc := ""
+	if s.site != nil {
+		siteEnc = s.site.Def.Encoding
+	}
+	htmlBody := string(decodeHTMLBytesToUTF8(bodyBytes, resp.Header.Get("Content-Type"), siteEnc))
 
 	if IsCloudflareChallenge(resp.StatusCode, resp.Header, htmlBody) {
 		if s.flareSolverr != nil && s.flareSolverr.Enabled() {
@@ -242,12 +278,20 @@ func (s *HTMLSpider) Search(ctx context.Context, keyword string, mtype domain.Me
 		return nil, true, fmt.Errorf("站点返回登录页，Cookie 可能已过期")
 	}
 
-	items, perr := s.ParseHTML(htmlBody, keyword == "")
+	items, perr := s.parseHTMLDecoded(htmlBody, keyword == "")
 	return items, false, perr
 }
 
 // ParseHTML 将抓取到的 HTML 文档按声明式 CSS 选择器与字段过滤器解析为标准 domain.TorrentInfo 列表。
 func (s *HTMLSpider) ParseHTML(htmlBody string, browseMode bool) ([]domain.TorrentInfo, error) {
+	if s.site == nil || s.site.Def.Torrents == nil {
+		return nil, nil
+	}
+	decoded := string(decodeHTMLBytesToUTF8([]byte(htmlBody), "", s.site.Def.Encoding))
+	return s.parseHTMLDecoded(decoded, browseMode)
+}
+
+func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domain.TorrentInfo, error) {
 	if s.site == nil || s.site.Def.Torrents == nil {
 		return nil, nil
 	}
@@ -440,7 +484,7 @@ func (s *HTMLSpider) ParseHTML(htmlBody string, browseMode bool) ([]domain.Torre
 		grabs := parseFirstInt(grabsStr)
 		// 针对 10~11 列现代 NexusPHP 站点（如观众/春天等带进度列、管理列），若默认选择器错位导致 size 不含单位或 <1KB，
 		// 自动以语义类或严格体积正则定位真实 size 列作为锚点，精确定位 pubdate / size / seeders / peers / grabs。
-		if !reStrictFileSize.MatchString(sizeStr) || sizeBytes < 1024 {
+		if !isStrictFileSizeText(sizeStr) || sizeBytes < 1024 {
 			if mSize, mSeed, mPeer, mGrab, mDate, ok := resolveNexusRowMetrics(row); ok {
 				sizeBytes = mSize
 				seeders = mSeed
@@ -629,25 +673,52 @@ func evalCaseFactor(row *html.Node, cfg FieldConfig, defVal float64) float64 {
 	return fallback
 }
 
+func normalizeFileSizeSpaces(raw string) string {
+	s := invisibleCharReplacer.Replace(raw)
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func isStrictFileSizeText(raw string) bool {
+	return reStrictFileSize.MatchString(normalizeFileSizeSpaces(raw))
+}
+
 func toFloat64(v any, def float64) float64 {
 	switch x := v.(type) {
 	case float64:
-		return x
+		if !math.IsNaN(x) && !math.IsInf(x, 0) {
+			return x
+		}
+	case float32:
+		f := float64(x)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
 	case int:
 		return float64(x)
 	case int64:
 		return float64(x)
+	case json.Number:
+		s := strings.ReplaceAll(strings.TrimSpace(normalizeFileSizeSpaces(x.String())), ",", "")
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
 	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+		s := strings.ReplaceAll(strings.TrimSpace(normalizeFileSizeSpaces(x)), ",", "")
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			return f
 		}
 	}
 	return def
 }
 
-// ParseFileSizeBytes 将 "12.5 GB" / "4.2 GiB" / "800 MB" 转换为字节数。
+// ParseFileSizeBytes 将 "12.5 GB" / "12.5\u00a0GB" / "1.5 PB" / "2 PiB" / "4.2 GiB" / "800 MB" 转换为字节数。
 func ParseFileSizeBytes(raw string) int64 {
-	s := strings.TrimSpace(raw)
+	s := strings.TrimSpace(normalizeFileSizeSpaces(raw))
 	if s == "" {
 		return 0
 	}
@@ -657,22 +728,26 @@ func ParseFileSizeBytes(raw string) int64 {
 	}
 	numStr := strings.ReplaceAll(m[1], ",", "")
 	val, err := strconv.ParseFloat(numStr, 64)
-	if err != nil || math.IsNaN(val) || val < 0 {
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
 		return 0
 	}
-	unit := strings.ToLower(strings.TrimSpace(m[2]))
-	switch unit {
+	var factor float64 = 1
+	switch strings.ToLower(strings.TrimSpace(m[2])) {
+	case "pb", "pib":
+		factor = 1024 * 1024 * 1024 * 1024 * 1024
 	case "tb", "tib":
-		return int64(val * 1024 * 1024 * 1024 * 1024)
+		factor = 1024 * 1024 * 1024 * 1024
 	case "gb", "gib":
-		return int64(val * 1024 * 1024 * 1024)
+		factor = 1024 * 1024 * 1024
 	case "mb", "mib":
-		return int64(val * 1024 * 1024)
+		factor = 1024 * 1024
 	case "kb", "kib":
-		return int64(val * 1024)
-	default:
-		return int64(val)
+		factor = 1024
 	}
+	if val >= float64(math.MaxInt64)/factor {
+		return math.MaxInt64
+	}
+	return int64(val * factor)
 }
 
 func parseFirstInt(raw string) int {
@@ -2358,7 +2433,7 @@ func resolveNexusRowMetrics(row *html.Node) (sizeBytes int64, seeders, peers, gr
 				continue // 跳过图标列和标题列，防标题里带体积误匹配
 			}
 			txt := nodeText(td)
-			if reStrictFileSize.MatchString(txt) {
+			if isStrictFileSizeText(txt) {
 				sizeIdx = i
 				break
 			}
@@ -2694,7 +2769,7 @@ func extractFallbackDescription(row, anchor *html.Node, title string) string {
 				continue
 			}
 			txt := strings.TrimSpace(nodeText(c))
-			if txt != "" && txt != title && !reStrictFileSize.MatchString(txt) && len([]rune(txt)) >= 2 {
+			if txt != "" && txt != title && !isStrictFileSizeText(txt) && len([]rune(txt)) >= 2 {
 				return txt
 			}
 		}
@@ -2715,7 +2790,7 @@ func extractModernDivMetrics(row, anchor *html.Node) (sizeBytes int64, seeders, 
 			}
 			if cur.FirstChild != nil && cur.FirstChild == cur.LastChild && cur.FirstChild.Type == html.TextNode {
 				txt := strings.TrimSpace(cur.FirstChild.Data)
-				if sizeBytes <= 0 && reStrictFileSize.MatchString(txt) {
+				if sizeBytes <= 0 && isStrictFileSizeText(txt) {
 					sizeBytes = ParseFileSizeBytes(txt)
 				} else if v, err := strconv.Atoi(strings.ReplaceAll(txt, ",", "")); err == nil && v >= 0 {
 					cls := getAttr(cur, "class")

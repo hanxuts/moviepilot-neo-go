@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -39,6 +40,37 @@ var (
 	// ErrInvalidConfig 表示下载器配置缺失或非法。
 	ErrInvalidConfig = errors.New("下载器配置无效")
 )
+
+// progressRatioToPercent 将 [0, 1] 原始下载进度比例转换为 0 ~ 100 百分比（保留两位小数）。
+// 仅当原始比例 >= 1.0 时才返回 100.0；未达 100% 时严禁通过四舍五入进位成 100.0，最高钳位为 99.99。
+func progressRatioToPercent(ratio float64) float64 {
+	if math.IsNaN(ratio) || ratio <= 0 {
+		return 0
+	}
+	if ratio >= 1.0 {
+		return 100
+	}
+	pct := math.Round(ratio*10000.0) / 100.0
+	if pct >= 100 {
+		return 99.99
+	}
+	if pct < 0 {
+		return 0
+	}
+	return pct
+}
+
+// progressBytesToPercent 将已完成字节/块数与总数转换为 0 ~ 100 百分比（保留两位小数）。
+// 仅当 completed >= total 且 total > 0 时才返回 100.0，未完成时最高钳位为 99.99。
+func progressBytesToPercent(completed, total int64) float64 {
+	if total <= 0 || completed <= 0 {
+		return 0
+	}
+	if completed >= total {
+		return 100
+	}
+	return progressRatioToPercent(float64(completed) / float64(total))
+}
 
 // DriverError 表示下载器调用过程中产生的结构化错误（附带可选 HTTP 状态码）。
 type DriverError struct {
@@ -863,6 +895,35 @@ func MatchTorrentByHash(item TorrentItem, rawHash string) (string, bool) {
 	return "", false
 }
 
+// FindTorrentInDriver 在单个下载器实例中按规范化 InfoHash（兼容 BEP-52 Hybrid/v2 候选）精确定位真实存在的种子及其索引 Hash。
+// 首轮按 Hashes 候选列表走 O(1) 过滤；若无错但未命中（如 qBittorrent 5.2+ 对 Hybrid 种子仅按 v2 截断主 hash 索引，
+// 传 40 位 infohash_v1 服务端会返回空数组），则回退执行一次全量 ListTorrents 并遍历 MatchTorrentByHash 匹配 Hash/InfoHashV1/InfoHashV2。
+func FindTorrentInDriver(ctx context.Context, drv Downloader, rawHash string) (TorrentItem, string, bool, error) {
+	cands := TorrentHashCandidates(rawHash)
+	if drv == nil || len(cands) == 0 {
+		return TorrentItem{}, "", false, nil
+	}
+	torrents, err := drv.ListTorrents(ctx, ListFilter{Hashes: cands})
+	if err != nil {
+		return TorrentItem{}, "", false, err
+	}
+	for _, t := range torrents {
+		if targetHash, ok := MatchTorrentByHash(t, rawHash); ok {
+			return t, targetHash, true, nil
+		}
+	}
+	allTorrents, err := drv.ListTorrents(ctx, ListFilter{})
+	if err != nil {
+		return TorrentItem{}, "", false, err
+	}
+	for _, t := range allTorrents {
+		if targetHash, ok := MatchTorrentByHash(t, rawHash); ok {
+			return t, targetHash, true, nil
+		}
+	}
+	return TorrentItem{}, "", false, nil
+}
+
 // HasTransferredTag 判断种子标签列表是否已包含「已整理」标签。
 func HasTransferredTag(tags []string) bool {
 	return HasExcludedTag(tags, []string{TransferredTag})
@@ -944,12 +1005,70 @@ func canonicalPath(p string) string {
 	}
 }
 
+// TagRemover 可选能力接口：从指定种子安全移除一个或多个标签而不影响其他已有标签。
+type TagRemover interface {
+	RemoveTorrentTags(ctx context.Context, hashes []string, tags []string) error
+}
+
+// RemoveTorrentTags 安全移除指定种子上的目标标签（大小写不敏感匹配）：
+// 优先使用驱动原生 TagRemover 实现；否则先查现有标签，仅在命中待移除标签时以过滤后的标签集写回，无命中时保持零副作用。
+func RemoveTorrentTags(ctx context.Context, drv Downloader, hashes []string, tags []string) error {
+	if drv == nil {
+		return nil
+	}
+	clean := normalizeHashes(hashes)
+	rmTags := NormalizeTags(tags)
+	if len(clean) == 0 || len(rmTags) == 0 {
+		return nil
+	}
+	if tr, ok := drv.(TagRemover); ok {
+		return tr.RemoveTorrentTags(ctx, clean, rmTags)
+	}
+	existing, err := drv.ListTorrents(ctx, ListFilter{Hashes: clean})
+	if err != nil {
+		return err
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+	rmSet := make(map[string]struct{}, len(rmTags))
+	for _, t := range rmTags {
+		rmSet[strings.ToLower(t)] = struct{}{}
+	}
+	for _, it := range existing {
+		kept, removed := filterOutTags(it.Tags, rmSet)
+		if !removed {
+			continue
+		}
+		if err := drv.SetTorrentTags(ctx, []string{it.Hash}, kept, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func filterOutTags(existing []string, removeLower map[string]struct{}) (kept []string, removed bool) {
+	norm := NormalizeTags(existing)
+	kept = make([]string, 0, len(norm))
+	for _, t := range norm {
+		if _, hit := removeLower[strings.ToLower(t)]; hit {
+			removed = true
+			continue
+		}
+		kept = append(kept, t)
+	}
+	return kept, removed
+}
+
 // CleanupEmptyDirTree 在 rootDir 安全边界内向上回溯删除空目录树（严禁删除 rootDir 本身及外部路径）。
 func CleanupEmptyDirTree(startDirs []string, rootDir string) int {
 	if strings.TrimSpace(rootDir) == "" {
 		return 0
 	}
 	root := canonicalPath(rootDir)
+	if root == "" || root == "." || root == string(filepath.Separator) || root == filepath.Dir(root) {
+		return 0
+	}
 	removed := 0
 
 	for _, start := range startDirs {
@@ -970,10 +1089,13 @@ func CleanupEmptyDirTree(startDirs []string, rootDir string) int {
 				break
 			}
 
-			info, statErr := os.Stat(current)
-			if statErr != nil || !info.IsDir() {
-				current = parent
-				continue
+			info, statErr := os.Lstat(current)
+			if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				if statErr != nil && os.IsNotExist(statErr) {
+					current = parent
+					continue
+				}
+				break
 			}
 
 			entries, readErr := os.ReadDir(current)
@@ -988,6 +1110,282 @@ func CleanupEmptyDirTree(startDirs []string, rootDir string) int {
 		}
 	}
 	return removed
+}
+
+var (
+	// asyncDeleteCleanupTimeout 是 qBittorrent / Transmission 异步删盘场景下空目录回收的有界最长等待时长。
+	asyncDeleteCleanupTimeout = 1500 * time.Millisecond
+	// asyncDeleteCleanupInterval 是异步删盘空目录回收的轮询重试间隔。
+	asyncDeleteCleanupInterval = 75 * time.Millisecond
+)
+
+// selectLeafCleanupDirs 从候选目录列表中筛出位于 rootDir 安全边界内的最深叶子目录（排除同时作为其他候选祖先的共享父目录），
+// 避免任务子目录已被回收后仍因非空父级 save_path 触发无效重试等待。
+func selectLeafCleanupDirs(startDirs []string, rootDir string) []string {
+	if strings.TrimSpace(rootDir) == "" || len(startDirs) == 0 {
+		return nil
+	}
+	root := canonicalPath(rootDir)
+	if root == "" || root == "." || root == string(filepath.Separator) || root == filepath.Dir(root) {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(startDirs))
+	valid := make([]string, 0, len(startDirs))
+	for _, s := range startDirs {
+		if strings.TrimSpace(s) == "" {
+			continue
+		}
+		c := canonicalPath(s)
+		if c == root {
+			continue
+		}
+		rel, err := filepath.Rel(root, c)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		valid = append(valid, c)
+	}
+	if len(valid) <= 1 {
+		return valid
+	}
+	leaves := make([]string, 0, len(valid))
+	for i, cand := range valid {
+		isParentOfOther := false
+		prefix := cand + string(filepath.Separator)
+		for j, other := range valid {
+			if i == j {
+				continue
+			}
+			if strings.HasPrefix(other, prefix) {
+				isParentOfOther = true
+				break
+			}
+		}
+		if !isParentOfOther {
+			leaves = append(leaves, cand)
+		}
+	}
+	return leaves
+}
+
+func hasRemainingCleanupDir(dirs []string) bool {
+	for _, d := range dirs {
+		info, err := os.Lstat(d)
+		if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanupEmptyDirTreeWithRetry 针对 qBittorrent / Transmission 后台异步 unlink 磁盘文件的竞态：
+// 1. 先立即执行一次 CleanupEmptyDirTree；
+// 2. 若边界内最深候选任务目录已全部回收或消失，立刻零额外等待返回；
+// 3. 否则按 asyncDeleteCleanupInterval 间隔有界重试至 asyncDeleteCleanupTimeout，期间目录清空或 ctx.Done() 立即退出。
+func cleanupEmptyDirTreeWithRetry(ctx context.Context, startDirs []string, rootDir string) int {
+	removed := CleanupEmptyDirTree(startDirs, rootDir)
+	leafDirs := selectLeafCleanupDirs(startDirs, rootDir)
+	if len(leafDirs) == 0 || !hasRemainingCleanupDir(leafDirs) {
+		return removed
+	}
+	timeout := asyncDeleteCleanupTimeout
+	interval := asyncDeleteCleanupInterval
+	if timeout <= 0 {
+		return removed
+	}
+	if interval <= 0 || interval > timeout {
+		interval = timeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := interval
+		if wait > remaining {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return removed
+		case <-timer.C:
+		}
+		removed += CleanupEmptyDirTree(startDirs, rootDir)
+		if !hasRemainingCleanupDir(leafDirs) {
+			break
+		}
+	}
+	return removed
+}
+
+// cleanupPlan 描述删种后待回收目录与被删种子目标路径集合，
+// 用于区分「正在异步 unlink 的专属任务目录」与「包含其他文件的共享目录/下载根」，避免对共享目录空转 1.5s。
+type cleanupPlan struct {
+	dirs          []string
+	exclusiveDirs map[string]struct{}
+	deletedFiles  map[string]struct{}
+}
+
+func (p *cleanupPlan) merge(other cleanupPlan) {
+	if len(other.dirs) > 0 {
+		seen := make(map[string]struct{}, len(p.dirs)+len(other.dirs))
+		for _, d := range p.dirs {
+			seen[d] = struct{}{}
+		}
+		for _, d := range other.dirs {
+			if _, ok := seen[d]; !ok {
+				seen[d] = struct{}{}
+				p.dirs = append(p.dirs, d)
+			}
+		}
+	}
+	if len(other.exclusiveDirs) > 0 {
+		if p.exclusiveDirs == nil {
+			p.exclusiveDirs = make(map[string]struct{}, len(other.exclusiveDirs))
+		}
+		for d := range other.exclusiveDirs {
+			p.exclusiveDirs[d] = struct{}{}
+		}
+	}
+	if len(other.deletedFiles) > 0 {
+		if p.deletedFiles == nil {
+			p.deletedFiles = make(map[string]struct{}, len(other.deletedFiles))
+		}
+		for f := range other.deletedFiles {
+			p.deletedFiles[f] = struct{}{}
+		}
+	}
+}
+
+func isPathSelfOrSubdirOfAny(target string, dirs map[string]struct{}) bool {
+	if len(dirs) == 0 {
+		return false
+	}
+	if _, ok := dirs[target]; ok {
+		return true
+	}
+	for d := range dirs {
+		if strings.HasPrefix(target, d+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRetryableCleanupDir 判断 leafDirs 中是否存在「确实可能处于异步 unlink 瞬态窗口」的目录：
+//   - 若目录本身属于被删种子的专属任务目录（exclusiveDirs），允许进入有界短重试等待下载器完成 unlink；
+//   - 若目录是共享目录（如单文件种子的 save_path、content_path==save_path 扁平目录或已删子目录的共享父目录），
+//     只要目录中存在任意不属于本次已删目标（deletedFiles/exclusiveDirs）的其他文件/子目录，立即短路返回 false（零空转）。
+func hasRetryableCleanupDir(leafDirs []string, plan cleanupPlan) bool {
+	for _, d := range leafDirs {
+		info, err := os.Lstat(d)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if isPathSelfOrSubdirOfAny(d, plan.exclusiveDirs) {
+			return true
+		}
+		entries, rerr := os.ReadDir(d)
+		if rerr != nil || len(entries) == 0 {
+			continue
+		}
+		// 共享目录：仅当目录中剩余的全部条目均属于本次已删种子的待 unlink 目标时才短暂重试；
+		// 只要发现任意其他文件/子目录，即确定该目录不可能因本次删种变空，立即跳过不空转。
+		allOwnedByDeleted := true
+		for _, ent := range entries {
+			entryPath := canonicalPath(filepath.Join(d, ent.Name()))
+			_, isDelFile := plan.deletedFiles[entryPath]
+			_, isDelDir := plan.exclusiveDirs[entryPath]
+			if !isDelFile && !isDelDir {
+				allOwnedByDeleted = false
+				break
+			}
+		}
+		if allOwnedByDeleted {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanupEmptyDirTreeWithPlan 结合被删种子目标路径集合执行空目录回收：
+// 1. 立即执行一次 CleanupEmptyDirTree；
+// 2. 对明确包含其他文件的共享目录或共享根目录立即短路返回（零额外等待）；
+// 3. 仅对确实处于异步 unlink 瞬态窗口的专属目录按有界间隔短重试。
+func cleanupEmptyDirTreeWithPlan(ctx context.Context, plan cleanupPlan, rootDir string) int {
+	if len(plan.dirs) == 0 {
+		return 0
+	}
+	removed := CleanupEmptyDirTree(plan.dirs, rootDir)
+	leafDirs := selectLeafCleanupDirs(plan.dirs, rootDir)
+	if len(leafDirs) == 0 || !hasRetryableCleanupDir(leafDirs, plan) {
+		return removed
+	}
+	timeout := asyncDeleteCleanupTimeout
+	interval := asyncDeleteCleanupInterval
+	if timeout <= 0 {
+		return removed
+	}
+	if interval <= 0 || interval > timeout {
+		interval = timeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := interval
+		if wait > remaining {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return removed
+		case <-timer.C:
+		}
+		removed += CleanupEmptyDirTree(plan.dirs, rootDir)
+		if !hasRetryableCleanupDir(leafDirs, plan) {
+			break
+		}
+	}
+	return removed
+}
+
+func collectCleanupPlan(contentPath, savePath string, mappings []PathMapping) cleanupPlan {
+	plan := cleanupPlan{
+		dirs: collectCleanupCandidates(contentPath, savePath, mappings),
+	}
+	mappedSave := canonicalPath(strings.TrimSpace(ApplyPathMappingsToLocal(savePath, mappings)))
+	mappedContent := strings.TrimSpace(ApplyPathMappingsToLocal(contentPath, mappings))
+	if mappedContent == "" {
+		return plan
+	}
+	cleanContent := canonicalPath(mappedContent)
+	if cleanContent == "" || cleanContent == mappedSave {
+		// content_path == save_path（扁平不建子目录布局）：save_path 为共享目录，不标记为专属任务目录
+		return plan
+	}
+	if info, err := os.Lstat(cleanContent); err == nil {
+		if info.IsDir() {
+			plan.exclusiveDirs = map[string]struct{}{cleanContent: {}}
+		} else {
+			plan.deletedFiles = map[string]struct{}{cleanContent: {}}
+		}
+	} else {
+		// 删种前该内容路径已不在磁盘（如 move 已移走）：记录为已删单文件目标，绝不将其父共享目录误标为专属目录
+		plan.deletedFiles = map[string]struct{}{cleanContent: {}}
+	}
+	return plan
 }
 
 func collectCleanupCandidates(contentPath, savePath string, mappings []PathMapping) []string {
@@ -1242,6 +1640,40 @@ func (l *loggedDownloader) RemoveTorrents(ctx context.Context, hashes []string, 
 		"span_ms", elapsedMs,
 	)
 	return res, nil
+}
+
+func (l *loggedDownloader) RemoveTorrentTags(ctx context.Context, hashes []string, tags []string) error {
+	startAt := time.Now()
+	err := RemoveTorrentTags(ctx, l.inner, hashes, tags)
+	elapsedMs := time.Since(startAt).Milliseconds()
+	firstHash := firstHashSample(hashes)
+	tagsText := strings.Join(tags, ",")
+	if err != nil {
+		reason, status := classifyDriverError(err)
+		l.logger.WarnContext(ctx, fmt.Sprintf("下载器[%s]移除种子标签失败：%s", l.inner.Name(), reason),
+			"downloader", l.inner.Name(),
+			"type", l.inner.Type(),
+			"action", "remove_tags",
+			"count", len(hashes),
+			"hash", firstHash,
+			"tags", tagsText,
+			"reason", reason,
+			"status", status,
+			"span_ms", elapsedMs,
+			"error", err.Error(),
+		)
+		return err
+	}
+	l.logger.InfoContext(ctx, fmt.Sprintf("下载器[%s]移除种子标签成功（%d 个任务）", l.inner.Name(), len(hashes)),
+		"downloader", l.inner.Name(),
+		"type", l.inner.Type(),
+		"action", "remove_tags",
+		"count", len(hashes),
+		"hash", firstHash,
+		"tags", tagsText,
+		"span_ms", elapsedMs,
+	)
+	return nil
 }
 
 func (l *loggedDownloader) SetTorrentTags(ctx context.Context, hashes []string, tags []string, appendMode bool) error {

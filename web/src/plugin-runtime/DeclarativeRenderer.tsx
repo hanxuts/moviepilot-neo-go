@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Copy } from 'lucide-react'
 import {
   Badge,
@@ -172,6 +172,21 @@ function isFieldValueEmpty(field: PluginFormField, val: any): boolean {
   return String(val).trim().length === 0
 }
 
+function pickSchemaFormValues(
+  source: Record<string, any> | undefined,
+  defaults: Record<string, any>,
+): Record<string, any> {
+  const next: Record<string, any> = {}
+  for (const key of Object.keys(defaults)) {
+    if (source && Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      next[key] = source[key]
+    } else {
+      next[key] = defaults[key]
+    }
+  }
+  return next
+}
+
 /**
  * 模式 A：零前端构建声明式 JSON UI 渲染器（完整对接 pkg/pluginsdk.UISchema v1.0）。
  */
@@ -185,6 +200,8 @@ export function DeclarativeRenderer({
   onRefresh?: () => void
 }) {
   const formUid = useId()
+  const pluginIdRef = useRef(pluginId)
+  pluginIdRef.current = pluginId
   const [formValues, setFormValues] = useState<Record<string, any>>({})
   const [initialFormValues, setInitialFormValues] = useState<Record<string, any>>({})
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
@@ -237,11 +254,17 @@ export function DeclarativeRenderer({
       if (sec.data_action) actionsToFetch.add(sec.data_action)
     }
 
+    // 每次切换插件或重建 schema 均以当前 schema 声明字段白名单干净初始化，
+    // 并清空瞬态表格/预演/确认态，杜绝跨插件敏感字段泄露或旧态串扰。
+    setFormValues({ ...defaultFormValues })
+    setInitialFormValues({ ...defaultFormValues })
     setFieldErrors({})
+    setDynamicRows({})
+    setDryRunRows(null)
+    setPendingConfirm(null)
+    setBusyAction(null)
 
     if (actionsToFetch.size === 0) {
-      setFormValues(defaultFormValues)
-      setInitialFormValues(defaultFormValues)
       setLoadingActions({})
       setActionErrors({})
       return
@@ -254,13 +277,6 @@ export function DeclarativeRenderer({
     })
     setLoadingActions(initLoading)
     setActionErrors({})
-
-    // 若本次拉取包含 form 区块，先以默认值初始化，待后端数据返回后再合并为基线快照
-    const hasFormDataAction = formSections.some(sec => Boolean(sec.data_action))
-    if (!hasFormDataAction) {
-      setFormValues(defaultFormValues)
-      setInitialFormValues(defaultFormValues)
-    }
 
     actionsToFetch.forEach(act => {
       api
@@ -275,18 +291,22 @@ export function DeclarativeRenderer({
             if (sec.data_action !== act) continue
             const extracted = resolveDotPath(payload, sec.data_path)
             if (sec.kind === 'form' && extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
-              Object.assign(mergedFormPatch, extracted)
+              for (const field of sec.fields || []) {
+                if (Object.prototype.hasOwnProperty.call(extracted, field.key) && extracted[field.key] !== undefined) {
+                  mergedFormPatch[field.key] = extracted[field.key]
+                }
+              }
               hasFormPatch = true
             } else if (Array.isArray(extracted)) {
               setDynamicRows(prev => ({ ...prev, [sec.id]: extracted }))
             }
           }
           if (hasFormPatch) {
-            setFormValues(prev => ({ ...defaultFormValues, ...prev, ...mergedFormPatch }))
-            setInitialFormValues(prev => ({ ...defaultFormValues, ...prev, ...mergedFormPatch }))
+            setFormValues(prev => ({ ...pickSchemaFormValues(prev, defaultFormValues), ...mergedFormPatch }))
+            setInitialFormValues(prev => ({ ...pickSchemaFormValues(prev, defaultFormValues), ...mergedFormPatch }))
           } else if (formSections.some(sec => sec.data_action === act)) {
-            setFormValues(prev => ({ ...defaultFormValues, ...prev }))
-            setInitialFormValues(prev => ({ ...defaultFormValues, ...prev }))
+            setFormValues(prev => pickSchemaFormValues(prev, defaultFormValues))
+            setInitialFormValues(prev => pickSchemaFormValues(prev, defaultFormValues))
           }
           setActionErrors(prev => {
             if (!(act in prev)) return prev
@@ -382,25 +402,29 @@ export function DeclarativeRenderer({
     bodyOverride?: unknown,
     onSuccessSnapshot?: Record<string, any>,
   ) => {
+    const capturedPluginId = pluginId
     setBusyAction(btn.id || btn.action)
     try {
       const url = buildActionUrl(btn.action)
       const method = (btn.method || 'POST').toUpperCase()
+      const scopedBody = bodyOverride ?? btn.payload ?? pickSchemaFormValues(formValues, defaultFormValues)
       const res =
         method === 'GET'
           ? await api.get(url)
           : method === 'DELETE'
             ? await api.delete(url)
             : method === 'PUT'
-              ? await api.put(url, bodyOverride ?? btn.payload ?? formValues)
-              : await api.post(url, bodyOverride ?? btn.payload ?? formValues)
+              ? await api.put(url, scopedBody)
+              : await api.post(url, scopedBody)
+
+      if (pluginIdRef.current !== capturedPluginId) return
 
       if (res && typeof res === 'object' && 'success' in res && !res.success) {
         toast.error(res.message || '执行失败')
       } else {
         toast.success((res && res.message) || `${btn.label}完成`)
         if (onSuccessSnapshot) {
-          setInitialFormValues({ ...onSuccessSnapshot })
+          setInitialFormValues(pickSchemaFormValues(onSuccessSnapshot, defaultFormValues))
         }
         if (btn.opens_dry_run_view) {
           const items = res?.data?.candidates || res?.data?.items || res?.data?.matched || []
@@ -409,9 +433,12 @@ export function DeclarativeRenderer({
         if (btn.refresh_after) onRefresh?.()
       }
     } catch (err) {
+      if (pluginIdRef.current !== capturedPluginId) return
       toast.error(err instanceof Error ? err.message : '操作请求失败')
     } finally {
-      setBusyAction(null)
+      if (pluginIdRef.current === capturedPluginId) {
+        setBusyAction(null)
+      }
     }
   }
 
@@ -430,6 +457,8 @@ export function DeclarativeRenderer({
   const submitFormSection = (sec: PluginUISection) => {
     if (!sec.submit_action) return
     if (!validateFormSection(sec)) return
+    // 严格按当前 schema 声明字段白名单构造提交载荷，绝不透传非声明键或历史残留键
+    const scopedPayload = pickSchemaFormValues(formValues, defaultFormValues)
     invokeAction(
       {
         id: sec.submit_action,
@@ -437,8 +466,8 @@ export function DeclarativeRenderer({
         action: sec.submit_action,
         method: sec.submit_method || 'POST',
       },
-      formValues,
-      formValues,
+      scopedPayload,
+      scopedPayload,
     )
   }
 
@@ -914,7 +943,7 @@ export function DeclarativeRenderer({
       )}
 
       {tabs.length > 0 && (
-        <Tabs defaultValue={tabs[0].id} className="space-y-4">
+        <Tabs key={pluginId} defaultValue={tabs[0].id} className="space-y-4">
           <TabsList>
             {tabs.map(t => (
               <TabsTrigger key={t.id} value={t.id} className="gap-1.5">

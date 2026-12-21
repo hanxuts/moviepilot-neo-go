@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/cache"
@@ -26,7 +27,11 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-const tgSubscribePageSize = 5
+const (
+	tgSubscribePageSize   = 5
+	tgSubFilterTTL        = 24 * time.Hour
+	tgSubFilterMaxEntries = 256
+)
 
 // DefaultTelegramCommands 返回需通过 Bot API setMyCommands 注册的内置斜杠命令菜单。
 func DefaultTelegramCommands() []notify.TelegramBotCommand {
@@ -67,8 +72,18 @@ type TelegramBotDeps struct {
 	Superuser            string
 }
 
+type tgSubFilterEntry struct {
+	keyword   string
+	expiresAt time.Time
+}
+
 type tgBotRuntime struct {
-	deps TelegramBotDeps
+	deps         TelegramBotDeps
+	subFilterMu  sync.Mutex
+	subFilters   map[string]tgSubFilterEntry
+	subFilterRev map[string]string
+	subFilterSeq uint64
+	nowFn        func() time.Time
 }
 
 // NewTelegramBotHandler 构建完整的 Telegram Bot 双向交互分发器：
@@ -100,6 +115,133 @@ func (rt *tgBotRuntime) isAdmin(from *notify.TelegramUser) bool {
 		return true
 	}
 	return cli.IsAdminUser(from)
+}
+
+func (rt *tgBotRuntime) isAdminUserID(userID, username string) bool {
+	id, err := strconv.ParseInt(strings.TrimSpace(userID), 10, 64)
+	if err != nil || id == 0 {
+		return rt.isAdmin(nil)
+	}
+	return rt.isAdmin(&notify.TelegramUser{ID: id, Username: username})
+}
+
+func (rt *tgBotRuntime) now() time.Time {
+	if rt.nowFn != nil {
+		return rt.nowFn()
+	}
+	return time.Now()
+}
+
+// storeSubFilterKey 为订阅筛选关键词分配 <= 10 字节的短键，避免 Telegram callback_data 超出 64 字节上限，
+// 并带 TTL 与容量上限淘汰防止内存泄漏。
+func (rt *tgBotRuntime) storeSubFilterKey(keyword string) string {
+	kw := strings.TrimSpace(keyword)
+	if kw == "" {
+		return ""
+	}
+	now := rt.now()
+	rt.subFilterMu.Lock()
+	defer rt.subFilterMu.Unlock()
+	if rt.subFilters == nil {
+		rt.subFilters = make(map[string]tgSubFilterEntry)
+		rt.subFilterRev = make(map[string]string)
+	}
+	for k, ent := range rt.subFilters {
+		if now.After(ent.expiresAt) {
+			delete(rt.subFilters, k)
+			if rt.subFilterRev[ent.keyword] == k {
+				delete(rt.subFilterRev, ent.keyword)
+			}
+		}
+	}
+	if existingKey, ok := rt.subFilterRev[kw]; ok {
+		if ent, exists := rt.subFilters[existingKey]; exists {
+			ent.expiresAt = now.Add(tgSubFilterTTL)
+			rt.subFilters[existingKey] = ent
+			return existingKey
+		}
+		delete(rt.subFilterRev, kw)
+	}
+	for len(rt.subFilters) >= tgSubFilterMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, ent := range rt.subFilters {
+			if oldestKey == "" || ent.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = ent.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		evicted := rt.subFilters[oldestKey]
+		delete(rt.subFilters, oldestKey)
+		if rt.subFilterRev[evicted.keyword] == oldestKey {
+			delete(rt.subFilterRev, evicted.keyword)
+		}
+	}
+	rt.subFilterSeq++
+	key := "f" + strconv.FormatUint(rt.subFilterSeq, 36)
+	rt.subFilters[key] = tgSubFilterEntry{
+		keyword:   kw,
+		expiresAt: now.Add(tgSubFilterTTL),
+	}
+	rt.subFilterRev[kw] = key
+	return key
+}
+
+func (rt *tgBotRuntime) lookupSubFilterKey(key string) string {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ""
+	}
+	now := rt.now()
+	rt.subFilterMu.Lock()
+	defer rt.subFilterMu.Unlock()
+	ent, ok := rt.subFilters[k]
+	if !ok {
+		return ""
+	}
+	if now.After(ent.expiresAt) {
+		delete(rt.subFilters, k)
+		if rt.subFilterRev[ent.keyword] == k {
+			delete(rt.subFilterRev, ent.keyword)
+		}
+		return ""
+	}
+	return ent.keyword
+}
+
+func tgSubPageCallback(page int, kwKey string) string {
+	p := maxInt(page, 1)
+	if kwKey != "" {
+		return fmt.Sprintf("tg_sub:page:%d:%s", p, kwKey)
+	}
+	return fmt.Sprintf("tg_sub:page:%d", p)
+}
+
+func tgSubDetailCallback(subID int64, page int, kwKey string) string {
+	p := maxInt(page, 1)
+	if kwKey != "" {
+		return fmt.Sprintf("tg_sub:detail:%d:%d:%s", subID, p, kwKey)
+	}
+	return fmt.Sprintf("tg_sub:detail:%d:%d", subID, p)
+}
+
+func tgSubToggleDetailCallback(subID int64, page int, kwKey string) string {
+	p := maxInt(page, 1)
+	if kwKey != "" {
+		return fmt.Sprintf("tg_sub:toggle:%d:%d:d:%s", subID, p, kwKey)
+	}
+	return fmt.Sprintf("tg_sub:toggle:%d:%d:d", subID, p)
+}
+
+func tgSubDeleteCallback(subID int64, page int, kwKey string) string {
+	p := maxInt(page, 1)
+	if kwKey != "" {
+		return fmt.Sprintf("tg_sub:del:%d:%d:%s", subID, p, kwKey)
+	}
+	return fmt.Sprintf("tg_sub:del:%d:%d", subID, p)
 }
 
 type tgBotView struct {
@@ -256,10 +398,14 @@ func (rt *tgBotRuntime) handleIngestLink(ctx context.Context, ev notify.IngestEv
 	}
 	submitted := 0
 	var failedMsgs []string
-	for _, lk := range ev.Links {
+	for idx, lk := range ev.Links {
 		if rt.deps.Cloud115 != nil && (lk.Kind == "magnet" || lk.Kind == "ed2k") {
 			if _, err := rt.deps.Cloud115.AddOfflineTask(ctx, lk.RawURL, "", ""); err != nil {
-				failedMsgs = append(failedMsgs, err.Error())
+				if len(ev.Links) > 1 {
+					failedMsgs = append(failedMsgs, formatOfflineSubmitFailureItem(idx, lk.RawURL, err))
+				} else {
+					failedMsgs = append(failedMsgs, sanitizeOfflineFailureReason(err))
+				}
 			} else {
 				submitted++
 			}
@@ -281,7 +427,7 @@ func (rt *tgBotRuntime) handleIngestLink(ctx context.Context, ev notify.IngestEv
 			lines = append(lines, fmt.Sprintf("已提交 %d 条离线下载任务至 115 云盘。", submitted))
 		}
 		if len(failedMsgs) > 0 {
-			lines = append(lines, "部分提交失败："+strings.Join(failedMsgs, "；"))
+			lines = append(lines, "部分提交失败："+formatOfflineSubmitFailureSummary(failedMsgs, offlineSubmitMaxFailedDetailItems))
 		}
 		if submitted == 0 && len(failedMsgs) == 0 {
 			lines = append(lines, "已广播入库链接事件，等待关联处理器接管。")
@@ -292,6 +438,9 @@ func (rt *tgBotRuntime) handleIngestLink(ctx context.Context, ev notify.IngestEv
 }
 
 func (rt *tgBotRuntime) handleDeleteConfirm(ctx context.Context, ev notify.DeleteConfirmEvent) (*notify.CallbackResponse, error) {
+	if !rt.isAdminUserID(ev.UserID, ev.Username) {
+		return &notify.CallbackResponse{ToastText: "仅管理员可执行删片确认操作", ShowAlert: true}, nil
+	}
 	action := "reject"
 	if ev.Confirmed {
 		action = "strm"
@@ -300,6 +449,9 @@ func (rt *tgBotRuntime) handleDeleteConfirm(ctx context.Context, ev notify.Delet
 }
 
 func (rt *tgBotRuntime) handleRequestApproval(ctx context.Context, ev notify.RequestApprovalEvent) (*notify.CallbackResponse, error) {
+	if !rt.isAdminUserID(ev.UserID, ev.Username) {
+		return &notify.CallbackResponse{ToastText: "仅管理员可执行求片审批操作", ShowAlert: true}, nil
+	}
 	action := "reject"
 	if ev.Approved {
 		action = "approve"
@@ -458,6 +610,9 @@ func (rt *tgBotRuntime) handleCallback(ctx context.Context, cb *notify.TelegramC
 
 	// 1. Emby 删片三按钮
 	if strings.HasPrefix(data, "emby_del:") {
+		if !rt.isAdmin(&fromCopy) {
+			return &notify.CallbackResponse{ToastText: "仅管理员可执行删片操作", ShowAlert: true}, nil
+		}
 		parts := strings.Split(data, ":")
 		if len(parts) >= 3 {
 			return dispatchEmbyDeleteCallback(ctx, rt.deps.WebhookProc, parts[1], parts[2])
@@ -766,6 +921,7 @@ func (rt *tgBotRuntime) buildSubscribesView(ctx context.Context, page int, keywo
 			RichHTML: buildSimpleRichCard("订阅列表", nil, []string{html.EscapeString(msg)}, ""),
 		}
 	}
+	kwKey := rt.storeSubFilterKey(keyword)
 	total := len(subs)
 	if total == 0 {
 		msg := "当前暂无订阅记录，直接发送片名即可快速搜索并订阅。"
@@ -777,7 +933,7 @@ func (rt *tgBotRuntime) buildSubscribesView(ctx context.Context, page int, keywo
 			Text:     msg,
 			RichHTML: buildSimpleRichCard("订阅列表", nil, []string{html.EscapeString(msg)}, ""),
 			Buttons: [][]domain.ActionButton{
-				{{Text: "刷新", CallbackData: "tg_sub:page:1"}},
+				{{Text: "刷新", CallbackData: tgSubPageCallback(1, kwKey)}},
 			},
 		}
 	}
@@ -840,18 +996,18 @@ func (rt *tgBotRuntime) buildSubscribesView(ctx context.Context, page int, keywo
 		))
 		pickRow = append(pickRow, domain.ActionButton{
 			Text:         strconv.Itoa(seq),
-			CallbackData: fmt.Sprintf("tg_sub:detail:%d:%d", sub.ID, page),
+			CallbackData: tgSubDetailCallback(sub.ID, page, kwKey),
 		})
 	}
 	rich.WriteString("</table>")
 
 	navRow := make([]domain.ActionButton, 0, 3)
 	if page > 1 {
-		navRow = append(navRow, domain.ActionButton{Text: "‹ 上一页", CallbackData: fmt.Sprintf("tg_sub:page:%d", page-1)})
+		navRow = append(navRow, domain.ActionButton{Text: "‹ 上一页", CallbackData: tgSubPageCallback(page-1, kwKey)})
 	}
-	navRow = append(navRow, domain.ActionButton{Text: "刷新", CallbackData: fmt.Sprintf("tg_sub:page:%d", page)})
+	navRow = append(navRow, domain.ActionButton{Text: "刷新", CallbackData: tgSubPageCallback(page, kwKey)})
 	if page < totalPages {
-		navRow = append(navRow, domain.ActionButton{Text: "下一页 ›", CallbackData: fmt.Sprintf("tg_sub:page:%d", page+1)})
+		navRow = append(navRow, domain.ActionButton{Text: "下一页 ›", CallbackData: tgSubPageCallback(page+1, kwKey)})
 	}
 
 	buttons := [][]domain.ActionButton{pickRow, navRow}
@@ -863,14 +1019,15 @@ func (rt *tgBotRuntime) buildSubscribesView(ctx context.Context, page int, keywo
 	}
 }
 
-func (rt *tgBotRuntime) buildSubscribeDetailView(sub *chain.SubscribeRecord, page int, isAdmin bool) tgBotView {
+func (rt *tgBotRuntime) buildSubscribeDetailView(sub *chain.SubscribeRecord, page int, keyword string, isAdmin bool) tgBotView {
+	kwKey := rt.storeSubFilterKey(keyword)
 	if sub == nil {
 		return tgBotView{
 			Title:    "订阅详情",
 			Text:     "订阅不存在或已归档。",
 			RichHTML: buildSimpleRichCard("订阅详情", nil, []string{"订阅不存在或已归档。"}, ""),
 			Buttons: [][]domain.ActionButton{
-				{{Text: "‹ 返回列表", CallbackData: fmt.Sprintf("tg_sub:page:%d", maxInt(page, 1))}},
+				{{Text: "‹ 返回列表", CallbackData: tgSubPageCallback(page, kwKey)}},
 			},
 		}
 	}
@@ -909,7 +1066,7 @@ func (rt *tgBotRuntime) buildSubscribeDetailView(sub *chain.SubscribeRecord, pag
 
 	toggleBtn := domain.ActionButton{
 		Text:         "暂停",
-		CallbackData: fmt.Sprintf("tg_sub:toggle:%d:%d:d", sub.ID, maxInt(page, 1)),
+		CallbackData: tgSubToggleDetailCallback(sub.ID, page, kwKey),
 	}
 	if strings.EqualFold(sub.State, "S") {
 		toggleBtn.Text = "恢复"
@@ -922,12 +1079,12 @@ func (rt *tgBotRuntime) buildSubscribeDetailView(sub *chain.SubscribeRecord, pag
 	if isAdmin {
 		actionRow = append(actionRow, domain.ActionButton{
 			Text:         "删除",
-			CallbackData: fmt.Sprintf("tg_sub:del:%d:%d", sub.ID, maxInt(page, 1)),
+			CallbackData: tgSubDeleteCallback(sub.ID, page, kwKey),
 			Style:        "danger",
 		})
 	}
 	backRow := []domain.ActionButton{
-		{Text: "‹ 返回列表", CallbackData: fmt.Sprintf("tg_sub:page:%d", maxInt(page, 1))},
+		{Text: "‹ 返回列表", CallbackData: tgSubPageCallback(page, kwKey)},
 	}
 	return tgBotView{
 		Title:    title,
@@ -947,22 +1104,33 @@ func (rt *tgBotRuntime) handleSubscribeCallback(ctx context.Context, data string
 	switch action {
 	case "page":
 		page, _ := strconv.Atoi(parts[2])
-		return rt.buildSubscribesView(ctx, page, "", isAdmin).toCallbackResponse(fmt.Sprintf("第 %d 页", maxInt(page, 1))), nil
+		kw := ""
+		if len(parts) >= 4 {
+			kw = rt.lookupSubFilterKey(parts[3])
+		}
+		return rt.buildSubscribesView(ctx, page, kw, isAdmin).toCallbackResponse(fmt.Sprintf("第 %d 页", maxInt(page, 1))), nil
 	case "detail":
 		if len(parts) < 4 || rt.deps.SubscribeRepo == nil {
 			return &notify.CallbackResponse{ToastText: "订阅服务未就绪"}, nil
 		}
 		id, err := strconv.ParseInt(parts[2], 10, 64)
 		page, _ := strconv.Atoi(parts[3])
+		kw := ""
+		if len(parts) >= 5 {
+			kw = rt.lookupSubFilterKey(parts[4])
+		}
 		if err != nil || id <= 0 {
 			return &notify.CallbackResponse{ToastText: "无效的订阅 ID"}, nil
 		}
 		sub, err := rt.deps.SubscribeRepo.GetSubscribe(ctx, id)
 		if err != nil || sub == nil {
-			return rt.buildSubscribesView(ctx, page, "", isAdmin).toCallbackResponse("订阅不存在或已归档"), nil
+			return rt.buildSubscribesView(ctx, page, kw, isAdmin).toCallbackResponse("订阅不存在或已归档"), nil
 		}
-		return rt.buildSubscribeDetailView(sub, page, isAdmin).toCallbackResponse(truncateRunes(sub.Name, 16)), nil
+		return rt.buildSubscribeDetailView(sub, page, kw, isAdmin).toCallbackResponse(truncateRunes(sub.Name, 16)), nil
 	case "toggle":
+		if !isAdmin {
+			return &notify.CallbackResponse{ToastText: "仅管理员可修改订阅状态", ShowAlert: true}, nil
+		}
 		if len(parts) < 4 || rt.deps.SubscribeRepo == nil {
 			return &notify.CallbackResponse{ToastText: "订阅服务未就绪"}, nil
 		}
@@ -987,10 +1155,21 @@ func (rt *tgBotRuntime) handleSubscribeCallback(ctx context.Context, data string
 			return &notify.CallbackResponse{ToastText: "状态更新失败: " + err.Error(), ShowAlert: true}, nil
 		}
 		if len(parts) >= 5 && parts[4] == "d" {
-			return rt.buildSubscribeDetailView(sub, page, isAdmin).toCallbackResponse(toast), nil
+			kw := ""
+			if len(parts) >= 6 {
+				kw = rt.lookupSubFilterKey(parts[5])
+			}
+			return rt.buildSubscribeDetailView(sub, page, kw, isAdmin).toCallbackResponse(toast), nil
 		}
-		return rt.buildSubscribesView(ctx, page, "", isAdmin).toCallbackResponse(toast), nil
+		kw := ""
+		if len(parts) >= 5 {
+			kw = rt.lookupSubFilterKey(parts[4])
+		}
+		return rt.buildSubscribesView(ctx, page, kw, isAdmin).toCallbackResponse(toast), nil
 	case "search":
+		if !isAdmin {
+			return &notify.CallbackResponse{ToastText: "仅管理员可触发订阅搜索", ShowAlert: true}, nil
+		}
 		if len(parts) < 4 || rt.deps.SubscribeChain == nil || rt.deps.SubscribeRepo == nil {
 			return &notify.CallbackResponse{ToastText: "订阅搜索引擎未就绪"}, nil
 		}
@@ -1017,6 +1196,10 @@ func (rt *tgBotRuntime) handleSubscribeCallback(ctx context.Context, data string
 		}
 		id, err := strconv.ParseInt(parts[2], 10, 64)
 		page, _ := strconv.Atoi(parts[3])
+		kw := ""
+		if len(parts) >= 5 {
+			kw = rt.lookupSubFilterKey(parts[4])
+		}
 		if err != nil || id <= 0 {
 			return &notify.CallbackResponse{ToastText: "无效的订阅 ID"}, nil
 		}
@@ -1030,7 +1213,7 @@ func (rt *tgBotRuntime) handleSubscribeCallback(ctx context.Context, data string
 		if err := rt.deps.SubscribeRepo.ArchiveSubscribe(ctx, sub); err != nil {
 			return &notify.CallbackResponse{ToastText: "删除订阅失败: " + err.Error(), ShowAlert: true}, nil
 		}
-		return rt.buildSubscribesView(ctx, page, "", isAdmin).toCallbackResponse("已删除订阅：" + truncateRunes(sub.Name, 14)), nil
+		return rt.buildSubscribesView(ctx, page, kw, isAdmin).toCallbackResponse("已删除订阅：" + truncateRunes(sub.Name, 14)), nil
 	default:
 		return &notify.CallbackResponse{ToastText: "未知订阅操作"}, nil
 	}
@@ -1231,9 +1414,12 @@ func (rt *tgBotRuntime) buildDownloadingView(ctx context.Context) tgBotView {
 	}
 }
 
-func (rt *tgBotRuntime) handleDownloadCallback(ctx context.Context, data string, _ *notify.TelegramUser) (*notify.CallbackResponse, error) {
+func (rt *tgBotRuntime) handleDownloadCallback(ctx context.Context, data string, from *notify.TelegramUser) (*notify.CallbackResponse, error) {
 	if data == "tg_dl:refresh" {
 		return rt.buildDownloadingView(ctx).toCallbackResponse("已刷新下载任务"), nil
+	}
+	if !rt.isAdmin(from) {
+		return &notify.CallbackResponse{ToastText: "仅管理员可控制下载任务", ShowAlert: true}, nil
 	}
 	if data == "tg_dl:pause_all" || data == "tg_dl:resume_all" {
 		if rt.deps.Downloader == nil {
@@ -1600,6 +1786,9 @@ func (rt *tgBotRuntime) handleSearchText(ctx context.Context, chatID, query stri
 }
 
 func (rt *tgBotRuntime) handleQuickSubscribeCallback(ctx context.Context, data string, from *notify.TelegramUser) (*notify.CallbackResponse, error) {
+	if !rt.isAdmin(from) {
+		return &notify.CallbackResponse{ToastText: "仅管理员可添加订阅", ShowAlert: true}, nil
+	}
 	parts := strings.Split(data, ":")
 	if len(parts) < 4 {
 		return &notify.CallbackResponse{ToastText: "无效的订阅参数"}, nil

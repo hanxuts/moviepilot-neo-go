@@ -91,6 +91,8 @@ type PluginDetail struct {
 	ESMCSS             string                         `json:"esm_css,omitempty"`
 	IframeEntry        string                         `json:"iframe_entry,omitempty"`
 	MountProtocol      string                         `json:"mount_protocol,omitempty"`
+	UIESMAuthorized    bool                           `json:"ui_esm_authorized"`
+	UIESMBlocked       bool                           `json:"ui_esm_blocked,omitempty"`
 	AssetsVersion      string                         `json:"assets_version,omitempty"`
 	TrustLevel         string                         `json:"trust_level"` // official | verified | community
 	Publisher          string                         `json:"publisher,omitempty"`
@@ -173,9 +175,10 @@ func actionContextFrom(ctx context.Context) ActionContext {
 // Manager 是 Go 外挂插件宿主内核，管理插件发现、授权快照、孤儿回收、子进程与内存看门狗、透明代理、
 // /host/v1/* 海拉鲁级能力桥、L1 事件扇出与去中心化源分发引擎。
 type Manager struct {
-	cfg            Config
-	caps           Capabilities
-	memStore       *memoryKVConfigStore
+	cfg             Config
+	caps            Capabilities
+	memStore        *memoryKVConfigStore
+	registryCacheMu sync.Mutex
 	runDir         string
 	pidDir         string
 	hostSocketPath string
@@ -202,7 +205,8 @@ type Manager struct {
 	cronDone         chan struct{}
 	cronTickInterval time.Duration // 默认 30s，测试可覆写
 	cronInFlightMu   sync.Mutex
-	cronInFlight     map[string]context.CancelFunc // key: lower(pluginID)+":"+jobID 单飞表（BUG-256）
+	cronInFlightSeq  uint64
+	cronInFlight     map[string]cronFlightEntry // key: lower(pluginID)+":"+jobID 单飞表（BUG-256 / LOOP1-06）
 
 	safetySnapshots *transferSafetySnapshotStore
 
@@ -242,7 +246,7 @@ func NewManager(cfg Config, caps Capabilities) (*Manager, error) {
 		opLocks:          make(map[string]*sync.Mutex),
 		inFlightInstalls: make(map[string]struct{}),
 		cronTickInterval: 30 * time.Second,
-		cronInFlight:     make(map[string]context.CancelFunc),
+		cronInFlight:     make(map[string]cronFlightEntry),
 		safetySnapshots:  newTransferSafetySnapshotStore(),
 	}
 
@@ -1097,6 +1101,7 @@ type pluginRuntimeSnapshot struct {
 }
 
 // resolvePluginAssetsCached 懒探测并缓存插件静态 UI 资源与版本哈希，避免高频读取重复 os.Stat 与 SHA-256。
+// 通过 assetsGen 代数守卫防止并发 Reload/Install/Rollback 时旧 I/O 结果回写毒化缓存。
 func resolvePluginAssetsCached(mp *managedPlugin) (hasESM bool, esmEntry, esmCSS, iframeEntry, assetsVer, icon string) {
 	mp.mu.RLock()
 	if mp.assetsCached {
@@ -1109,6 +1114,7 @@ func resolvePluginAssetsCached(mp *managedPlugin) (hasESM bool, esmEntry, esmCSS
 		mp.mu.RUnlock()
 		return
 	}
+	gen := mp.assetsGen
 	manifest := mp.manifest
 	pluginDir := mp.dir
 	mp.mu.RUnlock()
@@ -1119,9 +1125,17 @@ func resolvePluginAssetsCached(mp *managedPlugin) (hasESM bool, esmEntry, esmCSS
 			esmEntry = "/api/v1/plugin/assets/" + manifest.ID + "/" + manifest.UI.ESMEntry
 		}
 	}
-	if manifest.UI.ESMCSS != "" {
-		if info, err := os.Stat(filepath.Join(pluginDir, filepath.FromSlash(manifest.UI.ESMCSS))); err == nil && info.Mode().IsRegular() {
-			esmCSS = "/api/v1/plugin/assets/" + manifest.ID + "/" + manifest.UI.ESMCSS
+	effectiveESMCSS := strings.TrimSpace(manifest.UI.ESMCSS)
+	if effectiveESMCSS == "" && hasESM {
+		// 约定优于配置：若插件包内自带 ui/dist/style.css，自动暴露给宿主加载，无需强制手写 manifest.ui.esm_css
+		const defaultESMCSS = "ui/dist/style.css"
+		if info, err := os.Stat(filepath.Join(pluginDir, filepath.FromSlash(defaultESMCSS))); err == nil && info.Mode().IsRegular() {
+			effectiveESMCSS = defaultESMCSS
+			esmCSS = "/api/v1/plugin/assets/" + manifest.ID + "/" + defaultESMCSS
+		}
+	} else if effectiveESMCSS != "" {
+		if info, err := os.Stat(filepath.Join(pluginDir, filepath.FromSlash(effectiveESMCSS))); err == nil && info.Mode().IsRegular() {
+			esmCSS = "/api/v1/plugin/assets/" + manifest.ID + "/" + effectiveESMCSS
 		}
 	}
 	if manifest.UI.IframeEntry != "" {
@@ -1136,17 +1150,19 @@ func resolvePluginAssetsCached(mp *managedPlugin) (hasESM bool, esmEntry, esmCSS
 			iframeEntry = "/api/v1/plugin/assets/" + manifest.ID + "/ui/index.html"
 		}
 	}
-	assetsVer = ComputePluginAssetsVersion(pluginDir, manifest.Version, manifest.UI.ESMEntry, manifest.UI.ESMCSS, manifest.UI.IframeEntry)
+	assetsVer = ComputePluginAssetsVersion(pluginDir, manifest.Version, manifest.UI.ESMEntry, effectiveESMCSS, manifest.UI.IframeEntry)
 	icon = resolvePluginIcon(pluginDir, manifest.Icon)
 
 	mp.mu.Lock()
-	mp.cachedHasESM = hasESM
-	mp.cachedESMEntry = esmEntry
-	mp.cachedESMCSS = esmCSS
-	mp.cachedIframeEntry = iframeEntry
-	mp.cachedAssetsV = assetsVer
-	mp.cachedIcon = icon
-	mp.assetsCached = true
+	if mp.assetsGen == gen {
+		mp.cachedHasESM = hasESM
+		mp.cachedESMEntry = esmEntry
+		mp.cachedESMCSS = esmCSS
+		mp.cachedIframeEntry = iframeEntry
+		mp.cachedAssetsV = assetsVer
+		mp.cachedIcon = icon
+		mp.assetsCached = true
+	}
 	mp.mu.Unlock()
 	return
 }
@@ -1176,6 +1192,11 @@ func (m *Manager) listPluginRuntimeSnapshots() []pluginRuntimeSnapshot {
 		hasESM, esmEntry := cachedHasESM, cachedESMEntry
 		if !assetsCached {
 			hasESM, esmEntry, _, _, _, _ = resolvePluginAssetsCached(mp)
+		}
+		uiESMAuthorized := manifest.HasPermission(pluginsdk.PermUIESM) && isPermissionInRecord(grants, pluginsdk.PermUIESM)
+		if !uiESMAuthorized {
+			hasESM = false
+			esmEntry = ""
 		}
 		grantStatus, _, _ := computeGrantState(manifest, grants)
 		out = append(out, pluginRuntimeSnapshot{
@@ -1283,6 +1304,33 @@ func resolvePluginIcon(pluginDir, icon string) string {
 	return ""
 }
 
+// isSafeUnprivilegedIconAsset 判断目标文件是否精确为该插件在未获 ui:esm 授权时仍可只读展示的卡片光栅图标。
+// 严格白名单纯光栅图片格式（排除 SVG/HTML/JS/CSS 等一切主动内容），且必须精确匹配 resolvePluginIcon 结果。
+func isSafeUnprivilegedIconAsset(baseReal, manifestIcon, realFile string) bool {
+	switch strings.ToLower(filepath.Ext(realFile)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico":
+	default:
+		return false
+	}
+	resolved := strings.TrimSpace(resolvePluginIcon(baseReal, manifestIcon))
+	if resolved == "" {
+		return false
+	}
+	lower := strings.ToLower(resolved)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "data:") {
+		return false
+	}
+	cleanIcon := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+resolved)), "/")
+	if cleanIcon == "" || cleanIcon == "." || strings.HasPrefix(cleanIcon, "..") {
+		return false
+	}
+	iconReal, err := filepath.EvalSymlinks(filepath.Join(baseReal, filepath.FromSlash(cleanIcon)))
+	if err != nil {
+		return false
+	}
+	return iconReal == realFile
+}
+
 func (m *Manager) buildPluginDetail(mp *managedPlugin) PluginDetail {
 	mp.mu.RLock()
 	manifest := mp.manifest
@@ -1298,6 +1346,16 @@ func (m *Manager) buildPluginDetail(mp *managedPlugin) PluginDetail {
 	mp.mu.RUnlock()
 
 	hasESM, esmEntry, esmCSS, iframeEntry, assetsVer, icon := resolvePluginAssetsCached(mp)
+	uiESMAuthorized := manifest.HasPermission(pluginsdk.PermUIESM) && isPermissionInRecord(grants, pluginsdk.PermUIESM)
+	rawHasCustomUI := (hasESM || iframeEntry != "") && manifest.UI.Mode != pluginsdk.RenderModeJSONSchema
+	uiESMBlocked := false
+	if !uiESMAuthorized {
+		hasESM = false
+		esmEntry = ""
+		esmCSS = ""
+		iframeEntry = ""
+		uiESMBlocked = rawHasCustomUI
+	}
 	trustLevel := meta.TrustLevel
 	if shouldPromoteBuiltinOfficialMeta(manifest.ID, &meta) {
 		trustLevel = pluginsdk.TrustLevelOfficial
@@ -1355,6 +1413,8 @@ func (m *Manager) buildPluginDetail(mp *managedPlugin) PluginDetail {
 		ESMCSS:             esmCSS,
 		IframeEntry:        iframeEntry,
 		MountProtocol:      mountProtocol,
+		UIESMAuthorized:    uiESMAuthorized,
+		UIESMBlocked:       uiESMBlocked,
 		AssetsVersion:      assetsVer,
 		TrustLevel:         trustLevel,
 		Publisher:          meta.Publisher,
@@ -1782,6 +1842,232 @@ func (m *Manager) InvokeTransferRename(ctx context.Context, in domain.TransferRe
 	return state
 }
 
+const (
+	episodeRemapBatchLimit      = 200
+	episodeRemapMinBatchTimeout = 2 * time.Second
+)
+
+var _ domain.EpisodeRemapHookInvoker = (*Manager)(nil)
+
+// InvokeEpisodeRemap 实现 domain.EpisodeRemapHookInvoker：
+// - 无运行中声明 episode.remap 的插件时 O(1) 零开销返回；
+// - 按 manifest.Order 升序、同序按 ID 稳定排序依次链式执行，上游插件修正后的季集自动透传给下一插件；
+// - 单次请求最多 200 条自动分片，单批执行 max(HookTimeout, 2s) 且尊重上游 ctx 的超时熔断，单插件异常或 404 绝不阻塞主流程。
+func (m *Manager) InvokeEpisodeRemap(ctx context.Context, in domain.EpisodeRemapHookInput) domain.EpisodeRemapHookResult {
+	if m == nil || len(in.Items) == 0 {
+		return domain.EpisodeRemapHookResult{}
+	}
+	targets := m.runningHookPlugins(pluginsdk.HookEpisodeRemap)
+	if len(targets) == 0 {
+		return domain.EpisodeRemapHookResult{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sort.SliceStable(targets, func(i, j int) bool {
+		mi := targets[i].getManifest()
+		mj := targets[j].getManifest()
+		if mi.Order != mj.Order {
+			return mi.Order < mj.Order
+		}
+		return mi.ID < mj.ID
+	})
+
+	curItems := make([]domain.EpisodeRemapItemInput, len(in.Items))
+	indexToPos := make(map[int]int, len(in.Items))
+	for i, it := range in.Items {
+		curItems[i] = cloneDomainEpisodeRemapInput(it)
+		indexToPos[it.Index] = i
+	}
+
+	batchTimeout := m.cfg.HookTimeout
+	if batchTimeout < episodeRemapMinBatchTimeout {
+		batchTimeout = episodeRemapMinBatchTimeout
+	}
+	scene := strings.TrimSpace(in.Scene)
+	if scene == "" {
+		scene = "search"
+	}
+
+	resultsByPos := make(map[int]domain.EpisodeRemapItemResult)
+	for _, mp := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		mp.mu.RLock()
+		rt := mp.runtime
+		enabled := mp.enabled
+		pid := mp.manifest.ID
+		mp.mu.RUnlock()
+		if !enabled || rt == nil {
+			continue
+		}
+
+		for start := 0; start < len(curItems); start += episodeRemapBatchLimit {
+			if ctx.Err() != nil {
+				break
+			}
+			end := start + episodeRemapBatchLimit
+			if end > len(curItems) {
+				end = len(curItems)
+			}
+			sdkItems := make([]pluginsdk.EpisodeRemapItem, 0, end-start)
+			for _, it := range curItems[start:end] {
+				sdkItems = append(sdkItems, toSDKEpisodeRemapItem(it))
+			}
+			req := pluginsdk.EpisodeRemapRequest{
+				Scene: scene,
+				Items: sdkItems,
+			}
+
+			hCtx, cancel := context.WithTimeout(ctx, batchTimeout)
+			var resp pluginsdk.EpisodeRemapResponse
+			err := callPluginJSON(hCtx, rt.Client(), rt.Token(), http.MethodPost, "/_internal/hook/episode-remap", req, &resp)
+			cancel()
+
+			if err != nil {
+				var httpErr *pluginHTTPStatusError
+				if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusMethodNotAllowed) {
+					m.logHost("WARN", "plugin:"+pid, "插件未实现 /_internal/hook/episode-remap 端点（请检查插件 SDK 版本或路由注册）", map[string]any{
+						"scene":       scene,
+						"batch_size":  len(sdkItems),
+						"status_code": httpErr.StatusCode,
+						"error":       err.Error(),
+					})
+					break
+				}
+				timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(hCtx.Err(), context.DeadlineExceeded)
+				m.logHost("WARN", "plugin:"+pid, "EpisodeRemap Hook 超时或异常，熔断跳过该插件", map[string]any{
+					"scene":      scene,
+					"batch_size": len(sdkItems),
+					"timed_out":  timedOut,
+					"error":      err.Error(),
+				})
+				break
+			}
+
+			for _, r := range resp.Results {
+				pos, ok := indexToPos[r.Index]
+				if !ok || !r.Updated {
+					continue
+				}
+				domRes := fromSDKEpisodeRemapResult(r, pid)
+				norm, valid := domain.NormalizeEpisodeRemapResult(domRes)
+				if !valid {
+					continue
+				}
+				if prev, has := resultsByPos[pos]; has {
+					norm = domain.MergeEpisodeRemapResult(prev, norm)
+				}
+				resultsByPos[pos] = norm
+				curItems[pos] = domain.ApplyEpisodeRemapResultToInput(curItems[pos], norm)
+			}
+		}
+	}
+
+	if len(resultsByPos) == 0 {
+		return domain.EpisodeRemapHookResult{}
+	}
+	out := make([]domain.EpisodeRemapItemResult, 0, len(resultsByPos))
+	for i := range curItems {
+		if res, ok := resultsByPos[i]; ok {
+			out = append(out, res)
+		}
+	}
+	return domain.EpisodeRemapHookResult{Results: out}
+}
+
+func cloneDomainEpisodeRemapInput(in domain.EpisodeRemapItemInput) domain.EpisodeRemapItemInput {
+	out := in
+	if in.TargetSeason != nil {
+		v := *in.TargetSeason
+		out.TargetSeason = &v
+	}
+	if in.BeginSeason != nil {
+		v := *in.BeginSeason
+		out.BeginSeason = &v
+	}
+	if in.EndSeason != nil {
+		v := *in.EndSeason
+		out.EndSeason = &v
+	}
+	if len(in.SeasonList) > 0 {
+		out.SeasonList = append([]int(nil), in.SeasonList...)
+	}
+	if in.BeginEpisode != nil {
+		v := *in.BeginEpisode
+		out.BeginEpisode = &v
+	}
+	if in.EndEpisode != nil {
+		v := *in.EndEpisode
+		out.EndEpisode = &v
+	}
+	if len(in.EpisodeList) > 0 {
+		out.EpisodeList = append([]int(nil), in.EpisodeList...)
+	}
+	return out
+}
+
+func toSDKEpisodeRemapItem(in domain.EpisodeRemapItemInput) pluginsdk.EpisodeRemapItem {
+	return pluginsdk.EpisodeRemapItem{
+		Index:        in.Index,
+		Title:        in.Title,
+		Subtitle:     in.Subtitle,
+		Path:         in.Path,
+		MediaType:    in.MediaType,
+		TMDBID:       in.TMDBID,
+		TVDBID:       in.TVDBID,
+		IMDBID:       in.IMDBID,
+		DoubanID:     in.DoubanID,
+		BangumiID:    in.BangumiID,
+		MediaTitle:   in.MediaTitle,
+		Year:         in.Year,
+		SubscribeID:  in.SubscribeID,
+		TargetSeason: in.TargetSeason,
+		EpisodeGroup: in.EpisodeGroup,
+		PublishTime:  in.PublishTime,
+		BeginSeason:  in.BeginSeason,
+		EndSeason:    in.EndSeason,
+		SeasonList:   in.SeasonList,
+		BeginEpisode: in.BeginEpisode,
+		EndEpisode:   in.EndEpisode,
+		EpisodeList:  in.EpisodeList,
+		TotalEpisode: in.TotalEpisode,
+	}
+}
+
+func fromSDKEpisodeRemapResult(in pluginsdk.EpisodeRemapResult, pluginID string) domain.EpisodeRemapItemResult {
+	src := strings.TrimSpace(in.Source)
+	if src == "" {
+		src = pluginID
+	}
+	var segs []domain.EpisodeRemapSegment
+	if len(in.Segments) > 0 {
+		segs = make([]domain.EpisodeRemapSegment, 0, len(in.Segments))
+		for _, s := range in.Segments {
+			segs = append(segs, domain.EpisodeRemapSegment{
+				Season:   s.Season,
+				Episodes: append([]int(nil), s.Episodes...),
+			})
+		}
+	}
+	return domain.EpisodeRemapItemResult{
+		Index:        in.Index,
+		Updated:      in.Updated,
+		Source:       src,
+		BeginSeason:  in.BeginSeason,
+		EndSeason:    in.EndSeason,
+		SeasonList:   append([]int(nil), in.SeasonList...),
+		BeginEpisode: in.BeginEpisode,
+		EndEpisode:   in.EndEpisode,
+		EpisodeList:  append([]int(nil), in.EpisodeList...),
+		TotalEpisode: in.TotalEpisode,
+		Segments:     segs,
+		Skip:         in.Skip,
+	}
+}
+
 // DispatchEvent 向声明订阅了对应事件（hooks 或 events）的运行中插件同步投递事件（带单调 seq 与 2s 超时）。
 func (m *Manager) DispatchEvent(ctx context.Context, ev pluginsdk.PluginEvent) {
 	if ev.Seq == 0 {
@@ -1825,14 +2111,20 @@ func (m *Manager) GetPluginUISchema(ctx context.Context, pluginID string) (map[s
 	manifest := mp.manifest
 	mp.mu.RUnlock()
 
+	uiESMAuthorized := m.hasUIESMAccess(mp)
 	if state != StateRunning || rt == nil || rt.Client() == nil {
+		renderMode := manifest.UI.Mode
+		if !uiESMAuthorized && renderMode != pluginsdk.RenderModeJSONSchema {
+			renderMode = pluginsdk.RenderModeJSONSchema
+		}
 		return map[string]any{
-			"schema_version": pluginsdk.UISchemaVersion,
-			"plugin_id":      manifest.ID,
-			"title":          manifest.Name,
-			"subtitle":       manifest.Description,
-			"render_mode":    manifest.UI.Mode,
-			"state":          state,
+			"schema_version":    pluginsdk.UISchemaVersion,
+			"plugin_id":         manifest.ID,
+			"title":             manifest.Name,
+			"subtitle":          manifest.Description,
+			"render_mode":       renderMode,
+			"ui_esm_authorized": uiESMAuthorized,
+			"state":             state,
 		}, nil
 	}
 
@@ -1841,6 +2133,20 @@ func (m *Manager) GetPluginUISchema(ctx context.Context, pluginID string) (map[s
 	var schema map[string]any
 	if err := callPluginJSON(callCtx, rt.Client(), rt.Token(), http.MethodGet, "/_internal/ui-schema", nil, &schema); err != nil {
 		return nil, err
+	}
+	if schema != nil && !uiESMAuthorized {
+		// Fail-Closed：未获 ui:esm 授权时剥离插件在声明式 Schema 中私自注入的任何前端脚本/iframe 入口
+		delete(schema, "esm_entry")
+		delete(schema, "esm_css")
+		delete(schema, "iframe_entry")
+		delete(schema, "mount_protocol")
+		if rm, ok := schema["render_mode"].(string); ok {
+			switch strings.ToLower(strings.TrimSpace(rm)) {
+			case pluginsdk.RenderModeESM, pluginsdk.RenderModeHybrid:
+				schema["render_mode"] = pluginsdk.RenderModeJSONSchema
+			}
+		}
+		schema["ui_esm_authorized"] = false
 	}
 	return schema, nil
 }
@@ -2070,6 +2376,20 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, pluginID, r
 		return
 	}
 
+	// 高危权限 ui:esm 强校验（Fail-Closed）：
+	// 除精确匹配 manifest.Icon 的纯光栅卡片图标（不含 SVG/HTML/脚本等主动内容）外，
+	// 其余所有自定义前端资产（JS/MJS/CSS/HTML/SVG/JSON/WASM 等）必须同时在 manifest 中声明并获授 ui:esm 权限。
+	if !isSafeUnprivilegedIconAsset(baseReal, manifest.Icon, realFile) && !m.hasUIESMAccess(mp) {
+		m.logHost("WARN", "plugin:"+manifest.ID, "拦截未获 ui:esm 授权的插件自定义前端资产访问", map[string]any{
+			"path":     cleanRel,
+			"declared": manifest.HasPermission(pluginsdk.PermUIESM),
+		})
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonAuth)
+		http.Error(w, "plugin lacks ui:esm permission", http.StatusForbidden)
+		return
+	}
+
 	ext := strings.ToLower(filepath.Ext(realFile))
 	ct := mime.TypeByExtension(ext)
 	isHTML := false
@@ -2098,7 +2418,7 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, pluginID, r
 		}
 	}
 
-	assetsVer := ComputePluginAssetsVersion(pluginDir, manifest.Version, manifest.UI.ESMEntry, manifest.UI.ESMCSS, manifest.UI.IframeEntry)
+	_, _, _, _, assetsVer, _ := resolvePluginAssetsCached(mp)
 	etag := fmt.Sprintf(`W/"%s-%d-%d"`, assetsVer, info.Size(), info.ModTime().Unix())
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -2130,27 +2450,39 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, pluginID, r
 	http.ServeFile(w, r, realFile)
 }
 
+type cronFlightEntry struct {
+	token  uint64
+	cancel context.CancelFunc
+}
+
 func cronFlightKey(pluginID, jobID string) string {
 	return strings.ToLower(strings.TrimSpace(pluginID)) + ":" + strings.TrimSpace(jobID)
 }
 
-func (m *Manager) tryAcquireCronFlight(pluginID, jobID string, cancel context.CancelFunc) (string, bool) {
+func (m *Manager) tryAcquireCronFlight(pluginID, jobID string, cancel context.CancelFunc) (string, uint64, bool) {
 	key := cronFlightKey(pluginID, jobID)
 	m.cronInFlightMu.Lock()
 	defer m.cronInFlightMu.Unlock()
 	if m.cronInFlight == nil {
-		m.cronInFlight = make(map[string]context.CancelFunc)
+		m.cronInFlight = make(map[string]cronFlightEntry)
 	}
 	if _, busy := m.cronInFlight[key]; busy {
-		return key, false
+		return key, 0, false
 	}
-	m.cronInFlight[key] = cancel
-	return key, true
+	m.cronInFlightSeq++
+	tok := m.cronInFlightSeq
+	m.cronInFlight[key] = cronFlightEntry{
+		token:  tok,
+		cancel: cancel,
+	}
+	return key, tok, true
 }
 
-func (m *Manager) releaseCronFlight(key string) {
+func (m *Manager) releaseCronFlight(key string, token uint64) {
 	m.cronInFlightMu.Lock()
-	delete(m.cronInFlight, key)
+	if entry, ok := m.cronInFlight[key]; ok && entry.token == token {
+		delete(m.cronInFlight, key)
+	}
 	m.cronInFlightMu.Unlock()
 }
 
@@ -2161,10 +2493,10 @@ func (m *Manager) clearPluginCronInFlight(pluginID string) {
 	}
 	var cancels []context.CancelFunc
 	m.cronInFlightMu.Lock()
-	for k, c := range m.cronInFlight {
+	for k, entry := range m.cronInFlight {
 		if strings.HasPrefix(k, prefix) {
-			if c != nil {
-				cancels = append(cancels, c)
+			if entry.cancel != nil {
+				cancels = append(cancels, entry.cancel)
 			}
 			delete(m.cronInFlight, k)
 		}
@@ -2190,7 +2522,7 @@ func (m *Manager) TriggerCron(ctx context.Context, pluginID, jobID string) error
 		return fmt.Errorf("插件 %s 未运行", pluginID)
 	}
 	callCtx, cancel := withDefaultTimeout(ctx, DefaultCronTimeout)
-	flightKey, acquired := m.tryAcquireCronFlight(canonicalID, jobID, cancel)
+	flightKey, flightToken, acquired := m.tryAcquireCronFlight(canonicalID, jobID, cancel)
 	if !acquired {
 		cancel()
 		m.logHost("WARN", "plugin:"+canonicalID, "定时任务正在执行中，跳过并发重入", map[string]any{
@@ -2201,7 +2533,7 @@ func (m *Manager) TriggerCron(ctx context.Context, pluginID, jobID string) error
 	}
 	defer func() {
 		cancel()
-		m.releaseCronFlight(flightKey)
+		m.releaseCronFlight(flightKey, flightToken)
 	}()
 	return callPluginJSON(callCtx, rt.Client(), rt.Token(), http.MethodPost, "/_internal/cron/"+url.PathEscape(jobID), pluginsdk.CronTriggerRequest{
 		JobID:     jobID,
@@ -2266,7 +2598,7 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 			}
 
 			cCtx, cancel := context.WithTimeout(ctx, DefaultCronTimeout)
-			flightKey, acquired := m.tryAcquireCronFlight(canonicalID, job.ID, cancel)
+			flightKey, flightToken, acquired := m.tryAcquireCronFlight(canonicalID, job.ID, cancel)
 			if !acquired {
 				cancel()
 				m.logHost("WARN", "plugin:"+canonicalID, "定时任务上一轮仍在执行中，跳过本次跨分钟触发", map[string]any{
@@ -2276,10 +2608,10 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 				})
 				continue
 			}
-			go func(pid, jid, fKey string, runRT pluginRuntime, runCtx context.Context, runCancel context.CancelFunc) {
+			go func(pid, jid, fKey string, fTok uint64, runRT pluginRuntime, runCtx context.Context, runCancel context.CancelFunc) {
 				defer func() {
 					runCancel()
-					m.releaseCronFlight(fKey)
+					m.releaseCronFlight(fKey, fTok)
 				}()
 				if err := callPluginJSON(runCtx, runRT.Client(), runRT.Token(), http.MethodPost, "/_internal/cron/"+url.PathEscape(jid), pluginsdk.CronTriggerRequest{
 					JobID:     jid,
@@ -2292,7 +2624,7 @@ func (m *Manager) tickCronOnce(ctx context.Context, now time.Time, lastFiredMinu
 						})
 					}
 				}
-			}(canonicalID, job.ID, flightKey, rt, cCtx, cancel)
+			}(canonicalID, job.ID, flightKey, flightToken, rt, cCtx, cancel)
 		}
 	}
 }
@@ -2307,15 +2639,25 @@ func (m *Manager) GetPluginConfig(ctx context.Context, pluginID string) (map[str
 }
 
 // SavePluginConfig 保存配置并实时向运行中插件重发 Init 热生效；若 Init 失败自动回滚至旧配置与旧内存快照。
+// B-12：加持 pluginOpLock 与 Start/Stop/Restart/Uninstall 严格串行，并校验 runtime 实例代际，
+// 杜绝并发重启/卸载导致误回滚或旧 Init 响应污染新实例。
 func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map[string]any) error {
-	mp := m.findPlugin(pluginID)
-	ns := pluginID
+	canonicalID := strings.TrimSpace(pluginID)
+	if initial := m.findPlugin(pluginID); initial != nil {
+		canonicalID = initial.getManifest().ID
+	}
+	opLock := m.pluginOpLock(canonicalID)
+	opLock.Lock()
+	defer opLock.Unlock()
+
+	mp := m.findPlugin(canonicalID)
+	ns := canonicalID
 	if mp != nil {
 		ns = mp.getManifest().StorageNamespace
 	}
-	lock := m.pluginInstallLock("cfg:" + strings.ToLower(strings.TrimSpace(ns)))
-	lock.Lock()
-	defer lock.Unlock()
+	cfgLock := m.pluginInstallLock("cfg:" + strings.ToLower(strings.TrimSpace(ns)))
+	cfgLock.Lock()
+	defer cfgLock.Unlock()
 
 	// BUG-252：读取旧配置快照失败时必须 fail-closed 立即中止保存，严禁以空 map 作为回滚快照覆盖持久化旧配置。
 	oldCfg, oldErr := m.getConfig(ctx, ns)
@@ -2335,9 +2677,14 @@ func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map
 	}
 	mp.mu.RLock()
 	rt := mp.runtime
+	gen := mp.runtimeGen
 	state := mp.state
 	manifest := mp.manifest
+	uninstalled := mp.uninstalled
 	mp.mu.RUnlock()
+	if uninstalled {
+		return nil
+	}
 	if state == StateRunning && rt != nil && rt.Client() != nil {
 		dataDir, tempDir, _ := ensurePluginPrivateDirs(m.configDir(), manifest.ID)
 		initCtx, initCancel := withDefaultTimeout(ctx, DefaultInternalCallTimeout)
@@ -2353,6 +2700,7 @@ func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map
 			DataDir:          dataDir,
 			TempDir:          tempDir,
 			Config:           cfg,
+			HostFeatures:     m.HostFeatures(),
 		}, &initResp); err != nil {
 			initFailErr = err
 		} else if !initResp.OK {
@@ -2363,7 +2711,15 @@ func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map
 			}
 			initFailErr = fmt.Errorf("插件 %s 配置热更新被拒绝: %s", manifest.ID, msg)
 		}
+
+		// 校验 runtime 实例指针与代际是否仍为同一运行实例，防并发退出/替换/卸载误回滚或污染新实例
+		mp.mu.Lock()
+		sameRuntime := !mp.uninstalled && mp.runtime == rt && mp.runtimeGen == gen && mp.state == StateRunning
 		if initFailErr != nil {
+			mp.mu.Unlock()
+			if !sameRuntime {
+				return initFailErr
+			}
 			// BUG-106 / BUG-252：init 失败立即回滚持久化配置与内存快照；回滚失败合并报错告警，不静默吞错
 			if rbErr := m.saveConfig(context.Background(), ns, oldSnapshot); rbErr != nil {
 				m.logHost("ERROR", "plugin:"+manifest.ID, "热更新配置失败且回滚旧配置失败", map[string]any{
@@ -2374,16 +2730,19 @@ func (m *Manager) SavePluginConfig(ctx context.Context, pluginID string, cfg map
 			}
 			return initFailErr
 		}
-		mp.mu.Lock()
-		mp.enabled = initResp.Enabled
-		if initResp.SidebarNav != nil {
-			mp.sidebarNav = initResp.SidebarNav
-		}
-		if initResp.CronJobs != nil {
-			mp.cronJobs = initResp.CronJobs
+		if sameRuntime {
+			mp.enabled = initResp.Enabled
+			if initResp.SidebarNav != nil {
+				mp.sidebarNav = initResp.SidebarNav
+			}
+			if initResp.CronJobs != nil {
+				mp.cronJobs = initResp.CronJobs
+			}
 		}
 		mp.mu.Unlock()
-		m.notifyLifecycle(manifest.ID, "config_updated")
+		if sameRuntime {
+			m.notifyLifecycle(manifest.ID, "config_updated")
+		}
 	}
 	return nil
 }

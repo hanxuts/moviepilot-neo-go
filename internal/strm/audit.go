@@ -40,7 +40,7 @@ type AuditFinding struct {
 	Partition string `json:"partition"`
 	StrmPath  string `json:"strm_path"`
 	CloudPath string `json:"cloud_path,omitempty"`
-	Reason    string `json:"reason"` // missing_record | cloud_missing | invalid_content
+	Reason    string `json:"reason"` // missing_record | cloud_missing | stale_moved | disk_missing | duplicate_remote_file_id | invalid_content
 	Cleaned   bool   `json:"cleaned"`
 }
 
@@ -105,10 +105,17 @@ type AuditStrmBatchStore interface {
 	LookupStrmAuditBatch(ctx context.Context, strmPaths []string) (map[string]domain.StrmAuditEntry, error)
 }
 
+// AuditStrmCursorStore 可选游标扫描接口（由 internal/db.DB 实现），用于反向审计 DB 僵尸行与共享 remote_file_id 重复行。
+type AuditStrmCursorStore interface {
+	ListStrmRecordsAfterID(ctx context.Context, afterID int64, limit int) ([]domain.StrmRecord, error)
+	DeleteStrmByPath(ctx context.Context, strmPath string) error
+}
+
 // CloudBatchCheckResult 表示批量云端存在性校验的单条结果。
 type CloudBatchCheckResult struct {
 	Exists      bool
 	NewPickCode string
+	Reason      string // 可选细分原因（如 stale_moved）
 	Err         error
 }
 
@@ -312,6 +319,7 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 	queryPaths := make([]string, 0, auditBatchSize)
 	resolved := make([]auditResolvedItem, 0, auditBatchSize)
 	checkEntries := make([]domain.StrmAuditEntry, 0, auditBatchSize)
+	reportedDeadPaths := make(map[string]struct{})
 
 	handleMissingRecord := func(item auditPendingItem) {
 		if a.writer != nil && a.writer.IsPendingCommit(item.cleanPath) {
@@ -343,15 +351,22 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 		report.Partitions[item.pIdx].Findings = append(report.Partitions[item.pIdx].Findings, finding)
 	}
 
-	applyCloudCheckResult := func(resItem auditResolvedItem, exists bool, newPickCode string, chkErr error) {
+	applyCloudCheckResult := func(resItem auditResolvedItem, exists bool, newPickCode, reason string, chkErr error) {
 		item := resItem.item
 		entry := resItem.entry
-		if chkErr == nil && !exists {
+		if chkErr != nil {
+			recordCheckError(item.pIdx, item.cleanPath, fmt.Errorf("云端存在性校验失败: %w", chkErr))
+			return
+		}
+		if !exists {
+			if reason == "" {
+				reason = "cloud_missing"
+			}
 			finding := AuditFinding{
 				Partition: item.partName,
 				StrmPath:  item.rawPath,
 				CloudPath: entry.CloudPath,
-				Reason:    "cloud_missing",
+				Reason:    reason,
 			}
 			if !dryRun && a.writer != nil {
 				if err := a.writer.SafeDeleteStrm(ctx, item.rawPath); err == nil {
@@ -360,13 +375,14 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 					report.Partitions[item.pIdx].Cleaned++
 				}
 			}
+			reportedDeadPaths[item.cleanPath] = struct{}{}
 			report.TotalDead++
 			report.Partitions[item.pIdx].DeadLinks++
 			report.Partitions[item.pIdx].Findings = append(report.Partitions[item.pIdx].Findings, finding)
 			return
 		}
 		// 云端存在但 pick_code 发生漂移时，按需读取完整记录后原子重建 .strm 自愈
-		if chkErr == nil && exists && newPickCode != "" && newPickCode != entry.PickCode && a.writer != nil {
+		if exists && newPickCode != "" && newPickCode != entry.PickCode && a.writer != nil {
 			rec := resItem.fullRec
 			if rec == nil && a.store != nil {
 				var rerr error
@@ -499,7 +515,7 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 			results, cerr := batchChecker(ctx, checkEntries)
 			if cerr == nil && len(results) == len(resolved) {
 				for i, r := range results {
-					applyCloudCheckResult(resolved[i], r.Exists, r.NewPickCode, r.Err)
+					applyCloudCheckResult(resolved[i], r.Exists, r.NewPickCode, r.Reason, r.Err)
 				}
 				return
 			}
@@ -521,7 +537,7 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 					}
 				}
 				exists, newPickCode, chkErr := checker(ctx, rec)
-				applyCloudCheckResult(resItem, exists, newPickCode, chkErr)
+				applyCloudCheckResult(resItem, exists, newPickCode, "", chkErr)
 			}
 			return
 		}
@@ -534,18 +550,58 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 	if len(scanRoots) > 1 {
 		seenPaths = make(map[string]bool)
 	}
+	seenDiskStrms := make(map[string]struct{})
+	type rootScanState struct {
+		statOK         bool
+		seenAnyEntry   bool
+		walkIOErrors   int
+		firstWalkError error
+	}
+	rootStates := make(map[string]*rootScanState, len(scanRoots))
 	for _, root := range scanRoots {
+		st := &rootScanState{}
+		rootStates[root] = st
+
+		fi, statErr := os.Stat(root)
+		if statErr != nil {
+			st.walkIOErrors++
+			st.firstWalkError = statErr
+			recordCheckError(len(report.Partitions)-1, root, fmt.Errorf("STRM 根目录不可访问（疑似掉盘，已触发 Fail-Closed 保护）: %w", statErr))
+			continue
+		}
+		if !fi.IsDir() {
+			notDirErr := fmt.Errorf("STRM 根路径不是目录: %s", root)
+			st.walkIOErrors++
+			st.firstWalkError = notDirErr
+			recordCheckError(len(report.Partitions)-1, root, notDirErr)
+			continue
+		}
+		st.statOK = true
+
 		werr := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if walkErr != nil {
+				st.walkIOErrors++
+				if st.firstWalkError == nil {
+					st.firstWalkError = walkErr
+				}
+				rel, rerr := filepath.Rel(root, p)
+				pIdx := len(report.Partitions) - 1
+				if rerr == nil {
+					pIdx = indexByPart[classify(rel)]
+				}
+				recordCheckError(pIdx, filepath.Clean(p), fmt.Errorf("遍历 STRM 目录 I/O 失败（将对该根触发 Fail-Closed 保护）: %w", walkErr))
+				return nil
+			}
+			cleanP := filepath.Clean(p)
+			if cleanP != root {
+				st.seenAnyEntry = true
 			}
 			if d.IsDir() {
 				return nil
 			}
-			cleanP := filepath.Clean(p)
 			if seenPaths != nil {
 				if seenPaths[cleanP] {
 					return nil
@@ -565,6 +621,7 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 				return nil
 			}
 
+			seenDiskStrms[cleanP] = struct{}{}
 			report.TotalStrm++
 			report.Partitions[pIdx].TotalStrm++
 
@@ -597,6 +654,256 @@ func (a *Auditor) Run(ctx context.Context, dryRun bool) (*AuditReport, error) {
 		if werr != nil {
 			walkErrFinal = werr
 			break
+		}
+	}
+
+	isRootHealthyForReverseCleanup := func(root string) bool {
+		st := rootStates[root]
+		return st != nil && st.statOK && st.seenAnyEntry && st.walkIOErrors == 0
+	}
+	anyHealthyRoot := false
+	for _, root := range scanRoots {
+		if isRootHealthyForReverseCleanup(root) {
+			anyHealthyRoot = true
+			continue
+		}
+		if logger != nil {
+			st := rootStates[root]
+			reason := "empty_root"
+			errDetail := ""
+			if st != nil && !st.statOK {
+				reason = "stat_failed"
+				if st.firstWalkError != nil {
+					errDetail = st.firstWalkError.Error()
+				}
+			} else if st != nil && st.walkIOErrors > 0 {
+				reason = "walk_io_error"
+				if st.firstWalkError != nil {
+					errDetail = st.firstWalkError.Error()
+				}
+			}
+			logger.WarnContext(ctx, "STRM 根目录异常或为空，已对该根触发 Fail-Closed 跳过反向 DB 清理",
+				"root", root, "reason", reason, "io_errors", st.walkIOErrors, "error", errDetail)
+		}
+	}
+
+	// Issue #182/#184 防线 3：反向游标审计 strm_record 表，检出并可选安全清理：
+	// 1) 本地磁盘 .strm 已不存在的纯 DB 僵尸行（disk_missing，严禁调任何云端删除 API）；
+	// 2) 共享同一 (storage_slug, remote_file_id) 的重复旧路径行（duplicate_remote_file_id，Fail-Closed 仅在确证唯一权威活记录后清理旧路径）。
+	// 多根独立 Fail-Closed 保护：按各根目录独立追踪 os.Stat、WalkDir I/O 错误与非空状态，
+	// 任意异常或空盘根严格跳过反向清理，绝不误删掉盘卷的 strm_record，同时不影响其他健康卷。
+	if walkErrFinal == nil && anyHealthyRoot && ctx.Err() == nil {
+		if cursorStore, ok := a.store.(AuditStrmCursorStore); ok && cursorStore != nil {
+			resolveRootRel := func(cleanStrm string) (string, string, bool) {
+				bestRoot := ""
+				for _, r := range scanRoots {
+					if domain.PathSameOrUnder(cleanStrm, r) && len(r) > len(bestRoot) {
+						bestRoot = r
+					}
+				}
+				if bestRoot == "" {
+					return "", "", false
+				}
+				rel, rerr := filepath.Rel(bestRoot, cleanStrm)
+				if rerr != nil {
+					return "", "", false
+				}
+				return bestRoot, rel, true
+			}
+
+			type dupKey struct {
+				slug string
+				fid  string
+			}
+			firstByKey := make(map[dupKey]domain.StrmRecord)
+			dupGroups := make(map[dupKey][]domain.StrmRecord)
+
+			var afterID int64
+			for {
+				if ctx.Err() != nil {
+					walkErrFinal = ctx.Err()
+					break
+				}
+				recs, lerr := cursorStore.ListStrmRecordsAfterID(ctx, afterID, auditBatchSize)
+				if lerr != nil {
+					recordCheckError(len(report.Partitions)-1, "", fmt.Errorf("反向扫描 strm_record 失败: %w", lerr))
+					break
+				}
+				if len(recs) == 0 {
+					break
+				}
+				for _, rec := range recs {
+					if rec.ID > afterID {
+						afterID = rec.ID
+					}
+					cleanP := filepath.Clean(strings.TrimSpace(rec.StrmPath))
+					if cleanP == "" || cleanP == "." {
+						continue
+					}
+					matchedRoot, rel, inScope := resolveRootRel(cleanP)
+					if !inScope || !isRootHealthyForReverseCleanup(matchedRoot) {
+						continue
+					}
+					partName := classify(rel)
+					pIdx := indexByPart[partName]
+
+					if _, seen := seenDiskStrms[cleanP]; !seen {
+						if a.writer != nil && a.writer.IsPendingCommit(cleanP) {
+							continue
+						}
+						if _, statErr := os.Lstat(cleanP); os.IsNotExist(statErr) {
+							finding := AuditFinding{
+								Partition: partName,
+								StrmPath:  rec.StrmPath,
+								CloudPath: rec.CloudPath,
+								Reason:    "disk_missing",
+							}
+							if !dryRun {
+								if a.writer != nil {
+									a.writer.RecordSelfDelete(cleanP)
+								}
+								if derr := cursorStore.DeleteStrmByPath(ctx, rec.StrmPath); derr != nil {
+									recordCheckError(pIdx, cleanP, fmt.Errorf("清理 DB 僵尸 strm_record 失败: %w", derr))
+									continue
+								}
+								finding.Cleaned = true
+								report.TotalClean++
+								report.Partitions[pIdx].Cleaned++
+							}
+							report.TotalDead++
+							report.Partitions[pIdx].DeadLinks++
+							report.Partitions[pIdx].Findings = append(report.Partitions[pIdx].Findings, finding)
+							continue
+						}
+					}
+
+					// 仍在磁盘上的非分享记录：按 (storage_slug, remote_file_id) 检测共享 ID 重复旧路径
+					if strings.TrimSpace(rec.RemoteFileID) != "" && strings.TrimSpace(rec.ShareCode) == "" {
+						slug := strings.ToLower(strings.TrimSpace(rec.StorageSlug))
+						if slug == "" {
+							slug = "u115"
+						}
+						dk := dupKey{slug: slug, fid: strings.TrimSpace(rec.RemoteFileID)}
+						if grp, exists := dupGroups[dk]; exists {
+							dupGroups[dk] = append(grp, rec)
+						} else if first, seenFirst := firstByKey[dk]; seenFirst {
+							dupGroups[dk] = []domain.StrmRecord{first, rec}
+						} else {
+							firstByKey[dk] = rec
+						}
+					}
+				}
+				if len(recs) < auditBatchSize {
+					break
+				}
+			}
+
+			// 对共享同一 (storage_slug, remote_file_id) 的重复组执行 Fail-Closed 权威路径核验：
+			// 仅当无查云错误且精确确认有且仅有 1 条存活权威路径（winner）时，才清理其余过期旧路径记录（绝不删云端或 winner）。
+			for dk, grp := range dupGroups {
+				if len(grp) <= 1 || ctx.Err() != nil {
+					continue
+				}
+				entries := make([]domain.StrmAuditEntry, len(grp))
+				for i, r := range grp {
+					entries[i] = domain.StrmAuditEntry{
+						StrmPath:     r.StrmPath,
+						StorageSlug:  r.StorageSlug,
+						RemoteFileID: r.RemoteFileID,
+						PickCode:     r.PickCode,
+						ShareCode:    r.ShareCode,
+						CloudPath:    r.CloudPath,
+					}
+				}
+				var checkRes []CloudBatchCheckResult
+				var grpErr error
+				if batchChecker != nil {
+					checkRes, grpErr = batchChecker(ctx, entries)
+				} else if checker != nil {
+					checkRes = make([]CloudBatchCheckResult, len(grp))
+					for i := range grp {
+						ex, pc, cerr := checker(ctx, &grp[i])
+						checkRes[i] = CloudBatchCheckResult{Exists: ex, NewPickCode: pc, Err: cerr}
+					}
+				}
+				if grpErr != nil || len(checkRes) != len(grp) {
+					if logger != nil {
+						logger.WarnContext(ctx, "重复 remote_file_id 分组核验异常，Fail-Closed 保守跳过清理",
+							"storage", dk.slug, "remote_file_id", dk.fid, "count", len(grp))
+					}
+					continue
+				}
+				winnerIdx := -1
+				aliveCount := 0
+				hasErr := false
+				for i, r := range checkRes {
+					if r.Err != nil {
+						hasErr = true
+						break
+					}
+					if r.Exists {
+						aliveCount++
+						winnerIdx = i
+					}
+				}
+				if hasErr || aliveCount != 1 || winnerIdx < 0 {
+					if logger != nil {
+						logger.WarnContext(ctx, "重复 remote_file_id 分组未能唯一确认权威活路径，Fail-Closed 保守保留全部记录",
+							"storage", dk.slug, "remote_file_id", dk.fid, "count", len(grp), "alive_count", aliveCount, "has_err", hasErr)
+					}
+					continue
+				}
+				winnerClean := filepath.Clean(strings.TrimSpace(grp[winnerIdx].StrmPath))
+				for i, stale := range grp {
+					if i == winnerIdx {
+						continue
+					}
+					staleClean := filepath.Clean(strings.TrimSpace(stale.StrmPath))
+					if staleClean == "" || staleClean == winnerClean {
+						continue
+					}
+					if _, alreadyReported := reportedDeadPaths[staleClean]; alreadyReported {
+						continue
+					}
+					staleRoot, rel, ok := resolveRootRel(staleClean)
+					if !ok || !isRootHealthyForReverseCleanup(staleRoot) {
+						continue
+					}
+					partName := classify(rel)
+					pIdx := indexByPart[partName]
+					finding := AuditFinding{
+						Partition: partName,
+						StrmPath:  stale.StrmPath,
+						CloudPath: stale.CloudPath,
+						Reason:    "duplicate_remote_file_id",
+					}
+					if !dryRun {
+						cleanedOK := false
+						if a.writer != nil {
+							if derr := a.writer.SafeDeleteStrm(ctx, stale.StrmPath); derr == nil || os.IsNotExist(derr) {
+								if os.IsNotExist(derr) {
+									_ = cursorStore.DeleteStrmByPath(ctx, stale.StrmPath)
+								}
+								cleanedOK = true
+							} else {
+								recordCheckError(pIdx, staleClean, fmt.Errorf("清理重复 remote_file_id 旧 STRM 失败: %w", derr))
+							}
+						} else if derr := cursorStore.DeleteStrmByPath(ctx, stale.StrmPath); derr == nil {
+							cleanedOK = true
+						} else {
+							recordCheckError(pIdx, staleClean, fmt.Errorf("清理重复 remote_file_id 旧记录失败: %w", derr))
+						}
+						if cleanedOK {
+							finding.Cleaned = true
+							report.TotalClean++
+							report.Partitions[pIdx].Cleaned++
+						}
+					}
+					report.TotalDead++
+					report.Partitions[pIdx].DeadLinks++
+					report.Partitions[pIdx].Findings = append(report.Partitions[pIdx].Findings, finding)
+				}
+			}
 		}
 	}
 	err := walkErrFinal

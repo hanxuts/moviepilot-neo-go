@@ -765,7 +765,6 @@ export const SCRAPING_SECTIONS: Array<{
       { key: 'movie_poster', label: '封面海报 (Poster)' },
       { key: 'movie_backdrop', label: '背景图 (Backdrop)' },
       { key: 'movie_logo', label: '透明 Logo' },
-      { key: 'movie_disc', label: '光盘图 (Disc)' },
       { key: 'movie_thumb', label: '缩略图 (Thumb)' },
     ],
   },

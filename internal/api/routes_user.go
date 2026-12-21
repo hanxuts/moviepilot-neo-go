@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
@@ -113,16 +114,38 @@ func (s *Server) handleUpdateCurrentUser(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if pwd != "" {
+			clientIP := clientIPFromRequest(r)
+			if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+				if allowed, retry := s.deps.Auth.RateLimiter.Check("user_password_change", clientIP, p.User.Name); !allowed {
+					if s.deps.Logs != nil {
+						s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "修改密码被防爆破限流拦截",
+							"username", p.User.Name,
+							"client_ip", clientIP,
+							"reason", "rate_limited",
+							"retry_after", retry,
+						)
+					}
+					w.Header().Set("Retry-After", strconv.Itoa(retry))
+					writeDetailError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+					return
+				}
+			}
 			if !auth.VerifyPassword(curPwd, p.User.HashedPassword) {
+				if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+					s.deps.Auth.RateLimiter.RecordFailure("user_password_change", clientIP, p.User.Name)
+				}
 				if s.deps.Logs != nil {
 					s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "用户修改密码失败：当前密码错误",
 						"username", p.User.Name,
-						"client_ip", clientIPFromRequest(r),
+						"client_ip", clientIP,
 						"reason", "invalid_current_password",
 					)
 				}
 				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "当前登录密码错误"})
 				return
+			}
+			if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+				s.deps.Auth.RateLimiter.RecordSuccess("user_password_change", p.User.Name)
 			}
 			if err := auth.ValidatePasswordStrength(pwd); err != nil {
 				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})

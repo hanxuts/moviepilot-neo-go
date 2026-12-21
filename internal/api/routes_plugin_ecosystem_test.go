@@ -475,12 +475,27 @@ mcp_tools:
 		if err := json.Unmarshal(recSignOK.Body.Bytes(), &signResp); err != nil || signResp.Data.URL == "" {
 			t.Fatalf("解析签发结果失败: err=%v body=%s", err, recSignOK.Body.String())
 		}
-		// 匿名携 ?sig= 直下成功
+		// 匿名携 ?sig= GET 与 HEAD 均放行
 		reqDL := httptest.NewRequest(http.MethodGet, signResp.Data.URL, nil)
 		recDL := httptest.NewRecorder()
 		handler.ServeHTTP(recDL, reqDL)
 		if recDL.Code != http.StatusOK || !strings.Contains(recDL.Body.String(), "你好，海拉鲁") {
 			t.Fatalf("携带 ?sig= 匿名下载失败: status=%d body=%q", recDL.Code, recDL.Body.String())
+		}
+		reqHead := httptest.NewRequest(http.MethodHead, signResp.Data.URL, nil)
+		recHead := httptest.NewRecorder()
+		handler.ServeHTTP(recHead, reqHead)
+		if recHead.Code != http.StatusOK {
+			t.Fatalf("携带 ?sig= 匿名 HEAD 探测应放行 200，实际 %d", recHead.Code)
+		}
+		// B-10 回归：只读 ?sig= 严禁重放为 POST / PUT / PATCH / DELETE，必须返回 403
+		for _, writeMethod := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			reqReplay := httptest.NewRequest(writeMethod, signResp.Data.URL, bytes.NewBufferString(`{"evil":true}`))
+			recReplay := httptest.NewRecorder()
+			handler.ServeHTTP(recReplay, reqReplay)
+			if recReplay.Code != http.StatusForbidden {
+				t.Fatalf("B-10 回归：只读 ?sig= 重放为 %s 必须返回 403，实际 %d body=%s", writeMethod, recReplay.Code, recReplay.Body.String())
+			}
 		}
 		// 篡改 sig 被 401 拒绝
 		reqBadDL := httptest.NewRequest(http.MethodGet, "/api/v1/plugin/proxy/HyruleStarter/download/Interstellar.zh.srt?sig=bad.sig", nil)

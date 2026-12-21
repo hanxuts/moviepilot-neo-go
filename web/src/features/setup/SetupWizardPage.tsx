@@ -10,7 +10,6 @@ import {
   Copy,
   Download,
   FolderTree,
-  Globe,
   HardDrive,
   KeyRound,
   Moon,
@@ -1422,23 +1421,6 @@ export default function SetupWizardPage() {
                       }
                     />
                   </div>
-
-                  <Well padding="sm" className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Globe className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--fg-primary)]">索引站点状态</div>
-                        <div className="text-xs text-[var(--fg-muted)] truncate">
-                          {meta.siteCount > 0
-                            ? `已接入 ${meta.siteCount} 个站点（${meta.activeSiteCount} 个启用中）`
-                            : '暂未接入站点，完成向导后可在「站点」页添加或 CookieCloud 同步'}
-                        </div>
-                      </div>
-                    </div>
-                    <Badge tone={meta.siteCount > 0 ? 'ok' : 'neutral'} className="shrink-0">
-                      {meta.siteCount > 0 ? `${meta.activeSiteCount}/${meta.siteCount} 就绪` : '待添加'}
-                    </Badge>
-                  </Well>
                 </div>
               )}
 

@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
@@ -34,6 +35,138 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 	"github.com/4Nest/moviepilot-neo-go/internal/scheduler"
 )
+
+// downloadAddLockEntry 与 sharedDownloadAddLocker 为 (downloader, hash) 维度提供进程内并发互斥锁，
+// 防止 Web API (handleAddDownload) 与 MCP (mcpDownloadAdapter.Add) 对同一种子并发双提交时
+// 双写 downloadhistory 与重复广播 EventDownloadAdded。
+type downloadAddLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type downloadAddKeyLocker struct {
+	mu      sync.Mutex
+	entries map[string]*downloadAddLockEntry
+}
+
+var sharedDownloadAddLocker = &downloadAddKeyLocker{
+	entries: make(map[string]*downloadAddLockEntry),
+}
+
+func normalizeDownloadAddLockKeys(downloaderName string, hashes []string) []string {
+	dl := strings.ToLower(strings.TrimSpace(downloaderName))
+	seen := make(map[string]struct{}, len(hashes))
+	keys := make([]string, 0, len(hashes))
+	for _, raw := range hashes {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			continue
+		}
+		k := dl + "\x00" + h
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// LockAll 按字典序获取一组 (downloader, hash) 的并发互斥锁，返回幂等释放函数与已锁定键集合。
+func (l *downloadAddKeyLocker) LockAll(downloaderName string, hashes ...string) (func(), map[string]struct{}) {
+	keys := normalizeDownloadAddLockKeys(downloaderName, hashes)
+	if len(keys) == 0 {
+		return func() {}, nil
+	}
+	entries := make([]*downloadAddLockEntry, len(keys))
+	l.mu.Lock()
+	for i, k := range keys {
+		e, ok := l.entries[k]
+		if !ok {
+			e = &downloadAddLockEntry{}
+			l.entries[k] = e
+		}
+		e.refs++
+		entries[i] = e
+	}
+	l.mu.Unlock()
+
+	for _, e := range entries {
+		e.mu.Lock()
+	}
+	lockedSet := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		lockedSet[k] = struct{}{}
+	}
+	var once sync.Once
+	unlock := func() {
+		once.Do(func() {
+			for i := len(entries) - 1; i >= 0; i-- {
+				entries[i].mu.Unlock()
+			}
+			l.mu.Lock()
+			for i, k := range keys {
+				e := entries[i]
+				e.refs--
+				if e.refs <= 0 && l.entries[k] == e {
+					delete(l.entries, k)
+				}
+			}
+			l.mu.Unlock()
+		})
+	}
+	return unlock, lockedSet
+}
+
+// hasExistingDownloadHistoryLocked 必须在持有 (downloader, hash) 锁期间调用，
+// 统一查重同 hash 的 downloadhistory（不再仅限 AlreadyExists==true 分支），避免并发双写历史与双发通知。
+func hasExistingDownloadHistoryLocked(
+	ctx context.Context,
+	database *db.DB,
+	dlName string,
+	alreadyExists bool,
+	hashes ...string,
+) bool {
+	if database == nil {
+		return false
+	}
+	var uniq []string
+	seen := make(map[string]struct{}, len(hashes))
+	for _, raw := range hashes {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		uniq = append(uniq, h)
+	}
+	if len(uniq) == 0 {
+		return false
+	}
+	existingHist, err := database.GetDownloadHistoryByHashes(ctx, uniq)
+	if err != nil || len(existingHist) == 0 {
+		return false
+	}
+	normDL := strings.ToLower(strings.TrimSpace(dlName))
+	for _, h := range uniq {
+		row, found := existingHist[h]
+		if !found {
+			continue
+		}
+		if alreadyExists {
+			return true
+		}
+		rowDL := strings.ToLower(strings.TrimSpace(row.Downloader))
+		if rowDL == "" || normDL == "" || rowDL == normDL {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) registerTransferAndDownloadRoutes() {
 	// /api/v1/download/*
@@ -76,6 +209,7 @@ func (s *Server) registerTransferAndDownloadRoutes() {
 	s.mux.HandleFunc("POST /api/v1/storage/mkdir", s.RequireAdmin(s.handleStorageMkdir))
 	s.mux.HandleFunc("POST /api/v1/storage/delete", s.RequireAdmin(s.handleStorageDelete))
 	s.mux.HandleFunc("POST /api/v1/storage/rename", s.RequireAdmin(s.handleStorageRename))
+	s.mux.HandleFunc("POST /api/v1/storage/move", s.RequireAdmin(s.handleStorageMove))
 	s.mux.HandleFunc("GET /api/v1/storage/usage/{name}", s.RequireAdmin(s.handleStorageUsage))
 
 	// /api/v1/mediaserver/*
@@ -140,6 +274,115 @@ func (s *Server) CloseDownloadBackfill() {
 		close(s.dlBackfillDone)
 	})
 	s.dlBackfillWG.Wait()
+}
+
+func (s *Server) initBackgroundTransfers() {
+	s.bgTransferInitOnce.Do(func() {
+		s.bgTransferCtx, s.bgTransferCancel = context.WithCancel(context.Background())
+		s.bgTransferDrainCh = make(chan struct{})
+	})
+}
+
+// SetBackgroundTransferGraceTimeout 设置后台批量整理停机宽限等待上限（零值按 ctx 剩余预算自动切分）。
+func (s *Server) SetBackgroundTransferGraceTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.bgTransferMu.Lock()
+	s.bgTransferGrace = d
+	s.bgTransferMu.Unlock()
+}
+
+func (s *Server) tryBeginBackgroundTransfer() (context.Context, <-chan struct{}, bool) {
+	s.initBackgroundTransfers()
+	s.bgTransferMu.Lock()
+	if s.bgTransferClosed {
+		s.bgTransferMu.Unlock()
+		return nil, nil, false
+	}
+	s.bgTransferWG.Add(1)
+	ctx := s.bgTransferCtx
+	drainCh := s.bgTransferDrainCh
+	s.bgTransferMu.Unlock()
+	return ctx, drainCh, true
+}
+
+func computeAPIShutdownGrace(ctx context.Context, limit time.Duration, fallback time.Duration) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return 0
+		}
+		grace := rem * 60 / 100
+		if grace <= 0 {
+			grace = rem / 2
+		}
+		if limit > 0 && grace > limit {
+			grace = limit
+		}
+		return grace
+	}
+	if limit > 0 {
+		return limit
+	}
+	return fallback
+}
+
+// CloseBackgroundTransfers 停止接收新的 background=true 后台批量整理任务，
+// 在宽限窗口内等待在途批次的当前整理项安全落盘并跳过未开始排队项，宽限超时后强制取消并等待收尾退出。
+func (s *Server) CloseBackgroundTransfers(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.initBackgroundTransfers()
+
+	s.bgTransferMu.Lock()
+	if !s.bgTransferClosed {
+		s.bgTransferClosed = true
+		close(s.bgTransferDrainCh)
+	}
+	graceLimit := s.bgTransferGrace
+	s.bgTransferMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.bgTransferWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		s.bgTransferCancel()
+		return nil
+	default:
+	}
+
+	grace := computeAPIShutdownGrace(ctx, graceLimit, 2*time.Second)
+	if grace > 0 {
+		timer := time.NewTimer(grace)
+		select {
+		case <-done:
+			timer.Stop()
+			s.bgTransferCancel()
+			return nil
+		case <-ctx.Done():
+			timer.Stop()
+			s.bgTransferCancel()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	s.bgTransferCancel()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Server) getDownloadOverlayCache(key string) (any, bool) {
@@ -1286,65 +1529,132 @@ func decodeTorrentBase64Payload(raw string) ([]byte, error) {
 	return nil, errors.New("torrent_content Base64 解码失败")
 }
 
+type downloadTorrentInPayload struct {
+	Title          flexJSONString      `json:"title"`
+	Description    flexJSONString      `json:"description"`
+	Enclosure      flexJSONString      `json:"enclosure"`
+	PageURL        flexJSONString      `json:"page_url"`
+	Site           any                 `json:"site"`
+	SiteName       flexJSONString      `json:"site_name"`
+	SiteCookie     flexJSONString      `json:"site_cookie"`
+	SiteUA         flexJSONString      `json:"site_ua"`
+	SiteProxy      flexJSONBool        `json:"site_proxy"`
+	SitePublic     flexJSONBool        `json:"site_public"`
+	SiteDownloader flexJSONString      `json:"site_downloader"`
+	Size           flexJSONFloat64     `json:"size"`
+	Seeders        flexJSONInt         `json:"seeders"`
+	VolumeFactor   flexJSONString      `json:"volume_factor"`
+	HitAndRun      flexJSONBool        `json:"hit_and_run"`
+	Labels         flexJSONStringSlice `json:"labels"`
+	PubDate        flexJSONString      `json:"pubdate"`
+	FreeDate       flexJSONString      `json:"freedate"`
+	Category       flexJSONString      `json:"category"`
+	TorrentContent flexJSONString      `json:"torrent_content"`
+}
+
+type downloadMediaInPayload struct {
+	Title        flexJSONString `json:"title"`
+	Year         flexJSONString `json:"year"`
+	Type         flexJSONString `json:"type"`
+	Category     flexJSONString `json:"category"`
+	TMDBID       flexJSONInt    `json:"tmdbid"`
+	TMDBIDAlt    flexJSONInt    `json:"tmdb_id"`
+	Season       *flexJSONInt   `json:"season"`
+	Seasons      flexJSONString `json:"seasons"`
+	Episodes     flexJSONString `json:"episodes"`
+	PosterPath   flexJSONString `json:"poster_path"`
+	BackdropPath flexJSONString `json:"backdrop_path"`
+	Poster       flexJSONString `json:"poster"`
+	Image        flexJSONString `json:"image"`
+}
+
+type downloadAddRequest struct {
+	Downloader     flexJSONString            `json:"downloader"`
+	Enclosure      flexJSONString            `json:"enclosure"`
+	URL            flexJSONString            `json:"url"`
+	Magnet         flexJSONString            `json:"magnet"`
+	TorrentContent flexJSONString            `json:"torrent_content"`
+	FileName       flexJSONString            `json:"filename"`
+	SavePath       flexJSONString            `json:"save_path"`
+	Category       flexJSONString            `json:"category"`
+	Tags           flexJSONStringSlice       `json:"tags"`
+	Labels         flexJSONStringSlice       `json:"labels"`
+	TName          flexJSONString            `json:"tname"`
+	Title          flexJSONString            `json:"title"`
+	Username       flexJSONString            `json:"username"`
+	TorrentIn      *downloadTorrentInPayload `json:"torrent_in"`
+	MediaIn        *downloadMediaInPayload   `json:"media_in"`
+}
+
+type apiExistingTorrentCheck struct {
+	Found        bool
+	ForeignOwned bool
+	MatchedHash  string
+	Existing     downloader.TorrentItem
+	Ownership    downloader.ExistingTorrentOwnershipResult
+	Err          error
+}
+
+func firstNonEmptyAPI(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func checkExistingTorrentOwnershipForAPI(
+	ctx context.Context,
+	dlMgr *downloader.MultiManager,
+	drv downloader.Downloader,
+	database *db.DB,
+	dlName string,
+	opts downloader.AddOptions,
+	rawHashes []string,
+	fallbackFullScan bool,
+) apiExistingTorrentCheck {
+	if dlMgr == nil || drv == nil {
+		return apiExistingTorrentCheck{Err: errors.New("下载器未初始化")}
+	}
+	cands := downloader.ExpandTorrentHashCandidates(rawHashes)
+	if len(cands) == 0 {
+		return apiExistingTorrentCheck{Err: errors.New("缺少可核验归属的种子哈希")}
+	}
+	matchedItem, matchedHash, found, err := downloader.FindExistingTorrentByHashes(ctx, drv, cands, fallbackFullScan)
+	if err != nil {
+		return apiExistingTorrentCheck{Err: err}
+	}
+	if !found {
+		return apiExistingTorrentCheck{}
+	}
+	knownInHistory := false
+	if database != nil {
+		histHashes := downloader.ExpandTorrentHashCandidates(append([]string{matchedHash}, cands...))
+		if len(histHashes) > 0 {
+			if existingHist, herr := database.GetDownloadHistoryByHashes(ctx, histHashes); herr == nil && len(existingHist) > 0 {
+				knownInHistory = true
+			}
+		}
+	}
+	ownership := dlMgr.CheckExistingTorrentOwnershipForInstance(dlName, matchedItem, opts.Tags, opts.SavePath, knownInHistory)
+	return apiExistingTorrentCheck{
+		Found:        true,
+		ForeignOwned: !ownership.Owned,
+		MatchedHash:  matchedHash,
+		Existing:     matchedItem,
+		Ownership:    ownership,
+	}
+}
+
 func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Downloader == nil {
 		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "下载器未初始化"})
 		return
 	}
-	type torrentInPayload struct {
-		Title          flexJSONString      `json:"title"`
-		Description    flexJSONString      `json:"description"`
-		Enclosure      flexJSONString      `json:"enclosure"`
-		PageURL        flexJSONString      `json:"page_url"`
-		Site           any                 `json:"site"`
-		SiteName       flexJSONString      `json:"site_name"`
-		SiteCookie     flexJSONString      `json:"site_cookie"`
-		SiteUA         flexJSONString      `json:"site_ua"`
-		SiteProxy      flexJSONBool        `json:"site_proxy"`
-		SitePublic     flexJSONBool        `json:"site_public"`
-		SiteDownloader flexJSONString      `json:"site_downloader"`
-		Size           flexJSONFloat64     `json:"size"`
-		Seeders        flexJSONInt         `json:"seeders"`
-		VolumeFactor   flexJSONString      `json:"volume_factor"`
-		HitAndRun      flexJSONBool        `json:"hit_and_run"`
-		Labels         flexJSONStringSlice `json:"labels"`
-		PubDate        flexJSONString      `json:"pubdate"`
-		FreeDate       flexJSONString      `json:"freedate"`
-		Category       flexJSONString      `json:"category"`
-		TorrentContent flexJSONString      `json:"torrent_content"`
-	}
-	type mediaInPayload struct {
-		Title        flexJSONString `json:"title"`
-		Year         flexJSONString `json:"year"`
-		Type         flexJSONString `json:"type"`
-		Category     flexJSONString `json:"category"`
-		TMDBID       flexJSONInt    `json:"tmdbid"`
-		TMDBIDAlt    flexJSONInt    `json:"tmdb_id"`
-		Season       *flexJSONInt   `json:"season"`
-		Seasons      flexJSONString `json:"seasons"`
-		Episodes     flexJSONString `json:"episodes"`
-		PosterPath   flexJSONString `json:"poster_path"`
-		BackdropPath flexJSONString `json:"backdrop_path"`
-		Poster       flexJSONString `json:"poster"`
-		Image        flexJSONString `json:"image"`
-	}
-	var req struct {
-		Downloader     flexJSONString      `json:"downloader"`
-		Enclosure      flexJSONString      `json:"enclosure"`
-		URL            flexJSONString      `json:"url"`
-		Magnet         flexJSONString      `json:"magnet"`
-		TorrentContent flexJSONString      `json:"torrent_content"`
-		FileName       flexJSONString      `json:"filename"`
-		SavePath       flexJSONString      `json:"save_path"`
-		Category       flexJSONString      `json:"category"`
-		Tags           flexJSONStringSlice `json:"tags"`
-		Labels         flexJSONStringSlice `json:"labels"`
-		TName          flexJSONString      `json:"tname"`
-		Title          flexJSONString      `json:"title"`
-		Username       flexJSONString      `json:"username"`
-		TorrentIn      *torrentInPayload   `json:"torrent_in"`
-		MediaIn        *mediaInPayload     `json:"media_in"`
-	}
+	type torrentInPayload = downloadTorrentInPayload
+	type mediaInPayload = downloadMediaInPayload
+	var req downloadAddRequest
 
 	var uploadedTorrentBytes []byte
 	var uploadedFileName string
@@ -1672,6 +1982,52 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	submittedRemoteURLOnly := len(opts.TorrentBytes) == 0 && strings.TrimSpace(opts.Magnet) == "" && strings.TrimSpace(opts.URL) != ""
+	preHashes, _ := downloader.ExtractInfoHashes(opts.TorrentBytes, firstNonEmptyAPI(opts.Magnet, opts.URL))
+	preHashCandidates := preHashes.Candidates()
+	unlockDownloadAdd, lockedDownloadKeys := sharedDownloadAddLocker.LockAll(dlName, preHashCandidates...)
+	defer func() {
+		if unlockDownloadAdd != nil {
+			unlockDownloadAdd()
+		}
+	}()
+
+	preVerifiedOwned := false
+	if len(preHashCandidates) > 0 {
+		preCheck := checkExistingTorrentOwnershipForAPI(r.Context(), s.deps.Downloader, drv, s.deps.DB, dlName, opts, preHashCandidates, false)
+		if preCheck.Found {
+			if preCheck.ForeignOwned {
+				msg := "下载器中已存在相同任务但归属/保存路径不属于当前实例，已拒绝接管以免串扰原任务"
+				if s.deps.Logs != nil {
+					logTitle := strings.TrimSpace(string(req.TName))
+					if logTitle == "" && req.TorrentIn != nil {
+						logTitle = strings.TrimSpace(string(req.TorrentIn.Title))
+					}
+					s.deps.Logs.Logger(domain.ScopeDownload).WarnContext(r.Context(), "手动推送下载命中外部实例同 hash 任务，已拒绝接管且未修改原任务标签",
+						"downloader", dlName,
+						"title", logTitle,
+						"hash", preCheck.MatchedHash,
+						"existing_save_path", preCheck.Existing.SavePath,
+						"existing_tags", strings.Join(preCheck.Existing.Tags, ","),
+						"expected_save_path", opts.SavePath,
+						"reason", preCheck.Ownership.Reason,
+					)
+				}
+				writeJSON(w, http.StatusConflict, APIResponse{
+					Success: false,
+					Message: msg,
+					Data: map[string]any{
+						"downloader":    dlName,
+						"hash":          preCheck.MatchedHash,
+						"foreign_owned": true,
+						"reason":        preCheck.Ownership.Reason,
+					},
+				})
+				return
+			}
+			preVerifiedOwned = true
+		}
+	}
+
 	startAt := time.Now()
 	res, err := drv.AddTorrent(r.Context(), opts)
 	if err != nil {
@@ -1725,8 +2081,81 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if resAlreadyExists && resHash != "" && len(opts.Tags) > 0 {
-		_ = drv.SetTorrentTags(r.Context(), []string{resHash}, opts.Tags, true)
+	if resAlreadyExists {
+		if !preVerifiedOwned {
+			var postHashes []string
+			if resHash != "" {
+				postHashes = append(postHashes, resHash)
+			}
+			postHashes = append(postHashes, preHashCandidates...)
+			postCheck := checkExistingTorrentOwnershipForAPI(r.Context(), s.deps.Downloader, drv, s.deps.DB, dlName, opts, postHashes, true)
+			if postCheck.Err != nil || !postCheck.Found {
+				verifyReason := "下载器未返回该已存在任务的详细信息，无法核验归属"
+				if postCheck.Err != nil {
+					verifyReason = postCheck.Err.Error()
+				}
+				msg := "下载器中已存在相同任务但归属核验失败，已拒绝接管以免串扰外部任务"
+				if s.deps.Logs != nil {
+					logTitle := strings.TrimSpace(string(req.TName))
+					if logTitle == "" && req.TorrentIn != nil {
+						logTitle = strings.TrimSpace(string(req.TorrentIn.Title))
+					}
+					s.deps.Logs.Logger(domain.ScopeDownload).WarnContext(r.Context(), "手动推送下载返回已存在任务但 Post-Add 归属校验失败，已 Fail-Closed 拒绝修改标签与落库",
+						"downloader", dlName,
+						"title", logTitle,
+						"hash", resHash,
+						"reason", verifyReason,
+					)
+				}
+				writeJSON(w, http.StatusConflict, APIResponse{
+					Success: false,
+					Message: msg,
+					Data: map[string]any{
+						"downloader":           dlName,
+						"hash":                 resHash,
+						"ownership_unverified": true,
+						"reason":               verifyReason,
+					},
+				})
+				return
+			}
+			if postCheck.ForeignOwned {
+				msg := "下载器中已存在相同任务但归属/保存路径不属于当前实例，已拒绝接管以免串扰原任务"
+				if s.deps.Logs != nil {
+					logTitle := strings.TrimSpace(string(req.TName))
+					if logTitle == "" && req.TorrentIn != nil {
+						logTitle = strings.TrimSpace(string(req.TorrentIn.Title))
+					}
+					s.deps.Logs.Logger(domain.ScopeDownload).WarnContext(r.Context(), "手动推送下载返回已存在外部实例同 hash 任务，已拒绝修改标签与落库",
+						"downloader", dlName,
+						"title", logTitle,
+						"hash", postCheck.MatchedHash,
+						"existing_save_path", postCheck.Existing.SavePath,
+						"existing_tags", strings.Join(postCheck.Existing.Tags, ","),
+						"expected_save_path", opts.SavePath,
+						"reason", postCheck.Ownership.Reason,
+					)
+				}
+				writeJSON(w, http.StatusConflict, APIResponse{
+					Success: false,
+					Message: msg,
+					Data: map[string]any{
+						"downloader":    dlName,
+						"hash":          postCheck.MatchedHash,
+						"foreign_owned": true,
+						"reason":        postCheck.Ownership.Reason,
+					},
+				})
+				return
+			}
+		}
+		if resHash != "" {
+			if len(opts.Tags) > 0 {
+				_ = drv.SetTorrentTags(r.Context(), []string{resHash}, opts.Tags, true)
+			}
+			// 已有种子重新下单时移除旧「已整理」标签，使自动整理巡检可重新接管入库
+			_ = downloader.RemoveTorrentTags(r.Context(), drv, []string{resHash}, []string{downloader.TransferredTag})
+		}
 	}
 
 	// 5. 推送成功后写入存量 downloadhistory 表，确保「下载历史」与后续整理联动闭环
@@ -1848,18 +2277,26 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 		if res != nil {
 			hash = strings.TrimSpace(res.Hash)
 		}
+		// 若添加前未提取到 hash（例如裸 URL）或下载器返回了未加锁的规范 hash，补持 (downloader, hash) 互斥锁再查重落库。
+		if hash != "" {
+			resLockKey := strings.ToLower(strings.TrimSpace(dlName)) + "\x00" + strings.ToLower(hash)
+			if _, alreadyLocked := lockedDownloadKeys[resLockKey]; !alreadyLocked {
+				if unlockDownloadAdd != nil {
+					unlockDownloadAdd()
+				}
+				unlockDownloadAdd, lockedDownloadKeys = sharedDownloadAddLocker.LockAll(dlName, hash)
+			}
+		}
 		savePath := stripLocalStoragePrefix(string(req.SavePath))
 		if savePath == "" {
 			savePath = "/"
 		}
-		skipHistInsert := false
-		if res != nil && res.AlreadyExists && hash != "" {
-			if existingHist, herr := s.deps.DB.GetDownloadHistoryByHashes(r.Context(), []string{hash}); herr == nil {
-				if _, found := existingHist[strings.ToLower(hash)]; found {
-					skipHistInsert = true
-				}
-			}
+		histCheckHashes := make([]string, 0, 1+len(preHashCandidates))
+		if hash != "" {
+			histCheckHashes = append(histCheckHashes, hash)
 		}
+		histCheckHashes = append(histCheckHashes, preHashCandidates...)
+		skipHistInsert := hasExistingDownloadHistoryLocked(r.Context(), s.deps.DB, dlName, resAlreadyExists, histCheckHashes...)
 		if !skipHistInsert {
 			_, _ = s.deps.DB.InsertDownloadHistory(r.Context(), &db.DownloadHistoryRow{
 				Path:               savePath,
@@ -1881,7 +2318,7 @@ func (s *Server) handleAddDownload(w http.ResponseWriter, r *http.Request) {
 				Channel:            "Web",
 			})
 		}
-		if s.deps.Bus != nil && (res == nil || !res.AlreadyExists) {
+		if s.deps.Bus != nil && !resAlreadyExists && !skipHistInsert {
 			titleYear := mediaTitle
 			if mediaYear != "" && !strings.Contains(titleYear, mediaYear) {
 				titleYear = fmt.Sprintf("%s (%s)", mediaTitle, mediaYear)
@@ -2204,41 +2641,43 @@ func (s *Server) controlDownload(w http.ResponseWriter, r *http.Request, action 
 
 // ==================== /api/v1/transfer/* ====================
 
+type manualTransferRequest struct {
+	Path                  string                   `json:"path"`
+	Src                   string                   `json:"src"`
+	SrcStorage            string                   `json:"src_storage"`
+	FileItems             []manualTransferFileItem `json:"fileitems"`
+	TargetPath            string                   `json:"target_path"`
+	TargetStorage         string                   `json:"target_storage"`
+	DestRoot              string                   `json:"dest_root"`
+	TransferType          string                   `json:"transfer_type"`
+	EpisodeOffset         string                   `json:"episode_offset"`
+	EpisodeGroup          string                   `json:"episode_group"`
+	EpisodePart           string                   `json:"episode_part"`
+	MediaType             string                   `json:"type_name"`
+	TMDBID                int                      `json:"tmdbid"`
+	DoubanID              string                   `json:"doubanid"`
+	BangumiID             int                      `json:"bangumiid"`
+	SubscribeID           int64                    `json:"subscribe_id"`
+	Season                *int                     `json:"season"`
+	Episodes              []int                    `json:"episodes"`
+	Part                  string                   `json:"part"`
+	DownloadHash          string                   `json:"download_hash"`
+	LibraryTypeFolder     *bool                    `json:"library_type_folder"`
+	LibraryCategoryFolder *bool                    `json:"library_category_folder"`
+	NonRapidStrategy      string                   `json:"non_rapid_strategy"`
+	OverwriteMode         string                   `json:"overwrite_mode"`
+	LogID                 int64                    `json:"logid"`
+	LogIDs                []int64                  `json:"logids"`
+	Reorganize            bool                     `json:"reorganize"`
+	CleanupOldDest        *bool                    `json:"cleanup_old_dest"`
+	Background            bool                     `json:"background"`
+	DryRun                bool                     `json:"dry_run"`
+}
+
 func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	type manualFileItem = manualTransferFileItem
-	var req struct {
-		Path                  string           `json:"path"`
-		Src                   string           `json:"src"`
-		SrcStorage            string           `json:"src_storage"`
-		FileItems             []manualFileItem `json:"fileitems"`
-		TargetPath            string           `json:"target_path"`
-		TargetStorage         string           `json:"target_storage"`
-		DestRoot              string           `json:"dest_root"`
-		TransferType          string           `json:"transfer_type"`
-		EpisodeOffset         string           `json:"episode_offset"`
-		EpisodeGroup          string           `json:"episode_group"`
-		EpisodePart           string           `json:"episode_part"`
-		MediaType             string           `json:"type_name"`
-		TMDBID                int              `json:"tmdbid"`
-		DoubanID              string           `json:"doubanid"`
-		BangumiID             int              `json:"bangumiid"`
-		SubscribeID           int64            `json:"subscribe_id"`
-		Season                *int             `json:"season"`
-		Episodes              []int            `json:"episodes"`
-		Part                  string           `json:"part"`
-		DownloadHash          string           `json:"download_hash"`
-		LibraryTypeFolder     *bool            `json:"library_type_folder"`
-		LibraryCategoryFolder *bool            `json:"library_category_folder"`
-		NonRapidStrategy      string           `json:"non_rapid_strategy"`
-		OverwriteMode         string           `json:"overwrite_mode"`
-		LogID                 int64            `json:"logid"`
-		LogIDs                []int64          `json:"logids"`
-		Reorganize            bool             `json:"reorganize"`
-		CleanupOldDest        *bool            `json:"cleanup_old_dest"`
-		Background            bool             `json:"background"`
-		DryRun                bool             `json:"dry_run"`
-	}
+	var req manualTransferRequest
 	if err := decodeJSONBody(r, &req); err != nil {
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeTransfer).WarnContext(r.Context(), "手动整理请求参数解析失败", "error", err.Error())
@@ -2530,7 +2969,9 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		rawTarget    string
 		destStorage  string
 		destRoot     string
+		sourceRoot   string
 		transferType string
+		scraping     bool
 		parsed       *domain.ParsedMedia
 		media        *domain.MediaInfo
 		isBlurayDir  bool
@@ -2600,10 +3041,6 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		// 在合成兜底 MediaInfo 前检查是否真正命中有效外部元数据 ID
 		recognized := hasValidManualMetadata(media)
 
-		// 强制覆写季号、集数、集数偏移、Part、剧集组并重算 SeasonEpisode，确保预览=实盘=DB
-		domain.SnapshotMediaCorrection(parsed)
-		parsed = applyManualOverridesToParsed(parsed, req.Season, req.Episodes, req.EpisodeOffset, partHintReq, episodeGroup)
-
 		explicitMediaType := domain.NormalizeMediaType(req.MediaType)
 		mType := explicitMediaType
 		if mType == domain.MediaTypeUnknown && media != nil && media.Type != domain.MediaTypeUnknown {
@@ -2667,10 +3104,28 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			media.Category = strings.TrimSpace(s.deps.CategoryMatcher.MatchMediaInfo(media))
 		}
 
+		// 先执行 episode.remap 插件季集修正（传入完整 MediaInfo 与原始季集），再叠加用户手动显式覆写，确保预览=实盘=DB
+		if parsed != nil {
+			parsed, _ = chain.ApplyTransferEpisodeRemap(
+				runCtx,
+				s.episodeRemapHooks(),
+				srcPath,
+				"",
+				parsed,
+				media,
+				req.SubscribeID,
+				req.Season,
+				episodeGroup,
+			)
+		}
+		domain.SnapshotMediaCorrection(parsed)
+		parsed = applyManualOverridesToParsed(parsed, req.Season, req.Episodes, req.EpisodeOffset, partHintReq, episodeGroup)
+
 		// 逐项解析目标存储、根目录与目录默认整理方式：显式 target_storage → Directories 目录规则 → 旧历史 dest_storage → local
 		itemDestStorage, itemDestRoot, itemDirTransferType := s.resolveManualItemTransferPolicy(
 			runCtx, srcPath, mType, media.Category, explicitTargetStorage, explicitDestRoot, primarySnap,
 		)
+		itemSourceRoot, itemScraping := s.resolveManualItemDirectoryExtras(runCtx, srcPath, mType, media.Category, itemDestRoot)
 
 		rawTarget := ""
 		if len(items) == 1 && explicitRelTarget != "" {
@@ -2728,7 +3183,9 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			rawTarget:    rawTarget,
 			destStorage:  itemDestStorage,
 			destRoot:     itemDestRoot,
+			sourceRoot:   itemSourceRoot,
 			transferType: itemDirTransferType,
+			scraping:     itemScraping,
 			parsed:       parsed,
 			media:        media,
 			isBlurayDir:  isBlurayDir,
@@ -2827,7 +3284,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 	strmRuntimeCfg := s.currentStrmRuntimeConfig(r)
 	manualStagingPrefixes := append([]string(nil), strmRuntimeCfg.StagingPrefixes...)
 
-	executeBatch := func(runCtx context.Context, queueKeys []string, itemCtxs []context.Context, itemCancels []context.CancelFunc) manualBatchSummary {
+	executeBatch := func(runCtx context.Context, drainCh <-chan struct{}, queueKeys []string, itemCtxs []context.Context, itemCancels []context.CancelFunc) manualBatchSummary {
 		usedManualCompanions := make(map[string]bool, len(items)*2)
 		usedManualBlurayTargets := make(map[string]int, len(items))
 		cloudDirItemsCache := make(map[string][]cloud115.FileItem, len(preloadedU115Dirs))
@@ -2900,6 +3357,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		outcomes := make([]*chain.TransferOutcome, 0, len(items))
 		newTransferIDs := make(map[int64]bool, len(items))
 		handledOldLogIDs := make([]int64, 0, len(oldLogIDs))
+		var movedCandidates []chain.MovedSrcCandidate
 		var failedMsgs []string
 		cancelledCount := 0
 		if len(items) > 1 && s.deps.TransferChain != nil {
@@ -2925,6 +3383,22 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			itemCtx := runCtx
 			if idx < len(itemCtxs) && itemCtxs[idx] != nil {
 				itemCtx = itemCtxs[idx]
+			}
+			// 若服务已进入优雅停机排空期，不再启动尚未开始的后续排队项（当前已进入执行中的项会在宽限期内安全落盘）
+			if drainCh != nil {
+				select {
+				case <-drainCh:
+					cancelledCount++
+					if qKey != "" && s.deps.TransferChain != nil {
+						s.deps.TransferChain.RemovePendingTask(qKey)
+					}
+					if transferLog != nil {
+						transferLog.InfoContext(runCtx, fmt.Sprintf("服务正在停机，已跳过尚未开始的后台整理项：%s", filepath.Base(it.Path)),
+							"src", it.Path)
+					}
+					continue
+				default:
+				}
 			}
 			// 若该排队项在等待期间已被用户从队列取消，或服务停机，立即清理占位并跳过
 			if itemCtx.Err() != nil {
@@ -3359,9 +3833,72 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			if !IsSupportedCloudStorage(execStorageSlug) {
 				execStorageSlug = "u115"
 			}
+			execSourceRoot := ""
+			if !adoptedLocalOldDest {
+				if srcStorage == "local" {
+					execSourceRoot = strings.TrimSpace(resolved.sourceRoot)
+					if execSourceRoot == "" || !pathStrictlyUnderRoot(effectiveSrcPath, execSourceRoot) {
+						execSourceRoot = s.resolveSafeFallbackManualSourceRoot(effectiveSrcPath, effectiveSearchRoot, isBlurayDir)
+					}
+				} else if IsSupportedCloudStorage(srcStorage) {
+					if cr := strings.TrimSpace(resolved.sourceRoot); cr != "" {
+						normRoot := path.Clean("/" + strings.TrimLeft(cr, "/"))
+						normSrc := path.Clean("/" + strings.TrimLeft(strings.TrimSpace(effectiveSrcPath), "/"))
+						if normRoot != "/" && normSrc != normRoot && strings.HasPrefix(normSrc, normRoot+"/") {
+							execSourceRoot = normRoot
+						}
+					}
+				}
+			}
+			execDeleteSource := deleteSource && !adoptedLocalOldDest
+			manualDownloadHash := strings.ToLower(strings.TrimSpace(req.DownloadHash))
+			if manualDownloadHash == "" {
+				for _, snap := range itemOldSnaps {
+					if snap != nil && strings.TrimSpace(snap.DownloadHash) != "" {
+						manualDownloadHash = strings.ToLower(strings.TrimSpace(snap.DownloadHash))
+						break
+					}
+				}
+			}
+			manualLocalRoot := ""
+			if s.deps.TransferChain != nil {
+				manualLocalRoot = s.deps.TransferChain.Projector().LocalRoot
+			}
+			var manualOnAsyncComplete func(context.Context, *chain.TransferOutcome, error)
+			if asyncUpload && execDeleteSource && srcStorage == "local" && s.deps.Downloader != nil {
+				srcCopy := effectiveSrcPath
+				srcRootCopy := execSourceRoot
+				hashCopy := manualDownloadHash
+				boundTypeCopy := domain.MediaTypeUnknown
+				if media != nil {
+					boundTypeCopy = media.Type
+				}
+				localRootCopy := manualLocalRoot
+				moveDeps := chain.MoveCleanupDeps{
+					Downloader:     s.deps.Downloader,
+					SubscribeChain: s.deps.SubscribeChain,
+					ExcludeMatcher: chain.LoadTransferExcludeMatcher(runCtx, s.deps.DB),
+					Logger:         transferLog,
+				}
+				manualOnAsyncComplete = func(cbCtx context.Context, asyncOut *chain.TransferOutcome, asyncErr error) {
+					if asyncErr == nil && asyncOut != nil && asyncOut.Status && !asyncOut.Skipped {
+						chain.AutoDeleteMovedTorrentsBySrcPaths(cbCtx, moveDeps, []chain.MovedSrcCandidate{
+							{
+								SrcPath:      srcCopy,
+								CloudSuccess: true,
+								SourceRoot:   srcRootCopy,
+								DownloadHash: hashCopy,
+								BoundType:    boundTypeCopy,
+							},
+						}, localRootCopy, true)
+					}
+				}
+			}
 			outcome, err := s.deps.TransferChain.Execute(itemCtx, chain.TransferTask{
 				Mode:                     mode,
-				DeleteSource:             deleteSource && !adoptedLocalOldDest,
+				DeleteSource:             execDeleteSource,
+				SourceRoot:               execSourceRoot,
+				Scraping:                 resolved.scraping,
 				OverwriteMode:            itemOverwriteMode,
 				CompanionFiles:           companions,
 				StagingPrefixes:          manualStagingPrefixes,
@@ -3380,11 +3917,12 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 				Episodes:                 episodes,
 				EpisodeGroup:             episodeGroup,
 				FileSize:                 fileSize,
-				DownloadHash:             strings.ToLower(strings.TrimSpace(req.DownloadHash)),
+				DownloadHash:             manualDownloadHash,
 				NonRapidStrategyOverride: strategyOverride,
 				AsyncUpload:              asyncUpload,
 				ReplaceLogIDs:            itemReplaceLogIDs,
 				ReplaceOldTargets:        replaceOldTargets,
+				OnAsyncComplete:          manualOnAsyncComplete,
 			})
 			if err != nil {
 				failedMsgs = append(failedMsgs, filepath.Base(it.Path)+": "+err.Error())
@@ -3395,7 +3933,61 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 				newTransferIDs[outcome.TransferID] = true
 				handledOldLogIDs = append(handledOldLogIDs, itemReplaceLogIDs...)
 			}
+			if outcome != nil && outcome.Status && !outcome.Skipped && !outcome.Queued && srcStorage == "local" && !adoptedLocalOldDest && s.deps.Downloader != nil {
+				actualMove := execDeleteSource ||
+					(mode == chain.TransferModeLocalMove && (outcome.ActualMode == "" || outcome.ActualMode == chain.TransferModeLocalMove))
+				if actualMove {
+					destStor := strings.ToLower(strings.TrimSpace(outcome.DestStorage))
+					isCloudOut := IsSupportedCloudStorage(destStor) || outcome.CloudUploaded || strings.TrimSpace(outcome.CloudPath) != ""
+					destLocal := ""
+					if !isCloudOut {
+						destLocal = strings.TrimSpace(outcome.DestPath)
+					}
+					boundType := domain.MediaTypeUnknown
+					if media != nil {
+						boundType = media.Type
+					}
+					movedCandidates = append(movedCandidates, chain.MovedSrcCandidate{
+						SrcPath:       effectiveSrcPath,
+						DestLocalPath: destLocal,
+						CloudSuccess:  isCloudOut,
+						SourceRoot:    execSourceRoot,
+						DownloadHash:  manualDownloadHash,
+						BoundType:     boundType,
+					})
+				}
+			}
 			outcomes = append(outcomes, outcome)
+		}
+
+		// 手动 move 整理全部落盘后，复用 Fail-Closed 与辅种保护安全清理对应已完成下载任务，
+		// 存在同路径辅种或删种失败时自动回退补贴「已整理」标签并释放订阅租约。
+		if len(movedCandidates) > 0 && s.deps.Downloader != nil {
+			manualLocalRoot := ""
+			if s.deps.TransferChain != nil {
+				manualLocalRoot = s.deps.TransferChain.Projector().LocalRoot
+			}
+			cleanupCtx := context.WithoutCancel(runCtx)
+			chain.AutoDeleteMovedTorrentsBySrcPaths(cleanupCtx, chain.MoveCleanupDeps{
+				Downloader:     s.deps.Downloader,
+				SubscribeChain: s.deps.SubscribeChain,
+				ExcludeMatcher: chain.LoadTransferExcludeMatcher(cleanupCtx, s.deps.DB),
+				Logger:         transferLog,
+			}, movedCandidates, manualLocalRoot, true)
+		} else if len(movedCandidates) > 0 && s.deps.SubscribeChain != nil {
+			// 无下载器实例但显式携带 download_hash 完成手动 move 时，安全释放对应订阅租约
+			releasedHashes := make(map[string]struct{}, len(movedCandidates))
+			for _, cand := range movedCandidates {
+				nh := downloader.NormalizeHash(cand.DownloadHash)
+				if nh == "" {
+					continue
+				}
+				if _, dup := releasedHashes[nh]; dup {
+					continue
+				}
+				releasedHashes[nh] = struct{}{}
+				s.deps.SubscribeChain.ReleaseLeasesByHash(nh)
+			}
 		}
 
 		// 重新整理收尾：仅清理已真正成功替换的旧历史记录（与底层按 src 去重双保险），绝不删除失败项的原历史
@@ -3451,9 +4043,40 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		return summary
 	}
 
-	// 后台队列模式：立即将所有待整理项注册到活跃整理列表（支持整理页/顶栏实时进度与单项取消），随后异步顺序执行
+	// 后台队列模式：立即将所有待整理项注册到活跃整理列表（支持整理页/顶栏实时进度与单项取消），随后异步顺序执行并纳入停机追踪
 	if req.Background {
-		bgCtx := logging.WithTraceID(s.deps.TransferChain.BackgroundContext(), traceID)
+		if s.deps.TransferChain != nil && s.deps.TransferChain.IsClosing() {
+			writeJSON(w, http.StatusServiceUnavailable, APIResponse{
+				Success: false,
+				Message: "服务正在停机，暂不接受新的后台整理任务",
+			})
+			return
+		}
+		baseBgCtx, bgDrainCh, ok := s.tryBeginBackgroundTransfer()
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, APIResponse{
+				Success: false,
+				Message: "服务正在停机，暂不接受新的后台整理任务",
+			})
+			return
+		}
+		batchCtx, batchCancel := context.WithCancel(baseBgCtx)
+		stopChainCancel := func() bool { return false }
+		if s.deps.TransferChain != nil {
+			if chainBgCtx := s.deps.TransferChain.BackgroundContext(); chainBgCtx != nil {
+				stopChainCancel = context.AfterFunc(chainBgCtx, batchCancel)
+			}
+		}
+		started := false
+		defer func() {
+			if !started {
+				stopChainCancel()
+				batchCancel()
+				s.bgTransferWG.Done()
+			}
+		}()
+
+		bgCtx := logging.WithTraceID(batchCtx, traceID)
 		queueKeys := make([]string, len(items))
 		itemCtxs := make([]context.Context, len(items))
 		itemCancels := make([]context.CancelFunc, len(items))
@@ -3510,8 +4133,12 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			}, itemCancel)
 		}
 
+		started = true
 		go func() {
-			_ = executeBatch(bgCtx, queueKeys, itemCtxs, itemCancels)
+			defer s.bgTransferWG.Done()
+			defer stopChainCancel()
+			defer batchCancel()
+			_ = executeBatch(bgCtx, bgDrainCh, queueKeys, itemCtxs, itemCancels)
 		}()
 
 		writeJSON(w, http.StatusOK, APIResponse{
@@ -3526,7 +4153,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summary := executeBatch(ctx, nil, nil, nil)
+	summary := executeBatch(ctx, nil, nil, nil, nil)
 	outcomes := summary.outcomes
 	failedMsgs := summary.failedMsgs
 	rapidCount := summary.rapidCount
@@ -3604,10 +4231,12 @@ func (s *Server) handleTransferQueue(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, tasks)
 }
 
+type transferQueueTaskKeyRequest struct {
+	Key string `json:"key"`
+}
+
 func (s *Server) handleTransferQueueForceUpload(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Key string `json:"key"`
-	}
+	var body transferQueueTaskKeyRequest
 	if err := decodeJSONBody(r, &body); err != nil || strings.TrimSpace(body.Key) == "" {
 		writeDetailError(w, http.StatusBadRequest, "缺少任务标识 key")
 		return
@@ -3620,9 +4249,7 @@ func (s *Server) handleTransferQueueForceUpload(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleTransferQueueCancel(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Key string `json:"key"`
-	}
+	var body transferQueueTaskKeyRequest
 	if err := decodeJSONBody(r, &body); err != nil || strings.TrimSpace(body.Key) == "" {
 		writeDetailError(w, http.StatusBadRequest, "缺少任务标识 key")
 		return
@@ -4028,8 +4655,6 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 				reqEpisodes = append(reqEpisodes, ep)
 			}
 		}
-		domain.SnapshotMediaCorrection(parsed)
-		parsed = applyManualOverridesToParsed(parsed, reqSeason, reqEpisodes, episodeOffset, partHint, episodeGroup)
 
 		ext := ""
 		if !isDir {
@@ -4082,6 +4707,11 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 		}
 		s.correctTransferMedia(ctx, parsed, media, baseInput, subtitle, correctionHistory)
 		category = strings.TrimSpace(media.Category)
+
+		// 先经 episode.remap 插件修正季集，再叠加用户显式手动预览覆写，保证预览与实际整理结果一致
+		parsed, _ = chain.ApplyTransferEpisodeRemap(ctx, s.episodeRemapHooks(), filename, subtitle, parsed, media, 0, reqSeason, episodeGroup)
+		domain.SnapshotMediaCorrection(parsed)
+		parsed = applyManualOverridesToParsed(parsed, reqSeason, reqEpisodes, episodeOffset, partHint, episodeGroup)
 
 		// BUG-205：预览与 manual 复用同一目标存储与根目录解析，确保显式 target_storage 优先
 		resolvedDestStorage, resolvedDestRoot = s.resolveManualItemDestStorageAndRoot(
@@ -4564,9 +5194,10 @@ func (s *Server) safeDeleteLocalTransferPathWithMeta(rawPath string) (deleted bo
 	return true, false, ""
 }
 
-// cleanupLocalSiblingCompanions 在单个本地视频文件被安全删除后，同步清理同目录严格同 stem 的伴生字幕/外挂音轨文件。
-func (s *Server) cleanupLocalSiblingCompanions(videoPath string) (int, []string) {
-	companions := chain.FindSiblingLocalCompanions(videoPath)
+// cleanupLocalSiblingMediaSidecars 在单个本地媒体文件被安全删除后，同步清理同目录严格同 stem 的伴生文件
+// （includeScrapeAssets=true 时同时包含 .nfo/-thumb.*/-mediainfo.json 等刮削伴生）。
+func (s *Server) cleanupLocalSiblingMediaSidecars(primaryPath string, includeScrapeAssets bool) (int, []string) {
+	companions := chain.FindSiblingMediaSidecars(primaryPath, includeScrapeAssets)
 	if len(companions) == 0 {
 		return 0, nil
 	}
@@ -4583,99 +5214,636 @@ func (s *Server) cleanupLocalSiblingCompanions(videoPath string) (int, []string)
 	return removed, warns
 }
 
-// cleanupEmptyLocalTransferParents 在本地视频及其伴生文件删净后，向上安全回收已变空的受控子目录。
-// 仅当目录严格位于已配置 Directories 根目录之下且完全为空时执行，绝不触碰存储根目录、符号链接逃逸路径或敏感路径。
-func (s *Server) cleanupEmptyLocalTransferParents(dir string, rootKeys []string) {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" || hasDotDotSegment(trimmed) {
-		return
+// cleanupStrmSiblingMediaSidecars 在删整理历史勾选 delete_dest=true 删除 .strm 后，
+// 严格在允许的 STRM 根目录边界内清理同 stem 字幕、音轨与刮削伴生文件（不影响 SafeDeleteOrphanStrm 死链审计）。
+func (s *Server) cleanupStrmSiblingMediaSidecars(strmPath string, allowedStrmRoots []string) int {
+	if len(allowedStrmRoots) == 0 {
+		return 0
 	}
-	cur := filepath.Clean(trimmed)
-	if !filepath.IsAbs(cur) || cur == "/" || cur == "." {
-		return
+	sidecars := chain.FindSiblingMediaSidecars(strmPath, true)
+	if len(sidecars) == 0 {
+		return 0
 	}
-	allRoots, byKey := s.listConfiguredTransferRoots()
-	if len(allRoots) == 0 {
-		return
+	removed := 0
+	for _, sc := range sidecars {
+		validPath, err := domain.ValidatePathStrictlyUnderRoots(sc, allowedStrmRoots...)
+		if err != nil {
+			continue
+		}
+		fi, lerr := os.Lstat(validPath)
+		if lerr != nil || fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if rerr := os.Remove(validPath); rerr == nil {
+			removed++
+		}
 	}
-	stopRoot := ""
-	for _, k := range rootKeys {
-		for _, root := range byKey[k] {
-			if pathStrictlyUnderRoot(cur, root) {
-				if len(filepath.ToSlash(root)) > len(filepath.ToSlash(stopRoot)) {
-					stopRoot = root
+	return removed
+}
+
+func (s *Server) collectAllowedLibraryAndStrmRoots(ctx context.Context, includeStrm bool) []string {
+	_, byKey := s.listConfiguredTransferRoots()
+	var roots []string
+	seen := make(map[string]struct{}, 8)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || hasDotDotSegment(trimmed) {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if !filepath.IsAbs(clean) || clean == "/" || clean == "." {
+			return
+		}
+		key := strings.ToLower(filepath.ToSlash(clean))
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, clean)
+	}
+	for _, k := range []string{"library_path", "path"} {
+		for _, r := range byKey[k] {
+			if !s.isBlockedSensitivePath(r) {
+				add(r)
+			}
+		}
+	}
+	if includeStrm {
+		add(s.deps.DefaultStrmRoot)
+		if s.deps.StrmWriter != nil {
+			add(s.deps.StrmWriter.Projector().StrmRoot)
+		}
+		if s.deps.DB != nil {
+			rtCfg := LoadStrmRuntimeConfig(ctx, s.deps.DB, s.deps.DefaultStrmRoot, s.deps.DefaultRedirectBaseURL)
+			add(rtCfg.StrmOutputDir)
+			for _, mp := range rtCfg.EffectiveMappings {
+				if mp.Enabled {
+					add(mp.StrmDir)
 				}
 			}
 		}
 	}
-	if stopRoot == "" {
-		return
+	return roots
+}
+
+// collectProtectedLibraryAndStrmRoots 在基础媒体库/STRM 根目录之上，追加受保护的一级类型目录
+// （如「电影」「电视剧」）与二级分类目录边界（来自 CategoryMatcher 与 Directories 规则），
+// 确保 CleanupOrphanLibraryParents 回收空影片目录时绝不误删共享分类目录或媒体库根。
+func (s *Server) collectProtectedLibraryAndStrmRoots(ctx context.Context, includeStrm bool, targetPaths ...string) []string {
+	baseRoots := s.collectAllowedLibraryAndStrmRoots(ctx, includeStrm)
+	if len(baseRoots) == 0 {
+		return nil
 	}
-	for depth := 0; depth < 6; depth++ {
-		if cur == "" || cur == "/" || cur == "." {
+	seen := make(map[string]struct{}, len(baseRoots)*8)
+	out := make([]string, 0, len(baseRoots)*8)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || hasDotDotSegment(trimmed) {
 			return
 		}
-		if s.isBlockedSensitivePath(cur) {
+		clean := filepath.Clean(trimmed)
+		if !filepath.IsAbs(clean) || clean == "/" || clean == "." {
 			return
 		}
-		slashParts := strings.Split(strings.Trim(filepath.ToSlash(cur), "/"), "/")
-		if len(slashParts) < 2 {
+		key := strings.ToLower(filepath.ToSlash(clean))
+		if _, dup := seen[key]; dup {
 			return
 		}
-		if !pathStrictlyUnderRoot(cur, stopRoot) || pathMatchesAnyConfiguredRoot(cur, allRoots) {
+		seen[key] = struct{}{}
+		out = append(out, clean)
+	}
+	for _, r := range baseRoots {
+		add(r)
+	}
+
+	typeDirs := []string{"电影", "电视剧", "动漫", "纪录片", "综艺", "Movies", "Movie", "TV", "Shows", "Series", "Anime"}
+	typeSeen := make(map[string]struct{}, len(typeDirs)+4)
+	for _, td := range typeDirs {
+		typeSeen[strings.ToLower(td)] = struct{}{}
+	}
+
+	catSeen := make(map[string]struct{}, 16)
+	var catDirs []string
+	addCat := func(name string) {
+		n := strings.TrimSpace(name)
+		if n == "" || strings.ContainsAny(n, `/\`) || n == "." || n == ".." {
 			return
 		}
-		fi, err := os.Lstat(cur)
-		if err != nil || !fi.IsDir() {
+		key := strings.ToLower(n)
+		if _, dup := catSeen[key]; dup {
 			return
 		}
-		if realCur, rerr := filepath.EvalSymlinks(cur); rerr == nil {
-			if s.isBlockedSensitivePath(realCur) || !pathStrictlyUnderRoot(realCur, stopRoot) || pathMatchesAnyConfiguredRoot(realCur, allRoots) {
-				return
+		catSeen[key] = struct{}{}
+		catDirs = append(catDirs, n)
+	}
+	if s.deps.CategoryMatcher != nil {
+		cfg := s.deps.CategoryMatcher.Config()
+		for _, r := range cfg.Movie {
+			addCat(r.Name)
+		}
+		for _, r := range cfg.TV {
+			addCat(r.Name)
+		}
+	}
+
+	// 读取 Directories 配置中的显式类型/分类名与 library_type_folder / library_category_folder 开关
+	type dirFolderPolicy struct {
+		root        string
+		typeFolder  bool
+		catFolder   bool
+		hasExplicit bool
+	}
+	var dirPolicies []dirFolderPolicy
+	if s.deps.DB != nil {
+		if raw, ok, err := s.deps.DB.GetConfig(ctx, "Directories"); err == nil && ok && raw != nil {
+			if arr, ok := raw.([]any); ok {
+				for _, it := range arr {
+					m, ok := it.(map[string]any)
+					if !ok {
+						continue
+					}
+					if mt := strings.TrimSpace(flexAnyToStr(m["media_type"])); mt != "" && !strings.ContainsAny(mt, `/\`) {
+						if _, dup := typeSeen[strings.ToLower(mt)]; !dup {
+							typeSeen[strings.ToLower(mt)] = struct{}{}
+							typeDirs = append(typeDirs, mt)
+						}
+					}
+					if mc := strings.TrimSpace(flexAnyToStr(m["media_category"])); mc != "" {
+						addCat(mc)
+					}
+					libPath := strings.TrimSpace(flexAnyToStr(m["library_path"]))
+					if libPath == "" {
+						libPath = strings.TrimSpace(flexAnyToStr(m["dir_dest_path"]))
+					}
+					if libPath != "" && filepath.IsAbs(filepath.Clean(libPath)) {
+						cleanLib := filepath.Clean(libPath)
+						tf := true
+						cf := false
+						hasExp := false
+						if v, exists := m["library_type_folder"]; exists {
+							if b, okB := coerceFlexBool(v); okB {
+								tf = b
+								hasExp = true
+							}
+						}
+						if v, exists := m["library_category_folder"]; exists {
+							if b, okB := coerceFlexBool(v); okB {
+								cf = b
+								hasExp = true
+							}
+						}
+						dirPolicies = append(dirPolicies, dirFolderPolicy{
+							root:        cleanLib,
+							typeFolder:  tf,
+							catFolder:   cf,
+							hasExplicit: hasExp,
+						})
+					}
+				}
 			}
 		}
-		entries, rerr := os.ReadDir(cur)
-		if rerr != nil || len(entries) > 0 {
+	}
+
+	// 为所有媒体库/STRM 基础根追加一级类型目录与二级分类目录边界
+	for _, root := range baseRoots {
+		for _, td := range typeDirs {
+			typePath := filepath.Join(root, td)
+			add(typePath)
+			for _, cd := range catDirs {
+				add(filepath.Join(typePath, cd))
+			}
+		}
+		for _, cd := range catDirs {
+			add(filepath.Join(root, cd))
+		}
+	}
+
+	// 针对具体目标路径结合 Directories 的 library_category_folder 开关补充自定义分类边界
+	// （避免用户自定义分类名未登记在 CategoryMatcher 时被清空最后一部影片后误删，同时绝不误保护剧集目录本身）
+	isSeasonDirName := func(seg string) bool {
+		low := strings.ToLower(strings.TrimSpace(seg))
+		return strings.HasPrefix(low, "season ") || strings.HasPrefix(low, "season_") ||
+			strings.HasPrefix(low, "season") && len(low) > len("season") && low[len("season")] >= '0' && low[len("season")] <= '9' ||
+			low == "specials" || low == "sps"
+	}
+	for _, tp := range targetPaths {
+		trimmed := strings.TrimSpace(tp)
+		if trimmed == "" || hasDotDotSegment(trimmed) {
+			continue
+		}
+		cleanTarget := filepath.Clean(trimmed)
+		if !filepath.IsAbs(cleanTarget) {
+			continue
+		}
+		targetDir := filepath.Dir(cleanTarget)
+		// 选择最长匹配的 Directories 规则，推算应受保护的自定义分类目录层级
+		bestIdx := -1
+		bestLen := -1
+		for idx, pol := range dirPolicies {
+			if pathStrictlyUnderRoot(targetDir, pol.root) && len(pol.root) > bestLen {
+				bestIdx = idx
+				bestLen = len(pol.root)
+			}
+		}
+		if bestIdx < 0 {
+			continue
+		}
+		pol := dirPolicies[bestIdx]
+		if !pol.catFolder {
+			continue
+		}
+		rel, rerr := filepath.Rel(pol.root, targetDir)
+		if rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		segs := strings.Split(filepath.ToSlash(rel), "/")
+		if pol.typeFolder {
+			// 仅当第 0 层确认为一级类型目录且后面至少包含「分类目录 + 影片目录」两层时，保护第 1 层自定义二级分类目录
+			if len(segs) >= 3 {
+				if _, okType := typeSeen[strings.ToLower(segs[0])]; okType && !isSeasonDirName(segs[1]) && !isSeasonDirName(segs[2]) {
+					add(filepath.Join(pol.root, segs[0]))
+					add(filepath.Join(pol.root, segs[0], segs[1]))
+				} else if okType && len(segs) >= 4 && !isSeasonDirName(segs[1]) {
+					// 剧集结构：<root>/<类型>/<自定义分类>/<剧集>/<Season 1>
+					add(filepath.Join(pol.root, segs[0]))
+					add(filepath.Join(pol.root, segs[0], segs[1]))
+				}
+			}
+		} else {
+			// 未开启类型目录但显式开启二级分类目录：<root>/<自定义分类>/<影片>/...（排除 <root>/<剧集>/<Season 1>）
+			if len(segs) >= 2 && !isSeasonDirName(segs[0]) && !isSeasonDirName(segs[1]) {
+				add(filepath.Join(pol.root, segs[0]))
+			}
+		}
+	}
+
+	return out
+}
+
+// cleanupOrphanLocalLibraryParents 在媒体库侧删除正片/原盘/.strm 后，沿父目录链安全回收孤立刮削元数据与空目录，
+// 并严格保护媒体库根、一级类型目录与二级分类目录边界。
+func (s *Server) cleanupOrphanLocalLibraryParents(ctx context.Context, dir string, includeStrm bool, targetPaths ...string) []string {
+	allowedRoots := s.collectProtectedLibraryAndStrmRoots(ctx, includeStrm, targetPaths...)
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	return chain.CleanupOrphanLibraryParents(dir, allowedRoots)
+}
+
+// cleanupCloudSiblingSubtitles 删除云端主视频后，同步清理云端同目录下严格同主干（stem）的外挂伴生字幕/音轨文件，
+// 严禁误删相邻集或其他视频文件的伴生，并同步失效对应云端缓存节点。
+func (s *Server) cleanupCloudSiblingSubtitles(ctx context.Context, storage, targetCloudPath, primaryFileID string) int {
+	if storage != "u115" && storage != "u139" {
+		return 0
+	}
+	cleanCloud := cleanCloudDisplayPath(targetCloudPath)
+	if cleanCloud == "" || cleanCloud == "/" {
+		return 0
+	}
+	parentDir := cleanCloudDisplayPath(path.Dir(cleanCloud))
+	base := path.Base(cleanCloud)
+	ext := path.Ext(base)
+	if base == "" || base == "/" || ext == "" || !chain.IsSupportedLocalVideoExt(ext) {
+		return 0
+	}
+	primaryStem := strings.TrimSuffix(base, ext)
+	if primaryStem == "" {
+		return 0
+	}
+
+	type cloudSibling struct {
+		fileID string
+		name   string
+		path   string
+		isDir  bool
+	}
+	var entries []cloudSibling
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	switch storage {
+	case "u115":
+		if s.deps.Cloud115 == nil {
+			return 0
+		}
+		parentCID := ""
+		if s.deps.DB != nil {
+			if cached, cerr := s.deps.DB.GetCloudFileCacheByPath(listCtx, "u115", parentDir); cerr == nil && cached != nil {
+				parentCID = strings.TrimSpace(cached.RemoteFileID)
+			}
+		}
+		if parentCID == "" {
+			if pItem, gerr := s.deps.Cloud115.GetItem(listCtx, parentDir); gerr == nil && pItem != nil {
+				parentCID = strings.TrimSpace(pItem.FileID)
+			}
+		}
+		items, err := s.deps.Cloud115.ListDir(listCtx, domain.QoSP0Realtime, parentCID, parentDir)
+		if err != nil {
+			return 0
+		}
+		for _, it := range items {
+			name := strings.TrimSpace(it.Name)
+			if name == "" && it.Path != "" {
+				name = path.Base(cleanCloudDisplayPath(it.Path))
+			}
+			fullPath := cleanCloudDisplayPath(it.Path)
+			if fullPath == "/" && name != "" {
+				fullPath = cleanCloudDisplayPath(path.Join(parentDir, name))
+			}
+			entries = append(entries, cloudSibling{
+				fileID: strings.TrimSpace(it.FileID),
+				name:   name,
+				path:   fullPath,
+				isDir:  it.IsDir,
+			})
+		}
+	case "u139":
+		if s.deps.Cloud139 == nil {
+			return 0
+		}
+		parentID := ""
+		if s.deps.DB != nil {
+			if cached, cerr := s.deps.DB.GetCloudFileCacheByPath(listCtx, "u139", parentDir); cerr == nil && cached != nil {
+				parentID = strings.TrimSpace(cached.RemoteFileID)
+			}
+		}
+		if parentID == "" {
+			if pItem, gerr := s.deps.Cloud139.GetItemStrict(listCtx, parentDir); gerr == nil && pItem != nil {
+				parentID = strings.TrimSpace(pItem.FileID)
+			}
+		}
+		items, err := s.deps.Cloud139.ListDir(listCtx, parentID, parentDir)
+		if err != nil {
+			return 0
+		}
+		for _, it := range items {
+			name := strings.TrimSpace(it.Name)
+			if name == "" && it.Path != "" {
+				name = path.Base(cleanCloudDisplayPath(it.Path))
+			}
+			fullPath := cleanCloudDisplayPath(it.Path)
+			if fullPath == "/" && name != "" {
+				fullPath = cleanCloudDisplayPath(path.Join(parentDir, name))
+			}
+			entries = append(entries, cloudSibling{
+				fileID: strings.TrimSpace(it.FileID),
+				name:   name,
+				path:   fullPath,
+				isDir:  it.IsDir,
+			})
+		}
+	}
+	if len(entries) == 0 {
+		return 0
+	}
+
+	// 收集同目录其他存活视频主文件的 stem，防止当前 stem 是更长视频名的前缀时误删对方伴生
+	var otherPrimaryStems []string
+	seenOther := make(map[string]struct{}, 4)
+	for _, ent := range entries {
+		if ent.isDir || ent.name == "" || strings.HasPrefix(ent.name, ".") {
+			continue
+		}
+		if (primaryFileID != "" && ent.fileID == primaryFileID) || strings.EqualFold(ent.name, base) {
+			continue
+		}
+		eExt := path.Ext(ent.name)
+		if chain.IsSupportedLocalVideoExt(eExt) || strings.EqualFold(eExt, ".strm") {
+			st := strings.TrimSuffix(ent.name, eExt)
+			lowSt := strings.ToLower(st)
+			if st != "" && !strings.EqualFold(st, primaryStem) {
+				if _, dup := seenOther[lowSt]; !dup {
+					seenOther[lowSt] = struct{}{}
+					otherPrimaryStems = append(otherPrimaryStems, st)
+				}
+			}
+		}
+	}
+
+	var matched []cloudSibling
+	for _, ent := range entries {
+		if ent.isDir || ent.fileID == "" || ent.name == "" || strings.HasPrefix(ent.name, ".") {
+			continue
+		}
+		if (primaryFileID != "" && ent.fileID == primaryFileID) || strings.EqualFold(ent.name, base) {
+			continue
+		}
+		eExt := path.Ext(ent.name)
+		if chain.IsSupportedLocalVideoExt(eExt) || strings.EqualFold(eExt, ".strm") {
+			continue
+		}
+		if !chain.IsSupportedLocalCompanionExt(eExt) {
+			continue
+		}
+		if len(ent.name) <= len(primaryStem) || !strings.EqualFold(ent.name[:len(primaryStem)], primaryStem) {
+			continue
+		}
+		// 严格点分隔（如 Show.S01E01.zh.ass / Show.S01E01.srt），绝不误删相邻集或其他前缀文件
+		if ent.name[len(primaryStem)] != '.' {
+			continue
+		}
+		belongsToOther := false
+		for _, otherStem := range otherPrimaryStems {
+			if len(otherStem) > len(primaryStem) && len(ent.name) > len(otherStem) &&
+				strings.EqualFold(ent.name[:len(otherStem)], otherStem) &&
+				(ent.name[len(otherStem)] == '.' || ent.name[len(otherStem)] == '-') {
+				belongsToOther = true
+				break
+			}
+		}
+		if belongsToOther {
+			continue
+		}
+		matched = append(matched, ent)
+	}
+	if len(matched) == 0 {
+		return 0
+	}
+
+	ids := make([]string, 0, len(matched))
+	for _, m := range matched {
+		ids = append(ids, m.fileID)
+	}
+	var delErr error
+	switch storage {
+	case "u115":
+		if len(ids) == 1 {
+			delErr = s.deps.Cloud115.Delete(ctx, cloud115.FileItem{FileID: matched[0].fileID, Path: matched[0].path})
+		} else {
+			delErr = s.deps.Cloud115.DeleteIDs(ctx, ids)
+		}
+	case "u139":
+		delErr = s.deps.Cloud139.Trash(ctx, ids, false)
+	}
+	if delErr != nil {
+		if transferLog := s.transferLogger(); transferLog != nil {
+			transferLog.WarnContext(ctx, "清理云端同主干伴生字幕失败",
+				"storage", storage, "cloud_path", cleanCloud, "count", len(ids), "error", delErr.Error())
+		}
+		return 0
+	}
+	for _, m := range matched {
+		s.invalidateCloudCacheForNode(ctx, storage, m.fileID, m.path, "")
+	}
+	return len(matched)
+}
+
+func (s *Server) collectAllowedSourceRoots(extraRoots ...string) []string {
+	_, byKey := s.listConfiguredTransferRoots()
+	var roots []string
+	seen := make(map[string]struct{}, 8)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || hasDotDotSegment(trimmed) {
 			return
 		}
-		if err := os.Remove(cur); err != nil {
+		clean := filepath.Clean(trimmed)
+		if !filepath.IsAbs(clean) || clean == "/" || clean == "." {
 			return
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
+		if s.isBlockedSensitivePath(clean) {
 			return
 		}
-		cur = parent
+		key := strings.ToLower(filepath.ToSlash(clean))
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, clean)
+	}
+	for _, k := range []string{"download_path", "path"} {
+		for _, r := range byKey[k] {
+			add(r)
+		}
+	}
+	for _, r := range extraRoots {
+		add(r)
+	}
+	return roots
+}
+
+// cleanupHarmlessSourceDirParentsWithGuard 在源下载侧执行带跨下载器活跃种子守卫的安全清理与空目录回收；
+// retryForAsyncRemove=true 时对下载器异步删文件窗口做最多 2 次、每次 150ms 的极短有界重试。
+func (s *Server) cleanupHarmlessSourceDirParentsWithGuard(
+	ctx context.Context,
+	dirs []string,
+	extraRoots []string,
+	retryForAsyncRemove bool,
+) {
+	sourceRoots := s.collectAllowedSourceRoots(extraRoots...)
+	if len(sourceRoots) == 0 || len(dirs) == 0 {
+		return
+	}
+	allConfigRoots, _ := s.listConfiguredTransferRoots()
+	cleanDirs := make([]string, 0, len(dirs))
+	seenDir := make(map[string]struct{}, len(dirs))
+	for _, raw := range dirs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || hasDotDotSegment(trimmed) {
+			continue
+		}
+		c := filepath.Clean(trimmed)
+		if !filepath.IsAbs(c) || c == "/" || c == "." {
+			continue
+		}
+		if _, dup := seenDir[c]; dup {
+			continue
+		}
+		seenDir[c] = struct{}{}
+		cleanDirs = append(cleanDirs, c)
+	}
+	if len(cleanDirs) == 0 {
+		return
+	}
+	sort.Slice(cleanDirs, func(i, j int) bool {
+		return len(cleanDirs[i]) > len(cleanDirs[j])
+	})
+
+	runPass := func() {
+		dlGuard, dlScanFailed := chain.NewActiveTorrentDirGuardWithStatus(ctx, s.deps.Downloader)
+		rootProtectGuard := func(dir string) bool {
+			return s.isBlockedSensitivePath(dir) || pathMatchesAnyConfiguredRoot(dir, allConfigRoots)
+		}
+		combinedGuard := func(dir string) bool {
+			if rootProtectGuard(dir) {
+				return true
+			}
+			if dlGuard != nil && dlGuard(dir) {
+				return true
+			}
+			return false
+		}
+		for _, d := range cleanDirs {
+			chain.CleanupHarmlessSourceDirParents(d, sourceRoots, combinedGuard)
+		}
+		// 若下载器离线导致查询失败（非确认活跃占用），在严守不删任何非空文件的前提下，降级回收 0 文件纯空目录
+		if dlScanFailed != nil && dlScanFailed() {
+			for _, d := range cleanDirs {
+				chain.CleanupStrictlyEmptyDirParents(d, sourceRoots, rootProtectGuard)
+			}
+		}
+	}
+
+	runPass()
+	if !retryForAsyncRemove {
+		return
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		hasRemainingTarget := false
+		for _, d := range cleanDirs {
+			if _, vErr := domain.ValidatePathStrictlyUnderRoots(d, sourceRoots...); vErr != nil {
+				continue
+			}
+			if st, serr := os.Lstat(d); serr == nil && st.IsDir() {
+				hasRemainingTarget = true
+				break
+			}
+		}
+		if !hasRemainingTarget {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+		runPass()
 	}
 }
 
-// deleteLinkedDownloaderTorrentsForSrc 在「删除整理记录 + 同时删除源文件」时联动清理下载器中已无残余文件的对应种子（支持主种与同路径辅种），
-// 对多文件合集包（如整季包仅删单集）严格校验其余文件是否仍在磁盘上，绝不误删整季做种任务。
+// deleteLinkedDownloaderTorrentsForSrc 在「删除整理记录 + 同时删除源文件」时联动清理下载器中已无残余正片视频的对应种子（支持主种与同路径辅种），
+// 兼容 BEP-52 Hybrid/v2、排除不建子目录布局误匹配，并对下载目录本地不可访问执行 Fail-Closed 保护。
+// 返回：已删除种子数、硬失败错误列表（应阻断删 DB）、安全跳过告警列表（不阻断删 DB 但透出原因）。
 func (s *Server) deleteLinkedDownloaderTorrentsForSrc(
 	ctx context.Context,
 	transferID int64,
 	srcPath string,
 	downloadHash string,
-) (int, []string) {
+) (int, []string, []string) {
 	if s.deps.Downloader == nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	names := s.deps.Downloader.ListNames()
 	if len(names) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	cleanSrc := ""
 	if trimmed := strings.TrimSpace(srcPath); trimmed != "" {
 		cleanSrc = filepath.Clean(trimmed)
 	}
-	wantHash := strings.ToLower(strings.TrimSpace(downloadHash))
+	wantHash := downloader.NormalizeHash(downloadHash)
 	if cleanSrc == "" && wantHash == "" {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	transferLog := s.transferLogger()
 	totalRemoved := 0
-	var warns []string
+	var errMsgs []string
+	var skipWarns []string
+	_, rootsByKey := s.listConfiguredTransferRoots()
+	baseDownloadBoundaries := make([]string, 0, len(rootsByKey["download_path"])+len(rootsByKey["path"]))
+	baseDownloadBoundaries = append(baseDownloadBoundaries, rootsByKey["download_path"]...)
+	baseDownloadBoundaries = append(baseDownloadBoundaries, rootsByKey["path"]...)
 
 	for _, dlName := range names {
 		drv, err := s.deps.Downloader.Get(dlName)
@@ -4686,12 +5854,16 @@ func (s *Server) deleteLinkedDownloaderTorrentsForSrc(
 		if lerr != nil || len(torrents) == 0 {
 			continue
 		}
+		trustedBoundaries := append([]string(nil), baseDownloadBoundaries...)
+		if dlCfg, ok := s.deps.Downloader.GetConfig(dlName); ok && strings.TrimSpace(dlCfg.DownloadRoot) != "" {
+			trustedBoundaries = append(trustedBoundaries, filepath.Clean(strings.TrimSpace(dlCfg.DownloadRoot)))
+		}
 
-		// 若本实例命中 wantHash 主种，记录其落盘锚点以识别同路径辅种
+		// 若本实例命中 wantHash 主种（兼容 BEP-52 Hybrid/v2），记录其专属落盘锚点以识别同路径辅种
 		var anchorPaths []string
 		if wantHash != "" {
 			for _, tor := range torrents {
-				if strings.EqualFold(strings.TrimSpace(tor.Hash), wantHash) {
+				if _, ok := downloader.MatchTorrentByHash(tor, wantHash); ok {
 					anchorPaths = collectTorrentAnchorPaths(tor)
 					break
 				}
@@ -4700,31 +5872,72 @@ func (s *Server) deleteLinkedDownloaderTorrentsForSrc(
 
 		var hashesToRemove []string
 		var torrentDirsToCleanup []string
+		var torrentSaveRoots []string
 		seenHash := make(map[string]bool)
 		for _, tor := range torrents {
-			h := strings.ToLower(strings.TrimSpace(tor.Hash))
-			if h == "" || seenHash[h] {
+			targetHash := strings.ToLower(strings.TrimSpace(tor.Hash))
+			hashMatch := false
+			if wantHash != "" {
+				if matchedHash, ok := downloader.MatchTorrentByHash(tor, wantHash); ok {
+					hashMatch = true
+					if matchedHash != "" {
+						targetHash = matchedHash
+					}
+				}
+			}
+			if targetHash == "" || seenHash[targetHash] {
 				continue
 			}
-			hashMatch := wantHash != "" && h == wantHash
+
+			var cachedFiles []downloader.TorrentFile
+			filesLoaded := false
+			var filesErr error
+			loadFiles := func() ([]downloader.TorrentFile, error) {
+				if !filesLoaded {
+					filesLoaded = true
+					cachedFiles, filesErr = drv.GetTorrentFiles(ctx, targetHash)
+				}
+				return cachedFiles, filesErr
+			}
+
 			pathMatch, exactSingle := torrentOwnsSrcPath(tor, cleanSrc)
+			if !pathMatch && cleanSrc != "" && torrentUsesFlatSaveLayout(tor, cleanSrc) {
+				// 不建子目录布局（content_path == save_path）：必须通过 GetTorrentFiles 精确校验文件路径命中 cleanSrc
+				if files, ferr := loadFiles(); ferr == nil && len(files) > 0 {
+					if exactMatch, isSingle := torrentFilesOwnSrcPath(tor, files, cleanSrc); exactMatch {
+						pathMatch = true
+						exactSingle = isSingle
+					}
+				}
+			}
 			anchorMatch := !hashMatch && !pathMatch && len(anchorPaths) > 0 && torrentSharesAnchorPath(tor, anchorPaths)
 			if !hashMatch && !pathMatch && !anchorMatch {
 				continue
 			}
-			if torrentHasOtherRemainingFiles(ctx, drv, tor, cleanSrc, exactSingle) {
+			hasOther, skipReason := torrentHasOtherRemainingFilesWithLoader(ctx, dlName, tor, cleanSrc, exactSingle, trustedBoundaries, loadFiles)
+			if hasOther {
+				if strings.TrimSpace(skipReason) != "" {
+					skipWarns = append(skipWarns, skipReason)
+				}
 				if transferLog != nil {
-					transferLog.InfoContext(ctx, fmt.Sprintf("下载器[%s]种子仍含其他未删除文件，保留做种任务：%s", dlName, tor.Name),
-						"transfer_id", transferID, "downloader", dlName, "hash", h)
+					transferLog.InfoContext(ctx, skipReason,
+						"transfer_id", transferID, "downloader", dlName, "hash", targetHash, "name", tor.Name)
 				}
 				continue
 			}
-			seenHash[h] = true
-			hashesToRemove = append(hashesToRemove, h)
-			// 仅记录明确的种子专属目录（不触碰下载根目录或分类父目录）
+			seenHash[targetHash] = true
+			hashesToRemove = append(hashesToRemove, targetHash)
+			// 仅记录明确的种子专属目录（已排除 save_path 本身）及其对应保存根目录边界
+			saveRoots, _ := collectTorrentSaveRootSet(tor)
+			for _, sr := range saveRoots {
+				torrentSaveRoots = append(torrentSaveRoots, sr)
+				if mapped := strings.TrimSpace(s.deps.Downloader.MapToLocal(dlName, sr)); mapped != "" {
+					torrentSaveRoots = append(torrentSaveRoots, mapped)
+				}
+			}
 			if !exactSingle {
 				for _, root := range collectTorrentAnchorPaths(tor) {
-					if cleanSrc != "" && strings.HasPrefix(filepath.ToSlash(cleanSrc), strings.TrimRight(root, "/")+"/") {
+					if cleanSrc == "" || strings.HasPrefix(filepath.ToSlash(cleanSrc), strings.TrimRight(root, "/")+"/") || filepath.ToSlash(cleanSrc) == strings.TrimRight(root, "/") {
 						torrentDirsToCleanup = append(torrentDirsToCleanup, filepath.FromSlash(root))
 					}
 				}
@@ -4735,27 +5948,54 @@ func (s *Server) deleteLinkedDownloaderTorrentsForSrc(
 			continue
 		}
 		if _, rerr := drv.RemoveTorrents(ctx, hashesToRemove, true); rerr != nil {
-			warns = append(warns, fmt.Sprintf("联动删除下载器[%s]种子失败: %v", dlName, rerr))
+			errMsgs = append(errMsgs, fmt.Sprintf("联动删除下载器[%s]种子失败: %v", dlName, rerr))
 			continue
 		}
 		totalRemoved += len(hashesToRemove)
-		for _, dir := range torrentDirsToCleanup {
-			s.cleanupEmptyTorrentDir(dir)
+		if len(torrentDirsToCleanup) > 0 {
+			extraRoots := append(append([]string(nil), trustedBoundaries...), torrentSaveRoots...)
+			s.cleanupHarmlessSourceDirParentsWithGuard(ctx, torrentDirsToCleanup, extraRoots, true)
 		}
 		if transferLog != nil {
 			transferLog.InfoContext(ctx, fmt.Sprintf("已联动删除下载器[%s]中 %d 个关联种子", dlName, len(hashesToRemove)),
 				"transfer_id", transferID, "downloader", dlName, "hashes", strings.Join(hashesToRemove, ","))
 		}
 	}
-	return totalRemoved, warns
+	return totalRemoved, errMsgs, skipWarns
+}
+
+func collectTorrentSaveRootSet(tor downloader.TorrentItem) (list []string, slashSet map[string]struct{}) {
+	slashSet = make(map[string]struct{}, 2)
+	for _, sp := range []string{tor.MappedSavePath, tor.SavePath} {
+		sp = strings.TrimSpace(sp)
+		if sp == "" {
+			continue
+		}
+		c := filepath.Clean(sp)
+		if c == "" || c == "." || c == "/" {
+			continue
+		}
+		sl := strings.TrimRight(filepath.ToSlash(c), "/")
+		if _, exists := slashSet[sl]; exists {
+			continue
+		}
+		slashSet[sl] = struct{}{}
+		list = append(list, c)
+	}
+	return list, slashSet
 }
 
 func collectTorrentAnchorPaths(tor downloader.TorrentItem) []string {
-	raw := []string{
-		tor.MappedContentPath,
-		tor.ContentPath,
+	_, saveSlashSet := collectTorrentSaveRootSet(tor)
+	raw := make([]string, 0, 4)
+	if cp := strings.TrimSpace(tor.MappedContentPath); cp != "" {
+		raw = append(raw, cp)
 	}
-	if strings.TrimSpace(tor.Name) != "" {
+	if cp := strings.TrimSpace(tor.ContentPath); cp != "" {
+		raw = append(raw, cp)
+	}
+	// 仅在缺失 content_path 时用 save_path + name 兜底；若 content_path == save_path（不建子目录布局），绝不把 save_path 当专属目录前缀
+	if len(raw) == 0 && strings.TrimSpace(tor.Name) != "" {
 		if sp := strings.TrimSpace(tor.MappedSavePath); sp != "" {
 			raw = append(raw, filepath.Join(sp, tor.Name))
 		}
@@ -4770,14 +6010,69 @@ func collectTorrentAnchorPaths(tor downloader.TorrentItem) []string {
 		if p == "" {
 			continue
 		}
-		c := filepath.ToSlash(filepath.Clean(p))
+		c := strings.TrimRight(filepath.ToSlash(filepath.Clean(p)), "/")
 		if c == "" || c == "/" || c == "." || seen[c] {
+			continue
+		}
+		// 严格排除等于 save_path 的扁平根目录，防止 Don't create subfolder 布局误匹配同目录下其他无关种子
+		if _, isSaveRoot := saveSlashSet[c]; isSaveRoot {
 			continue
 		}
 		seen[c] = true
 		out = append(out, c)
 	}
 	return out
+}
+
+func torrentUsesFlatSaveLayout(tor downloader.TorrentItem, cleanSrc string) bool {
+	if cleanSrc == "" {
+		return false
+	}
+	_, saveSlashSet := collectTorrentSaveRootSet(tor)
+	if len(saveSlashSet) == 0 {
+		return false
+	}
+	srcSlash := strings.TrimRight(filepath.ToSlash(filepath.Clean(cleanSrc)), "/")
+	underSave := false
+	for sp := range saveSlashSet {
+		if strings.HasPrefix(srcSlash, sp+"/") {
+			underSave = true
+			break
+		}
+	}
+	if !underSave {
+		return false
+	}
+	for _, cp := range []string{tor.MappedContentPath, tor.ContentPath} {
+		if trimmed := strings.TrimSpace(cp); trimmed != "" {
+			c := strings.TrimRight(filepath.ToSlash(filepath.Clean(trimmed)), "/")
+			if _, isSave := saveSlashSet[c]; isSave {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func torrentFilesOwnSrcPath(tor downloader.TorrentItem, files []downloader.TorrentFile, cleanSrc string) (matched bool, exactSingle bool) {
+	if cleanSrc == "" || len(files) == 0 {
+		return false, false
+	}
+	saveRoots, _ := collectTorrentSaveRootSet(tor)
+	srcSlash := filepath.ToSlash(filepath.Clean(cleanSrc))
+	for _, f := range files {
+		fname := strings.TrimSpace(f.Name)
+		if fname == "" {
+			continue
+		}
+		for _, root := range saveRoots {
+			cand := filepath.ToSlash(filepath.Clean(filepath.Join(root, fname)))
+			if cand == srcSlash {
+				return true, len(files) == 1
+			}
+		}
+	}
+	return false, false
 }
 
 func torrentSharesAnchorPath(tor downloader.TorrentItem, anchors []string) bool {
@@ -4799,7 +6094,7 @@ func torrentOwnsSrcPath(tor downloader.TorrentItem, cleanSrc string) (matched bo
 	if cleanSrc == "" {
 		return false, false
 	}
-	srcSlash := filepath.ToSlash(filepath.Clean(cleanSrc))
+	srcSlash := strings.TrimRight(filepath.ToSlash(filepath.Clean(cleanSrc)), "/")
 	for _, root := range collectTorrentAnchorPaths(tor) {
 		if root == srcSlash {
 			return true, true
@@ -4818,146 +6113,128 @@ func torrentHasOtherRemainingFiles(
 	cleanSrc string,
 	exactSingleFile bool,
 ) bool {
+	hasOther, _ := torrentHasOtherRemainingFilesWithLoader(ctx, tor.Downloader, tor, cleanSrc, exactSingleFile, nil, func() ([]downloader.TorrentFile, error) {
+		return drv.GetTorrentFiles(ctx, tor.Hash)
+	})
+	return hasOther
+}
+
+func torrentHasOtherRemainingFilesWithLoader(
+	ctx context.Context,
+	dlName string,
+	tor downloader.TorrentItem,
+	cleanSrc string,
+	exactSingleFile bool,
+	trustedBoundaries []string,
+	loadFiles func() ([]downloader.TorrentFile, error),
+) (bool, string) {
+	_ = ctx
 	srcSlash := ""
 	if cleanSrc != "" {
 		srcSlash = filepath.ToSlash(filepath.Clean(cleanSrc))
 	}
-	saveRoots := make([]string, 0, 2)
-	for _, sp := range []string{tor.MappedSavePath, tor.SavePath} {
-		sp = strings.TrimSpace(sp)
-		if sp != "" {
-			c := filepath.Clean(sp)
-			if len(saveRoots) == 0 || saveRoots[0] != c {
-				saveRoots = append(saveRoots, c)
-			}
+	saveRoots, _ := collectTorrentSaveRootSet(tor)
+	accessibleRoots := make([]string, 0, len(saveRoots))
+	for _, root := range saveRoots {
+		if st, err := os.Stat(root); err == nil && st.IsDir() {
+			accessibleRoots = append(accessibleRoots, root)
 		}
 	}
+	dlLabel := strings.TrimSpace(dlName)
+	if dlLabel == "" {
+		dlLabel = "下载器"
+	}
+	torLabel := strings.TrimSpace(tor.Name)
+	if torLabel == "" {
+		torLabel = strings.TrimSpace(tor.Hash)
+	}
+	// Fail-Closed：若种子保存目录在本地均不可访问（如路径映射缺失），严禁按 ENOENT 误判可删，防止误删整季包；
+	// 但若 save_path 严格位于真实挂载的受信任下载根之下且已被清空（如子目录型 save_path / BDMV 整盘移动后已被回收），则安全放行。
+	if len(accessibleRoots) == 0 {
+		if chain.IsSaveRootCleanedUnderTrustedBoundary(saveRoots, trustedBoundaries) {
+			return false, ""
+		}
+		return true, fmt.Sprintf("下载器[%s]种子「%s」保存目录在本地不可访问，为防误删已保留做种任务", dlLabel, torLabel)
+	}
 
-	files, err := drv.GetTorrentFiles(ctx, tor.Hash)
+	files, err := loadFiles()
 	if err == nil && len(files) > 0 {
 		if len(files) == 1 {
-			// 单文件种子：若是刚删的 cleanSrc（或本身仅 1 个文件且匹配），无需检查其他文件
 			onlyName := strings.TrimSpace(files[0].Name)
-			if srcSlash != "" && onlyName != "" && strings.EqualFold(filepath.Base(onlyName), filepath.Base(srcSlash)) {
-				return false
+			if onlyName == "" || chain.IsIgnorableTorrentRemnantFile(onlyName) {
+				return false, ""
 			}
-			// 检查该唯一文件是否还在磁盘上（且非 cleanSrc）
-			for _, root := range saveRoots {
+			for _, root := range accessibleRoots {
 				cand := filepath.Clean(filepath.Join(root, onlyName))
-				if filepath.ToSlash(cand) == srcSlash {
-					return false
+				if srcSlash != "" && filepath.ToSlash(cand) == srcSlash {
+					return false, ""
 				}
 				if _, serr := os.Lstat(cand); serr == nil {
-					return true
+					return true, fmt.Sprintf("下载器[%s]种子「%s」对应视频文件仍在磁盘上，已保留做种任务", dlLabel, torLabel)
 				}
 			}
-			return false
+			return false, ""
 		}
-		// 多文件种子：检查除 cleanSrc 之外是否仍有其他文件存在于磁盘上
+		// 多文件种子：仅当磁盘上除 cleanSrc 外仍残留其他正片视频/原盘文件时才阻断删种；无害杂项（.nfo/.txt/.jpg/Sample 等）允许随删种一并清理
 		for _, f := range files {
 			fname := strings.TrimSpace(f.Name)
-			if fname == "" {
+			if fname == "" || chain.IsIgnorableTorrentRemnantFile(fname) {
 				continue
 			}
-			base := filepath.Base(fname)
-			if base == ".DS_Store" || strings.HasPrefix(base, "._") {
-				continue
-			}
-			for _, root := range saveRoots {
+			for _, root := range accessibleRoots {
 				cand := filepath.Clean(filepath.Join(root, fname))
 				if srcSlash != "" && filepath.ToSlash(cand) == srcSlash {
 					continue
 				}
 				if _, serr := os.Lstat(cand); serr == nil {
-					return true
+					return true, fmt.Sprintf("下载器[%s]种子「%s」仍含其他未删除正片文件（%s），已保留做种任务", dlLabel, torLabel, filepath.Base(fname))
 				}
 			}
 		}
-		return false
+		return false, ""
 	}
 
-	// GetTorrentFiles 不可用时的保守兜底：仅单文件精确命中，或种子目录已无任何非隐藏文件时允许删种
+	// GetTorrentFiles 不可用时的保守兜底（同样要求 saveRoots 本地可访问）
 	if exactSingleFile {
-		return false
+		if cleanSrc != "" {
+			if _, serr := os.Lstat(cleanSrc); serr == nil {
+				return true, fmt.Sprintf("下载器[%s]种子「%s」源文件仍在磁盘上，已保留做种任务", dlLabel, torLabel)
+			}
+		}
+		return false, ""
 	}
 	for _, root := range collectTorrentAnchorPaths(tor) {
-		info, serr := os.Lstat(root)
+		localRoot := filepath.FromSlash(root)
+		info, serr := os.Lstat(localRoot)
 		if serr != nil {
 			if os.IsNotExist(serr) {
-				return false
+				return false, ""
 			}
 			continue
 		}
 		if !info.IsDir() {
-			return filepath.ToSlash(filepath.Clean(root)) != srcSlash
+			if filepath.ToSlash(filepath.Clean(localRoot)) == srcSlash {
+				return false, ""
+			}
+			if chain.IsIgnorableTorrentRemnantFile(localRoot) {
+				return false, ""
+			}
+			return true, fmt.Sprintf("下载器[%s]种子「%s」仍含其他未删除视频文件，已保留做种任务", dlLabel, torLabel)
 		}
-		entries, rerr := os.ReadDir(root)
-		if rerr != nil {
-			return true
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if name == ".DS_Store" || strings.HasPrefix(name, "._") {
+		remVideos := chain.CollectLocalVideoFilesForMedia(localRoot, domain.MediaTypeUnknown)
+		for _, rv := range remVideos {
+			if srcSlash != "" && filepath.ToSlash(filepath.Clean(rv)) == srcSlash {
 				continue
 			}
-			return true
+			return true, fmt.Sprintf("下载器[%s]种子「%s」仍含其他未删除正片文件（%s），已保留做种任务", dlLabel, torLabel, filepath.Base(rv))
 		}
-		return false
+		return false, ""
 	}
-	return true
+	return true, fmt.Sprintf("下载器[%s]种子「%s」无法确认磁盘文件状态，已保守保留做种任务", dlLabel, torLabel)
 }
 
-func (s *Server) cleanupEmptyTorrentDir(dirPath string) {
-	trimmed := strings.TrimSpace(dirPath)
-	if trimmed == "" || hasDotDotSegment(trimmed) {
-		return
-	}
-	target := filepath.Clean(trimmed)
-	if !filepath.IsAbs(target) || target == "/" || target == "." || s.isBlockedSensitivePath(target) {
-		return
-	}
-	// 至少 3 层路径深度（如 /media/Raw/TorrentDir），绝不误删顶层或二级分类根目录
-	slashParts := strings.Split(strings.Trim(filepath.ToSlash(target), "/"), "/")
-	if len(slashParts) < 3 {
-		return
-	}
-	if s.deps.DB != nil {
-		if raw, ok, _ := s.deps.DB.GetConfig(context.Background(), "Directories"); ok {
-			if arr, ok := raw.([]any); ok {
-				for _, item := range arr {
-					m, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					for _, k := range []string{"library_path", "download_path", "path"} {
-						p := strings.TrimSpace(fmt.Sprint(m[k]))
-						if p == "" || p == "<nil>" {
-							continue
-						}
-						if filepath.Clean(p) == target {
-							return
-						}
-					}
-				}
-			}
-		}
-	}
-	entries, err := os.ReadDir(target)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if name == ".DS_Store" || strings.HasPrefix(name, "._") {
-			continue
-		}
-		return
-	}
-	// 仅剩隐藏垃圾文件或已空，安全移除种子专属空目录
-	for _, e := range entries {
-		_ = os.Remove(filepath.Join(target, e.Name()))
-	}
-	_ = os.Remove(target)
+func (s *Server) cleanupEmptyTorrentDir(dirPath string, extraRoots ...string) {
+	s.cleanupHarmlessSourceDirParentsWithGuard(context.Background(), []string{dirPath}, extraRoots, false)
 }
 
 func extractFileIDFromJSON(raw string) string {
@@ -4977,6 +6254,15 @@ func extractFileIDFromJSON(raw string) string {
 	return ""
 }
 
+type historyTransferDeleteRequest struct {
+	ID            int64 `json:"id,omitempty"`
+	LogID         int64 `json:"logid,omitempty"`
+	DeleteSrc     any   `json:"deletesrc,omitempty"`
+	DeleteSrcAlt  any   `json:"delete_src,omitempty"`
+	DeleteDest    any   `json:"deletedest,omitempty"`
+	DeleteDestAlt any   `json:"delete_dest,omitempty"`
+}
+
 func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := parseInt64Query(r, "id", 0)
@@ -4985,14 +6271,7 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 	deleteDest := parseBoolParam(q.Get("deletedest")) || parseBoolParam(q.Get("delete_dest")) || parseBoolParam(q.Get("deleteDest"))
 
 	if r.Body != nil {
-		var body struct {
-			ID            int64 `json:"id"`
-			LogID         int64 `json:"logid"`
-			DeleteSrc     any   `json:"deletesrc"`
-			DeleteSrcAlt  any   `json:"delete_src"`
-			DeleteDest    any   `json:"deletedest"`
-			DeleteDestAlt any   `json:"delete_dest"`
-		}
+		var body historyTransferDeleteRequest
 		if decodeJSONBody(r, &body) == nil {
 			if id <= 0 && body.ID > 0 {
 				id = body.ID
@@ -5062,8 +6341,8 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 			srcStor := normalizeManualStorageSlug(snap.SrcStorage)
 			destStor := normalizeManualStorageSlug(snap.DestStorage)
 
-			if deleteSrc && strings.TrimSpace(src) != "" {
-				if srcStor == "u139" {
+			if deleteSrc && (strings.TrimSpace(src) != "" || strings.TrimSpace(snap.DownloadHash) != "") {
+				if srcStor == "u139" && strings.TrimSpace(src) != "" {
 					if s.deps.Cloud139 != nil {
 						fid := extractFileIDFromJSON(srcFileItem)
 						if fid == "" {
@@ -5090,7 +6369,7 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 					} else {
 						recordFileWarn("移动云盘客户端未初始化，未删除云端源文件", "transfer_id", id, "storage", "u139")
 					}
-				} else if srcStor == "u115" {
+				} else if srcStor == "u115" && strings.TrimSpace(src) != "" {
 					if s.deps.Cloud115 != nil {
 						fid := extractFileIDFromJSON(srcFileItem)
 						if fid == "" {
@@ -5113,46 +6392,77 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 						recordFileWarn("115 客户端未初始化，未删除云端源文件", "transfer_id", id, "storage", "u115")
 					}
 				} else {
-					ok, wasDir, warn := s.safeDeleteLocalTransferPathWithMeta(src)
+					var (
+						ok     bool
+						wasDir bool
+						warn   string
+					)
+					trimmedSrc := strings.TrimSpace(src)
+					if trimmedSrc != "" {
+						ok, wasDir, warn = s.safeDeleteLocalTransferPathWithMeta(trimmedSrc)
+					}
 					srcDeleted = ok
 					srcCompanionsRemoved := 0
-					if ok {
-						if !wasDir {
-							removedComps, compWarns := s.cleanupLocalSiblingCompanions(src)
+					if warn != "" {
+						recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "src", "file", filepath.Base(trimmedSrc))
+					} else {
+						if trimmedSrc != "" && !wasDir {
+							removedComps, compWarns := s.cleanupLocalSiblingMediaSidecars(trimmedSrc, false)
 							srcCompanionsRemoved = removedComps
 							for _, cw := range compWarns {
 								if strings.TrimSpace(cw) != "" {
-									warnings = append(warnings, cw)
-									if transferLog != nil {
-										transferLog.WarnContext(ctx, cw, "transfer_id", id, "storage", "local", "target", "src_companion", "file", filepath.Base(src))
-									}
+									recordFileWarn(cw, "transfer_id", id, "storage", "local", "target", "src_companion", "file", filepath.Base(trimmedSrc))
 								}
 							}
 						}
-						if transferLog != nil {
-							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地源文件：%s", filepath.Base(src)),
+						if ok {
+							if transferLog != nil {
+								transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地源文件：%s", filepath.Base(trimmedSrc)),
+									"transfer_id", id, "storage", "local", "removed_companions", srcCompanionsRemoved)
+							}
+						} else if trimmedSrc != "" && transferLog != nil {
+							transferLog.InfoContext(ctx, fmt.Sprintf("本地源文件已不存在，跳过删除：%s", filepath.Base(trimmedSrc)),
 								"transfer_id", id, "storage", "local", "removed_companions", srcCompanionsRemoved)
 						}
-					} else if warn != "" {
-						recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "src", "file", filepath.Base(src))
-					} else if transferLog != nil {
-						transferLog.InfoContext(ctx, fmt.Sprintf("本地源文件已不存在，跳过删除：%s", filepath.Base(src)), "transfer_id", id, "storage", "local")
-					}
-					// 本地源文件已删除或已不存在（且未触发路径保护告警）时，联动清理下载器中对应的单文件/已空种子（含同路径辅种）及空种子子目录
-					if warn == "" {
-						removedTorrents, dlWarns := s.deleteLinkedDownloaderTorrentsForSrc(ctx, id, src, snap.DownloadHash)
+						// 本地源文件已删除、已不存在或仅带 download_hash（且未触发路径保护告警）时，联动清理关联种子及空下载子目录
+						removedTorrents, dlErrs, dlSkipWarns := s.deleteLinkedDownloaderTorrentsForSrc(ctx, id, trimmedSrc, snap.DownloadHash)
 						torrentsDeleted += removedTorrents
-						for _, dw := range dlWarns {
-							if strings.TrimSpace(dw) != "" {
-								warnings = append(warnings, dw)
-								if transferLog != nil {
-									transferLog.WarnContext(ctx, dw, "transfer_id", id, "file", filepath.Base(src))
-								}
+						for _, de := range dlErrs {
+							if strings.TrimSpace(de) != "" {
+								recordFileWarn(de, "transfer_id", id, "target", "src_torrent", "file", filepath.Base(trimmedSrc))
 							}
 						}
-						if ok && !wasDir {
-							s.cleanupEmptyLocalTransferParents(filepath.Dir(filepath.Clean(strings.TrimSpace(src))), []string{"download_path", "path"})
+						for _, sw := range dlSkipWarns {
+							if strings.TrimSpace(sw) != "" {
+								warnings = append(warnings, sw)
+							}
 						}
+						if trimmedSrc != "" {
+							s.cleanupHarmlessSourceDirParentsWithGuard(ctx, []string{filepath.Dir(filepath.Clean(trimmedSrc))}, nil, false)
+						}
+					}
+				}
+				// D2-03：实际删除源文件或关联种子后，精准清理 downloadfiles 孤儿记录并发布 DownloadFileDeleted 事件
+				if srcDeleted || torrentsDeleted > 0 {
+					var removedDLFiles int64
+					if s.deps.DB != nil {
+						if n, derr := s.deps.DB.DeleteDownloadFilesBySrcOrHash(ctx, strings.TrimSpace(src), strings.TrimSpace(snap.DownloadHash), torrentsDeleted > 0); derr == nil {
+							removedDLFiles = n
+						} else if transferLog != nil {
+							transferLog.WarnContext(ctx, "清理关联 downloadfiles 失败",
+								"transfer_id", id, "hash", snap.DownloadHash, "error", derr.Error())
+						}
+					}
+					if s.deps.Bus != nil {
+						s.deps.Bus.Publish(ctx, domain.EventDownloadFileDeleted, map[string]any{
+							"src":              strings.TrimSpace(src),
+							"storage":          srcStor,
+							"hash":             strings.TrimSpace(snap.DownloadHash),
+							"download_hash":    strings.TrimSpace(snap.DownloadHash),
+							"transfer_id":      id,
+							"torrents_deleted": torrentsDeleted,
+							"removed_files":    removedDLFiles,
+						})
 					}
 				}
 			}
@@ -5164,102 +6474,231 @@ func (s *Server) handleHistoryTransferDelete(w http.ResponseWriter, r *http.Requ
 						targetCloudPath = strings.TrimSpace(dest)
 					}
 					fid := strings.TrimSpace(remoteFileID)
+					normTargetCloud := ""
+					if targetCloudPath != "" {
+						normTargetCloud = path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(targetCloudPath, `\`, "/"), "/"))
+					}
+					storageSlug := NormalizeCloudStorageSlug(destStor)
+					if storageSlug == "" {
+						storageSlug = "u115"
+					}
+					cleanCurStrm := ""
+					if strings.TrimSpace(strmPath) != "" {
+						cleanCurStrm = filepath.Clean(strings.TrimSpace(strmPath))
+					}
 
-					if destStor == "u139" {
-						if s.deps.Cloud139 != nil {
-							if fid == "" && targetCloudPath != "" {
-								if cItem, gerr := s.deps.Cloud139.GetItemStrict(ctx, targetCloudPath); gerr == nil && cItem != nil {
-									fid = cItem.FileID
+					isCloudNotFound := func(err error) bool {
+						if err == nil {
+							return false
+						}
+						if errors.Is(err, cloud115.ErrNotFound) || errors.Is(err, cloud139.ErrNotFound) {
+							return true
+						}
+						low := strings.ToLower(err.Error())
+						return strings.Contains(low, "code=430004") ||
+							strings.Contains(low, "code=50003") ||
+							strings.Contains(low, "code=990009") ||
+							strings.Contains(low, "不存在") ||
+							strings.Contains(low, "not found")
+					}
+
+					// Issue #182/#184 防线 1 (V-2)：DB 共享 remote_file_id 引用硬护栏，防止按旧历史记录误删已迁新路径的有效云端文件
+					skipCloudDelete := false
+					if fid != "" && s.deps.DB != nil {
+						if sharedRecs, serr := s.deps.DB.ListStrmsByRemoteFileID(ctx, storageSlug, fid); serr == nil && len(sharedRecs) > 0 {
+							for _, other := range sharedRecs {
+								if strings.TrimSpace(other.ShareCode) != "" {
+									continue
+								}
+								otherStrm := filepath.Clean(strings.TrimSpace(other.StrmPath))
+								if otherStrm == "" || otherStrm == "." || (cleanCurStrm != "" && otherStrm == cleanCurStrm) {
+									continue
+								}
+								otherCloud := ""
+								if strings.TrimSpace(other.CloudPath) != "" {
+									otherCloud = path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(other.CloudPath), `\`, "/"), "/"))
+								}
+								_, stErr := os.Stat(otherStrm)
+								if (normTargetCloud != "" && otherCloud != "" && otherCloud != normTargetCloud) || stErr == nil {
+									skipCloudDelete = true
+									recordFileWarn("云端文件仍被其他有效 STRM 路径引用，已保护跳过云端删除",
+										"transfer_id", id, "storage", storageSlug, "remote_file_id", fid,
+										"target_cloud_path", targetCloudPath, "active_strm_path", otherStrm,
+										"active_cloud_path", other.CloudPath, "reason", "shared_remote_file_id_protected")
+									break
 								}
 							}
-							if fid != "" {
-								if err := s.deps.Cloud139.Trash(ctx, []string{fid}, false); err != nil {
-									recordFileWarn("删除移动云盘目标文件失败: "+err.Error(), "transfer_id", id, "storage", "u139", "file", filepath.Base(targetCloudPath), "error", err.Error())
+						}
+					}
+
+					if !skipCloudDelete {
+						if normTargetCloud == "" {
+							recordFileWarn("缺少目标云端路径，出于安全考虑已拒绝仅凭 file_id 删除云端文件",
+								"transfer_id", id, "storage", storageSlug, "remote_file_id", fid)
+						} else if storageSlug == "u139" {
+							if s.deps.Cloud139 != nil {
+								cItem, gerr := s.deps.Cloud139.GetItemStrict(ctx, targetCloudPath)
+								if gerr != nil {
+									if isCloudNotFound(gerr) {
+										if fid != "" {
+											_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u139", fid, targetCloudPath)
+										}
+										if transferLog != nil {
+											transferLog.InfoContext(ctx, fmt.Sprintf("移动云盘旧路径已不存在，跳过云端删除：%s", filepath.Base(targetCloudPath)),
+												"transfer_id", id, "storage", "u139", "cloud_path", targetCloudPath)
+										}
+									} else {
+										recordFileWarn("校验移动云盘目标路径失败（Fail-Closed 已中止云端删除）: "+gerr.Error(),
+											"transfer_id", id, "storage", "u139", "file", filepath.Base(targetCloudPath), "error", gerr.Error())
+									}
+								} else if cItem == nil {
+									if fid != "" {
+										_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u139", fid, targetCloudPath)
+									}
+								} else if fid != "" && strings.TrimSpace(cItem.FileID) != "" && strings.TrimSpace(cItem.FileID) != fid {
+									recordFileWarn("移动云盘目标路径下文件 ID 与历史记录不符（可能已被替换），已保护跳过云端删除",
+										"transfer_id", id, "storage", "u139", "expected_fid", fid, "actual_fid", cItem.FileID, "cloud_path", targetCloudPath)
 								} else {
-									destDeleted = true
-									_ = s.deps.DB.DeleteCloudFileCache(ctx, "u139", fid)
-									if transferLog != nil {
-										transferLog.InfoContext(ctx, fmt.Sprintf("已删除移动云盘目标文件：%s", filepath.Base(targetCloudPath)), "transfer_id", id, "storage", "u139")
+									delID := strings.TrimSpace(cItem.FileID)
+									if delID == "" {
+										delID = fid
+									}
+									if delID == "" {
+										recordFileWarn("未定位到移动云盘目标文件 ID，未删除", "transfer_id", id, "storage", "u139", "file", filepath.Base(targetCloudPath))
+									} else if err := s.deps.Cloud139.Trash(ctx, []string{delID}, cItem.IsDir); err != nil && !isCloudNotFound(err) {
+										recordFileWarn("删除移动云盘目标文件失败: "+err.Error(), "transfer_id", id, "storage", "u139", "file", filepath.Base(targetCloudPath), "error", err.Error())
+									} else {
+										destDeleted = true
+										_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u139", delID, targetCloudPath)
+										cloudSubsRemoved := s.cleanupCloudSiblingSubtitles(ctx, "u139", targetCloudPath, delID)
+										if transferLog != nil {
+											transferLog.InfoContext(ctx, fmt.Sprintf("已删除移动云盘目标文件：%s", filepath.Base(targetCloudPath)),
+												"transfer_id", id, "storage", "u139", "removed_cloud_subtitles", cloudSubsRemoved)
+										}
 									}
 								}
 							} else {
-								recordFileWarn("未定位到移动云盘目标文件 ID，未删除", "transfer_id", id, "storage", "u139", "file", filepath.Base(targetCloudPath))
+								recordFileWarn("移动云盘客户端未初始化，未删除云端目标文件", "transfer_id", id, "storage", "u139")
+							}
+						} else if s.deps.Cloud115 != nil {
+							cItem, gerr := s.deps.Cloud115.GetItemStrict(ctx, targetCloudPath)
+							if gerr != nil {
+								if isCloudNotFound(gerr) {
+									if fid != "" {
+										_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u115", fid, targetCloudPath)
+									}
+									if transferLog != nil {
+										transferLog.InfoContext(ctx, fmt.Sprintf("115 旧路径已不存在，跳过云端删除：%s", filepath.Base(targetCloudPath)),
+											"transfer_id", id, "storage", "u115", "cloud_path", targetCloudPath)
+									}
+								} else {
+									recordFileWarn("校验 115 目标路径失败（Fail-Closed 已中止云端删除）: "+gerr.Error(),
+										"transfer_id", id, "storage", "u115", "file", filepath.Base(targetCloudPath), "error", gerr.Error())
+								}
+							} else if cItem == nil {
+								if fid != "" {
+									_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u115", fid, targetCloudPath)
+								}
+							} else if fid != "" && strings.TrimSpace(cItem.FileID) != "" && strings.TrimSpace(cItem.FileID) != fid {
+								recordFileWarn("115 目标路径下文件 ID 与历史记录不符（可能已被替换），已保护跳过云端删除",
+									"transfer_id", id, "storage", "u115", "expected_fid", fid, "actual_fid", cItem.FileID, "cloud_path", targetCloudPath)
+							} else {
+								if err := s.deps.Cloud115.Delete(ctx, *cItem); err != nil && !isCloudNotFound(err) {
+									recordFileWarn("删除 115 目标文件失败: "+err.Error(), "transfer_id", id, "storage", "u115", "file", filepath.Base(targetCloudPath), "error", err.Error())
+								} else {
+									destDeleted = true
+									delID := strings.TrimSpace(cItem.FileID)
+									if delID == "" {
+										delID = fid
+									}
+									if delID != "" {
+										_ = s.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u115", delID, targetCloudPath)
+									}
+									cloudSubsRemoved := s.cleanupCloudSiblingSubtitles(ctx, "u115", targetCloudPath, delID)
+									if transferLog != nil {
+										transferLog.InfoContext(ctx, fmt.Sprintf("已删除 115 目标文件：%s", filepath.Base(targetCloudPath)),
+											"transfer_id", id, "storage", "u115", "removed_cloud_subtitles", cloudSubsRemoved)
+									}
+								}
 							}
 						} else {
-							recordFileWarn("移动云盘客户端未初始化，未删除云端目标文件", "transfer_id", id, "storage", "u139")
+							recordFileWarn("115 客户端未初始化，未删除云端目标文件", "transfer_id", id, "storage", "u115")
 						}
-					} else if s.deps.Cloud115 != nil {
-						if fid != "" || targetCloudPath != "" {
-							if err := s.deps.Cloud115.Delete(ctx, cloud115.FileItem{FileID: fid, Path: targetCloudPath}); err != nil {
-								recordFileWarn("删除 115 目标文件失败: "+err.Error(), "transfer_id", id, "storage", "u115", "file", filepath.Base(targetCloudPath), "error", err.Error())
-							} else {
-								destDeleted = true
-								if fid != "" {
-									_ = s.deps.DB.DeleteCloudFileCache(ctx, "u115", fid)
-								}
-								if transferLog != nil {
-									transferLog.InfoContext(ctx, fmt.Sprintf("已删除 115 目标文件：%s", filepath.Base(targetCloudPath)), "transfer_id", id, "storage", "u115")
-								}
-							}
-						}
-					} else {
-						recordFileWarn("115 客户端未初始化，未删除云端目标文件", "transfer_id", id, "storage", "u115")
 					}
 
 					if strings.TrimSpace(strmPath) != "" {
+						cleanStrm := filepath.Clean(strings.TrimSpace(strmPath))
+						strmCleanupOK := false
 						if s.deps.StrmWriter != nil {
-							if serr := s.deps.StrmWriter.SafeDeleteStrm(ctx, strmPath); serr != nil {
-								recordFileWarn("清理本地 STRM 失败: "+serr.Error(), "transfer_id", id, "storage", "local", "file", filepath.Base(strmPath), "error", serr.Error())
+							if serr := s.deps.StrmWriter.SafeDeleteStrm(ctx, cleanStrm); serr != nil {
+								recordFileWarn("清理本地 STRM 失败: "+serr.Error(), "transfer_id", id, "storage", "local", "file", filepath.Base(cleanStrm), "error", serr.Error())
 							} else {
 								destDeleted = true
+								strmCleanupOK = true
 								if transferLog != nil {
-									transferLog.InfoContext(ctx, fmt.Sprintf("已清理本地 STRM 文件：%s", filepath.Base(strmPath)), "transfer_id", id, "storage", "local")
+									transferLog.InfoContext(ctx, fmt.Sprintf("已清理本地 STRM 文件：%s", filepath.Base(cleanStrm)), "transfer_id", id, "storage", "local")
 								}
 							}
 						} else {
-							if ok, warn := s.safeDeleteLocalTransferPath(strmPath); ok {
+							if s.deps.WebhookProc != nil && s.deps.WebhookProc.SelfDeleteSuppressor != nil {
+								s.deps.WebhookProc.SelfDeleteSuppressor.Record(cleanStrm)
+							}
+							if ok, warn := s.safeDeleteLocalTransferPath(cleanStrm); ok {
 								destDeleted = true
+								strmCleanupOK = true
 								if transferLog != nil {
-									transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地 STRM 文件：%s", filepath.Base(strmPath)), "transfer_id", id, "storage", "local")
+									transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地 STRM 文件：%s", filepath.Base(cleanStrm)), "transfer_id", id, "storage", "local")
 								}
 								if s.deps.MediaServer != nil {
-									_ = s.deps.MediaServer.ScheduleDeleteRefresh(ctx, "", strmPath, domain.MediaTypeUnknown)
+									_ = s.deps.MediaServer.ScheduleDeleteRefresh(ctx, "", cleanStrm, domain.MediaTypeUnknown)
 								}
 							} else if warn != "" {
-								recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "strm", "file", filepath.Base(strmPath))
+								recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "strm", "file", filepath.Base(cleanStrm))
+							} else {
+								// 本地 .strm 已不存在且未触发安全拦截，仍继续收尾同 stem 伴生与孤立目录
+								strmCleanupOK = true
 							}
-							_ = s.deps.DB.DeleteStrmByPath(ctx, strmPath)
+							_ = s.deps.DB.DeleteStrmByPath(ctx, cleanStrm)
+						}
+						if strmCleanupOK {
+							baseStrmRoots := s.collectAllowedLibraryAndStrmRoots(ctx, true)
+							if removedStrmSidecars := s.cleanupStrmSiblingMediaSidecars(cleanStrm, baseStrmRoots); removedStrmSidecars > 0 {
+								destDeleted = true
+							}
+							protectedStrmRoots := s.collectProtectedLibraryAndStrmRoots(ctx, true, cleanStrm)
+							chain.CleanupOrphanLibraryParents(filepath.Dir(cleanStrm), protectedStrmRoots)
 						}
 					}
 				} else if strings.TrimSpace(dest) != "" {
-					ok, wasDir, warn := s.safeDeleteLocalTransferPathWithMeta(dest)
+					trimmedDest := strings.TrimSpace(dest)
+					ok, wasDir, warn := s.safeDeleteLocalTransferPathWithMeta(trimmedDest)
 					destDeleted = ok
-					if ok {
+					if warn != "" {
+						recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "dest", "file", filepath.Base(trimmedDest))
+					} else {
 						destCompanionsRemoved := 0
 						if !wasDir {
-							removedComps, compWarns := s.cleanupLocalSiblingCompanions(dest)
+							removedComps, compWarns := s.cleanupLocalSiblingMediaSidecars(trimmedDest, true)
 							destCompanionsRemoved = removedComps
 							for _, cw := range compWarns {
 								if strings.TrimSpace(cw) != "" {
-									warnings = append(warnings, cw)
-									if transferLog != nil {
-										transferLog.WarnContext(ctx, cw, "transfer_id", id, "storage", "local", "target", "dest_companion", "file", filepath.Base(dest))
-									}
+									recordFileWarn(cw, "transfer_id", id, "target", "dest_companion", "file", filepath.Base(trimmedDest))
 								}
 							}
-							s.cleanupEmptyLocalTransferParents(filepath.Dir(filepath.Clean(strings.TrimSpace(dest))), []string{"library_path", "path"})
 						}
-						if transferLog != nil {
-							transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地媒体库文件：%s", filepath.Base(dest)),
+						s.cleanupOrphanLocalLibraryParents(ctx, filepath.Dir(filepath.Clean(trimmedDest)), false, trimmedDest)
+						if ok {
+							if transferLog != nil {
+								transferLog.InfoContext(ctx, fmt.Sprintf("已删除本地媒体库文件：%s", filepath.Base(trimmedDest)),
+									"transfer_id", id, "storage", "local", "removed_companions", destCompanionsRemoved)
+							}
+						} else if transferLog != nil {
+							transferLog.InfoContext(ctx, fmt.Sprintf("本地媒体库文件已不存在，跳过删除：%s", filepath.Base(trimmedDest)),
 								"transfer_id", id, "storage", "local", "removed_companions", destCompanionsRemoved)
 						}
-						if s.deps.MediaServer != nil {
-							_ = s.deps.MediaServer.ScheduleDeleteRefresh(ctx, "", dest, domain.MediaTypeUnknown)
+						if (ok || destCompanionsRemoved > 0) && s.deps.MediaServer != nil {
+							_ = s.deps.MediaServer.ScheduleDeleteRefresh(ctx, "", trimmedDest, domain.MediaTypeUnknown)
 						}
-					} else if warn != "" {
-						recordFileWarn(warn, "transfer_id", id, "storage", "local", "target", "dest", "file", filepath.Base(dest))
-					} else if transferLog != nil {
-						transferLog.InfoContext(ctx, fmt.Sprintf("本地媒体库文件已不存在，跳过删除：%s", filepath.Base(dest)), "transfer_id", id, "storage", "local")
 					}
 				}
 			}
@@ -5361,21 +6800,47 @@ func (s *Server) handleHistoryDownloadList(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleHistoryDownloadDelete(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id := parseInt64Query(r, "id", 0)
+	if id <= 0 && r.Body != nil {
+		var body struct {
+			ID int64 `json:"id"`
+		}
+		if decodeJSONBody(r, &body) == nil && body.ID > 0 {
+			id = body.ID
+		}
+	}
 	if id <= 0 {
 		writeDetailError(w, http.StatusBadRequest, "缺少下载历史 ID")
 		return
 	}
-	deleted, err := s.deps.DB.DeleteDownloadHistoryChecked(r.Context(), id)
+	outcome, err := s.deps.DB.DeleteDownloadHistoryWithOrphanCleanup(ctx, id)
 	if err != nil {
 		writeDetailError(w, http.StatusInternalServerError, "删除下载历史失败")
 		return
 	}
-	if !deleted {
+	if !outcome.Deleted {
 		writeDetailError(w, http.StatusNotFound, "下载历史记录不存在")
 		return
 	}
-	writeJSON(w, http.StatusOK, APIResponse{Success: true})
+	if s.deps.Bus != nil && (outcome.RemovedOrphanFiles > 0 || outcome.DownloadHash != "") {
+		s.deps.Bus.Publish(ctx, domain.EventDownloadFileDeleted, map[string]any{
+			"download_history_id": id,
+			"hash":                outcome.DownloadHash,
+			"download_hash":       outcome.DownloadHash,
+			"downloader":          outcome.Downloader,
+			"path":                outcome.Path,
+			"src":                 outcome.Path,
+			"removed_files":       outcome.RemovedOrphanFiles,
+		})
+	}
+	writeJSON(w, http.StatusOK, APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"id":                     id,
+			"removed_download_files": outcome.RemovedOrphanFiles,
+		},
+	})
 }
 
 // ==================== /api/v1/storage/* ====================
@@ -5408,12 +6873,14 @@ func (s *Server) lookupCloud115CachedNode(ctx context.Context, rawPath string) *
 	return nil
 }
 
+type storageListRequest struct {
+	Storage string `json:"storage"`
+	Path    string `json:"path"`
+	FileID  string `json:"fileid,omitempty"`
+}
+
 func (s *Server) handleStorageList(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Storage string `json:"storage"`
-		Path    string `json:"path"`
-		FileID  string `json:"fileid"`
-	}
+	var req storageListRequest
 	if err := decodeJSONBody(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		writeDetailError(w, http.StatusBadRequest, "参数无效")
 		return
@@ -5812,12 +7279,14 @@ func isValidSingleEntryName(name string) bool {
 	return true
 }
 
+type storageMkdirRequest struct {
+	Storage string  `json:"storage"`
+	Path    string  `json:"path"`
+	Name    *string `json:"name,omitempty"`
+}
+
 func (s *Server) handleStorageMkdir(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Storage string  `json:"storage"`
-		Path    string  `json:"path"`
-		Name    *string `json:"name"`
-	}
+	var req storageMkdirRequest
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeDetailError(w, http.StatusBadRequest, "参数无效")
 		return
@@ -5903,77 +7372,7 @@ func (s *Server) handleStorageMkdir(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStorageDelete(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Storage string `json:"storage"`
-		Path    string `json:"path"`
-		FileID  string `json:"fileid"`
-		Type    string `json:"type"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeDetailError(w, http.StatusBadRequest, "参数无效")
-		return
-	}
-	storage, okStorage := s.resolveAllowedStorageSlug(r.Context(), req.Storage, false)
-	if !okStorage {
-		writeDetailError(w, http.StatusBadRequest, fmt.Sprintf("不支持的存储类型: %s", strings.TrimSpace(req.Storage)))
-		return
-	}
-	if storage == "u139" {
-		if s.deps.Cloud139 == nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "移动云盘客户端未初始化"})
-			return
-		}
-		fid, isDir := s.resolveCloud139ItemMeta(r.Context(), req.FileID, req.Path, req.Type)
-		if fid == "" {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "缺少移动云盘文件 ID，请刷新目录后重试"})
-			return
-		}
-		if err := s.deps.Cloud139.Trash(r.Context(), []string{fid}, isDir); err != nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-			return
-		}
-		if s.deps.DB != nil {
-			_ = s.deps.DB.DeleteCloudFileCache(r.Context(), "u139", fid)
-		}
-		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "已移入移动云盘回收站"})
-		return
-	}
-	if storage == "u115" {
-		if s.deps.Cloud115 == nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "115 客户端未初始化"})
-			return
-		}
-		fid := strings.TrimSpace(req.FileID)
-		reqPath := strings.TrimSpace(req.Path)
-		if fid == "" && reqPath != "" {
-			if cached := s.lookupCloud115CachedNode(r.Context(), reqPath); cached != nil {
-				fid = strings.TrimSpace(cached.RemoteFileID)
-			}
-		}
-		if err := s.deps.Cloud115.Delete(r.Context(), cloud115.FileItem{FileID: strings.TrimSpace(req.FileID), Path: reqPath}); err != nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-			return
-		}
-		if s.deps.DB != nil && fid != "" {
-			_ = s.deps.DB.DeleteCloudFileCache(r.Context(), "u115", fid)
-		}
-		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "115 云端条目已删除"})
-		return
-	}
-	safeTarget, status, msg := s.validateSafeLocalStoragePath(req.Path, false, false)
-	if status != 0 {
-		writeDetailError(w, status, msg)
-		return
-	}
-	if s.isProtectedOrAncestorPath(safeTarget) {
-		writeDetailError(w, http.StatusForbidden, "禁止删除受保护的系统或配置目录及其上级目录")
-		return
-	}
-	if err := os.RemoveAll(safeTarget); err != nil {
-		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, APIResponse{Success: true})
+	s.handleStorageDeleteOps(w, r)
 }
 
 // internalMemoryResponseWriter 轻量内存 http.ResponseWriter，供服务端内部复用 HTTP 业务编排入口（零依赖 httptest）。
@@ -6120,191 +7519,7 @@ func parseEpisodeListFromText(raw string) []int {
 }
 
 func (s *Server) handleStorageRename(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Storage   string `json:"storage"`
-		Path      string `json:"path"`
-		FileID    string `json:"fileid"`
-		Type      string `json:"type"`
-		NewName   string `json:"new_name"`
-		Recursive bool   `json:"recursive"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.NewName) == "" || (strings.TrimSpace(req.Path) == "" && strings.TrimSpace(req.FileID) == "") {
-		writeDetailError(w, http.StatusBadRequest, "重命名参数无效")
-		return
-	}
-	newName := strings.TrimSpace(req.NewName)
-	if !isValidSingleEntryName(newName) {
-		writeDetailError(w, http.StatusForbidden, "非法目标名称")
-		return
-	}
-	storage, okStorage := s.resolveAllowedStorageSlug(r.Context(), req.Storage, false)
-	if !okStorage {
-		writeDetailError(w, http.StatusBadRequest, fmt.Sprintf("不支持的存储类型: %s", strings.TrimSpace(req.Storage)))
-		return
-	}
-	origBaseName := strings.TrimSpace(filepath.Base(strings.TrimRight(strings.ReplaceAll(req.Path, `\`, "/"), "/")))
-	if origBaseName == "." || origBaseName == "/" {
-		origBaseName = ""
-	}
-	if storage == "u139" {
-		if s.deps.Cloud139 == nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "移动云盘客户端未初始化"})
-			return
-		}
-		// BUG-096：即使传入 fileid 也查询真实 IsDir 类型，确保目录调用 catalogID 接口，杜绝旧模式重命名目录假成功
-		fid, isDir := s.resolveCloud139ItemMeta(r.Context(), req.FileID, req.Path, req.Type)
-		if fid == "" {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "缺少移动云盘文件 ID，请先刷新目录后重试"})
-			return
-		}
-		dirRenamed := false
-		if origBaseName == "" || origBaseName != newName {
-			if err := s.deps.Cloud139.Rename(r.Context(), fid, newName, isDir); err != nil {
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			dirRenamed = true
-		}
-		if req.Recursive && isDir {
-			parentDisp := path.Dir(cleanCloudDisplayPath(req.Path))
-			targetDisp := cleanCloudDisplayPath(path.Join(parentDisp, newName))
-			summary := s.autoRenameDirFilesCloud139(r.Context(), fid, targetDisp, origBaseName)
-			summary.DirRenamed = dirRenamed
-			writeJSON(w, http.StatusOK, APIResponse{
-				Success: true,
-				Message: summary.formatMessage("移动云盘目录重命名成功"),
-				Data:    summary,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "移动云盘条目重命名成功"})
-		return
-	}
-	if storage == "u115" {
-		if s.deps.Cloud115 == nil {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "115 客户端未初始化"})
-			return
-		}
-		fid := strings.TrimSpace(req.FileID)
-		isDirKnown := false
-		isDir := strings.EqualFold(strings.TrimSpace(req.Type), "dir") || strings.EqualFold(strings.TrimSpace(req.Type), "directory")
-		if strings.TrimSpace(req.Type) != "" {
-			isDirKnown = true
-		}
-		if fid == "" {
-			if cached := s.lookupCloud115CachedNode(r.Context(), req.Path); cached != nil {
-				fid = cached.RemoteFileID
-			}
-		}
-		if strings.TrimSpace(req.Path) != "" && (fid == "" || (req.Recursive && !isDirKnown)) {
-			if item, gErr := s.deps.Cloud115.GetItem(r.Context(), cleanCloudDisplayPath(req.Path)); gErr == nil && item != nil {
-				if fid == "" {
-					fid = strings.TrimSpace(item.FileID)
-				}
-				isDir = item.IsDir
-				isDirKnown = true
-			}
-		}
-		if fid == "" {
-			writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "缺少 115 云端文件 ID，请先刷新目录后重试"})
-			return
-		}
-		dirRenamed := false
-		if origBaseName == "" || origBaseName != newName {
-			if err := s.deps.Cloud115.Rename(r.Context(), fid, newName); err != nil {
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			dirRenamed = true
-		}
-		if req.Recursive && isDir {
-			parentDisp := path.Dir(cleanCloudDisplayPath(req.Path))
-			targetDisp := cleanCloudDisplayPath(path.Join(parentDisp, newName))
-			summary := s.autoRenameDirFilesCloud115(r.Context(), fid, targetDisp, origBaseName)
-			summary.DirRenamed = dirRenamed
-			writeJSON(w, http.StatusOK, APIResponse{
-				Success: true,
-				Message: summary.formatMessage("115 云端目录重命名成功"),
-				Data:    summary,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "115 云端条目重命名成功"})
-		return
-	}
-	safeSrc, status, msg := s.validateSafeLocalStoragePath(req.Path, false, true)
-	if status != 0 {
-		writeDetailError(w, status, msg)
-		return
-	}
-	if s.isProtectedOrAncestorPath(safeSrc) {
-		writeDetailError(w, http.StatusForbidden, "禁止重命名受保护的系统或配置目录及其上级目录")
-		return
-	}
-	dst := filepath.Join(filepath.Dir(safeSrc), newName)
-	if s.isBlockedSensitivePath(dst) {
-		writeDetailError(w, http.StatusForbidden, "禁止重命名为敏感路径")
-		return
-	}
-	srcStat, srcStatErr := os.Lstat(safeSrc)
-	isLocalDir := srcStatErr == nil && srcStat.IsDir() && srcStat.Mode()&os.ModeSymlink == 0
-
-	if filepath.Clean(safeSrc) == filepath.Clean(dst) {
-		if req.Recursive && isLocalDir {
-			summary := s.autoRenameDirFilesLocal(r.Context(), safeSrc, filepath.Base(safeSrc))
-			summary.DirRenamed = false
-			writeJSON(w, http.StatusOK, APIResponse{
-				Success: true,
-				Message: summary.formatMessage(""),
-				Data:    summary,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, APIResponse{Success: true})
-		return
-	}
-	// BUG-071：目标已存在时返回 409 Conflict，禁止 os.Rename 静默覆盖已有文件或目录
-	if _, lerr := os.Lstat(dst); lerr == nil {
-		writeDetailError(w, http.StatusConflict, fmt.Sprintf("目标已存在，禁止覆盖: %s", newName))
-		return
-	} else if !os.IsNotExist(lerr) {
-		writeDetailError(w, http.StatusInternalServerError, fmt.Sprintf("校验目标路径失败: %v", lerr))
-		return
-	}
-	// 常规文件优先采用 link+remove 无覆盖原子重命名语义，避免并发 TOCTOU 覆盖；目录或不支持硬链的文件系统回退受控 rename
-	if srcStatErr == nil && srcStat.Mode().IsRegular() {
-		if lErr := os.Link(safeSrc, dst); lErr == nil {
-			if rErr := os.Remove(safeSrc); rErr != nil {
-				_ = os.Remove(dst)
-				writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: rErr.Error()})
-				return
-			}
-			writeJSON(w, http.StatusOK, APIResponse{Success: true})
-			return
-		} else if os.IsExist(lErr) {
-			writeDetailError(w, http.StatusConflict, fmt.Sprintf("目标已存在，禁止覆盖: %s", newName))
-			return
-		}
-	}
-	if _, lerr := os.Lstat(dst); lerr == nil {
-		writeDetailError(w, http.StatusConflict, fmt.Sprintf("目标已存在，禁止覆盖: %s", newName))
-		return
-	}
-	if err := os.Rename(safeSrc, dst); err != nil {
-		writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: err.Error()})
-		return
-	}
-	if req.Recursive && isLocalDir {
-		summary := s.autoRenameDirFilesLocal(r.Context(), dst, filepath.Base(safeSrc))
-		summary.DirRenamed = true
-		writeJSON(w, http.StatusOK, APIResponse{
-			Success: true,
-			Message: summary.formatMessage("目录重命名成功"),
-			Data:    summary,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, APIResponse{Success: true})
+	s.handleStorageRenameOps(w, r)
 }
 
 func (s *Server) lookupConfiguredStorageType(ctx context.Context, rawName string) (string, bool) {
@@ -7613,6 +8828,178 @@ func (s *Server) resolveManualItemTransferPolicy(
 		destRoot = s.resolveDefaultLocalLibraryRoot(ctx)
 	}
 	return destStorage, destRoot, dirTransferType
+}
+
+// resolveManualItemDirectoryExtras 解析手动/重新整理对应的本地来源下载根目录（供 move 空目录安全回收）与目录刮削开关。
+func (s *Server) resolveManualItemDirectoryExtras(
+	ctx context.Context,
+	srcPath string,
+	mediaType domain.MediaType,
+	mediaCategory string,
+	destRoot string,
+) (sourceRoot string, scraping bool) {
+	// 与自动整理默认策略保持一致：未命中已配置 Directories 规则时默认开启刮削，仅在命中规则显式配置 scraping=false 时关闭。
+	scraping = true
+	chosen := s.matchDirectoryRuleEntryForManual(ctx, srcPath, mediaType, mediaCategory, destRoot)
+	if chosen != nil {
+		for _, k := range []string{"download_path", "dir_src_path"} {
+			if v, ok := chosen[k]; ok && v != nil {
+				sv := strings.TrimSpace(fmt.Sprint(v))
+				if sv != "" && sv != "<nil>" {
+					// 仅当规则声明的 download_path 真正包含当前源路径时才采纳为 sourceRoot，
+					// 防止按 media_type 兜底命中的常规规则（如 /media/downloads）旁路非配置目录的安全兜底回收。
+					if strings.TrimSpace(srcPath) == "" || pathStrictlyUnderRoot(srcPath, sv) {
+						sourceRoot = sv
+						break
+					}
+				}
+			}
+		}
+		if raw, ok := chosen["scraping"]; ok && raw != nil {
+			if b, okBool := coerceFlexBool(raw); okBool {
+				scraping = b
+			}
+		}
+	}
+	if sourceRoot == "" && strings.TrimSpace(srcPath) != "" {
+		cleanSrc := filepath.Clean(strings.TrimSpace(srcPath))
+		_, byKey := s.listConfiguredTransferRoots()
+		for _, k := range []string{"download_path", "path"} {
+			for _, root := range byKey[k] {
+				if pathStrictlyUnderRoot(cleanSrc, root) {
+					if len(filepath.ToSlash(root)) > len(filepath.ToSlash(sourceRoot)) {
+						sourceRoot = root
+					}
+				}
+			}
+		}
+	}
+	return sourceRoot, scraping
+}
+
+// resolveSafeFallbackManualSourceRoot 为不在已配置 Directories.download_path 内的手动 move 整理推导受限父目录清理边界（stopRoot）。
+// 四重安全红线（D1-02(b)）：
+// 1. 严禁触碰系统目录（/etc, /usr, /bin, /sbin, /lib, /boot, /dev, /proc, /sys, /root, /System, /Library, /Applications, /var/lib 等）；
+// 2. 最小深度保护：允许被回收的目录必须 >= 3 层路径段（其 stopRoot 至少 2 层），绝不删除 /downloads 或 /mnt/downloads 等顶层挂载根/共享目录；
+// 3. 严禁将已配置的媒体库根、下载根、STRM 根、ConfigDir、LogDir 或其祖先目录纳入可回收范围；
+// 4. 仅允许单级（单文件父目录）或用户显式选中的安全子目录回收，绝不向上无界穿透。
+func (s *Server) resolveSafeFallbackManualSourceRoot(srcPath, searchRoot string, isBlurayDir bool) string {
+	protected := make([]string, 0, 12)
+	addProtected := func(raw string) {
+		c := filepath.Clean(strings.TrimSpace(raw))
+		if c == "" || c == "." || c == "/" || !filepath.IsAbs(c) {
+			return
+		}
+		protected = append(protected, c)
+	}
+	allCfgRoots, _ := s.listConfiguredTransferRoots()
+	for _, r := range allCfgRoots {
+		addProtected(r)
+	}
+	if s.deps.TransferChain != nil {
+		proj := s.deps.TransferChain.Projector()
+		addProtected(proj.LocalRoot)
+		addProtected(proj.StrmRoot)
+	}
+	if s.deps.Config != nil && s.deps.Config.Bootstrap != nil {
+		boot := s.deps.Config.Bootstrap
+		addProtected(boot.ConfigDir)
+		addProtected(boot.LogDir)
+	}
+	if s.deps.Downloader != nil {
+		for _, dlName := range s.deps.Downloader.ListNames() {
+			if cfg, ok := s.deps.Downloader.GetConfig(dlName); ok {
+				addProtected(cfg.DownloadRoot)
+			}
+		}
+	}
+	return ResolveSafeFallbackManualSourceRoot(srcPath, searchRoot, isBlurayDir, protected)
+}
+
+// ResolveSafeFallbackManualSourceRoot 纯函数版安全边界推导（供单测与手动 move 复用）。
+func ResolveSafeFallbackManualSourceRoot(srcPath, searchRoot string, isBlurayDir bool, protectedRoots []string) string {
+	cleanSrc := filepath.Clean(strings.TrimSpace(srcPath))
+	if cleanSrc == "" || cleanSrc == "." || cleanSrc == "/" || !filepath.IsAbs(cleanSrc) || domain.HasDotDotSegment(cleanSrc) {
+		return ""
+	}
+	srcParent := filepath.Dir(cleanSrc)
+	anchor := filepath.Clean(strings.TrimSpace(searchRoot))
+	if anchor == "" || anchor == "." || !filepath.IsAbs(anchor) || domain.HasDotDotSegment(anchor) {
+		anchor = srcParent
+	}
+
+	// BDMV 单盘直接选盘移动时，原盘目录本身已移走，直接父目录是容器目录，绝不越界删除容器目录；
+	// 仅当用户显式选中更上层包裹目录（dirExpanded）时才允许回收该包裹目录。
+	if isBlurayDir && strings.EqualFold(filepath.ToSlash(anchor), filepath.ToSlash(srcParent)) {
+		return ""
+	}
+
+	isProtectedOrAncestor := func(candidate string) bool {
+		candSlash := strings.TrimRight(strings.ToLower(filepath.ToSlash(filepath.Clean(candidate))), "/")
+		if candSlash == "" || candSlash == "/" {
+			return true
+		}
+		for _, p := range protectedRoots {
+			cp := filepath.Clean(strings.TrimSpace(p))
+			if cp == "" || cp == "." || cp == "/" || !filepath.IsAbs(cp) {
+				continue
+			}
+			pSlash := strings.TrimRight(strings.ToLower(filepath.ToSlash(cp)), "/")
+			// candidate 等于受保护目录，或者是受保护目录的祖先，均禁止清理
+			if candSlash == pSlash || strings.HasPrefix(pSlash, candSlash+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	isDisallowedSystemDir := func(candidate string) bool {
+		sl := strings.TrimRight(strings.ToLower(filepath.ToSlash(filepath.Clean(candidate))), "/")
+		if sl == "" || sl == "/" {
+			return true
+		}
+		disallowed := []string{
+			"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+			"/boot", "/dev", "/proc", "/sys", "/root",
+			"/system", "/library", "/applications",
+			"/var/log", "/var/lib", "/var/run", "/var/db", "/var/spool", "/var/cache",
+			"/private/var/log", "/private/var/lib", "/private/var/run", "/private/var/db", "/private/var/spool", "/private/var/cache",
+		}
+		for _, bad := range disallowed {
+			if sl == bad || strings.HasPrefix(sl, bad+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	pathDepth := func(p string) int {
+		trimmed := strings.Trim(filepath.ToSlash(filepath.Clean(p)), "/")
+		if trimmed == "" {
+			return 0
+		}
+		return len(strings.Split(trimmed, "/"))
+	}
+
+	// 若 anchor 属于受保护目录、系统目录、或深度 < 3（如 /downloads、/mnt/downloads 等顶层挂载根/共享目录）：
+	// 当 src 位于 anchor 的更深子目录（目录展开场景，如选中 /mnt/downloads 整理其下 MovieA/MovieA.mkv）时，
+	// 仅允许以 anchor 本身作为 stopRoot 回收子目录 MovieA，绝对保护 anchor 本身不被删。
+	if isDisallowedSystemDir(anchor) {
+		return ""
+	}
+	anchorDepth := pathDepth(anchor)
+	if anchorDepth < 3 || isProtectedOrAncestor(anchor) {
+		if pathStrictlyUnderRoot(srcParent, anchor) && anchorDepth >= 2 && !isDisallowedSystemDir(srcParent) && !isProtectedOrAncestor(srcParent) {
+			return anchor
+		}
+		return ""
+	}
+
+	parentStop := filepath.Dir(anchor)
+	if parentStop == anchor || pathDepth(parentStop) < 2 || isDisallowedSystemDir(parentStop) {
+		return ""
+	}
+	return parentStop
 }
 
 // resolveDirectoryFolderFlagsForItem 结合具体源路径、媒体类型、二级分类与目标根目录，

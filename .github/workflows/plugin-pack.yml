@@ -38,18 +38,18 @@ on:
         default: "1.27.5"
         type: string
       mp_neo_ref:
-        description: "Ref of moviepilot-neo-go used to build mp-neo CLI when not running inside the core repo"
+        description: "Ref of moviepilot-neo-go used to build mp-plugin-pack CLI when not running inside the core repo"
         required: false
         default: "main"
         type: string
       validate:
-        description: "Run mp-neo plugin validate before packing"
+        description: "Run mp-plugin-pack validate --build before packing"
         required: false
         default: true
         type: boolean
     secrets:
       signing_key:
-        description: "Optional base64-encoded ed25519 private key (seed or 64-byte key) to generate registry.json.sig"
+        description: "Optional ed25519 private key (hex/base64, 32-byte seed or 64-byte key) to generate registry.json.sig"
         required: false
 
 jobs:
@@ -64,42 +64,62 @@ jobs:
         with:
           go-version: ${{ inputs.go_version }}
 
-      - name: Build mp-neo CLI
+      - name: Build lightweight mp-plugin-pack CLI
         shell: bash
+        env:
+          MP_NEO_REF: ${{ inputs.mp_neo_ref }}
         run: |
           set -euo pipefail
-          if [ -f "./cmd/mp-neo/main.go" ]; then
-            CGO_ENABLED=0 go build -trimpath -o /tmp/mp-neo ./cmd/mp-neo
+          if [ -f "./cmd/mp-plugin-pack/main.go" ]; then
+            CGO_ENABLED=0 go build -trimpath -o /tmp/mp-plugin-pack ./cmd/mp-plugin-pack
+          elif [ -f "./cmd/mp-neo/main.go" ]; then
+            mkdir -p ./web/dist/assets
+            [ -f ./web/dist/index.html ] || printf '<!doctype html><title>ci</title>\n' > ./web/dist/index.html
+            CGO_ENABLED=0 go build -trimpath -o /tmp/mp-plugin-pack ./cmd/mp-neo
           else
-            git clone --depth 1 --branch "${{ inputs.mp_neo_ref }}" https://github.com/4Nest/moviepilot-neo-go.git /tmp/mp-neo-src
-            (cd /tmp/mp-neo-src && CGO_ENABLED=0 go build -trimpath -o /tmp/mp-neo ./cmd/mp-neo)
+            git clone --depth 1 --branch "$MP_NEO_REF" https://github.com/hanxuts/moviepilot-neo-go.git /tmp/mp-neo-src
+            if [ -f "/tmp/mp-neo-src/cmd/mp-plugin-pack/main.go" ]; then
+              (cd /tmp/mp-neo-src && CGO_ENABLED=0 go build -trimpath -o /tmp/mp-plugin-pack ./cmd/mp-plugin-pack)
+            else
+              mkdir -p /tmp/mp-neo-src/web/dist/assets
+              [ -f /tmp/mp-neo-src/web/dist/index.html ] || printf '<!doctype html><title>ci</title>\n' > /tmp/mp-neo-src/web/dist/index.html
+              (cd /tmp/mp-neo-src && CGO_ENABLED=0 go build -trimpath -o /tmp/mp-plugin-pack ./cmd/mp-neo)
+            fi
           fi
-          chmod +x /tmp/mp-neo
+          chmod +x /tmp/mp-plugin-pack
 
       - name: Validate plugin (manifest, permissions & conformance)
         if: ${{ inputs.validate }}
         shell: bash
+        env:
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
         run: |
           set -euo pipefail
-          /tmp/mp-neo plugin validate "${{ inputs.plugin_dir }}"
+          /tmp/mp-plugin-pack plugin validate --build "$PLUGIN_DIR"
 
       - name: Pack multi-arch plugin artifacts and update registry.json
         shell: bash
         env:
           MP_SIGNING_KEY: ${{ secrets.signing_key }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          OUTPUT_DIR: ${{ inputs.output_dir }}
+          TARGETS: ${{ inputs.targets }}
+          REGISTRY_PATH: ${{ inputs.registry_path }}
+          BASE_URL: ${{ inputs.base_url }}
+          PUBLISHER: ${{ inputs.publisher }}
         run: |
           set -euo pipefail
           ARGS=(
-            plugin pack "${{ inputs.plugin_dir }}"
-            --out "${{ inputs.output_dir }}"
-            --targets "${{ inputs.targets }}"
-            --registry "${{ inputs.registry_path }}"
+            plugin pack "$PLUGIN_DIR"
+            --out "$OUTPUT_DIR"
+            --targets "$TARGETS"
+            --registry "$REGISTRY_PATH"
           )
-          if [ -n "${{ inputs.base_url }}" ]; then
-            ARGS+=(--base-url "${{ inputs.base_url }}")
+          if [ -n "$BASE_URL" ]; then
+            ARGS+=(--base-url "$BASE_URL")
           fi
-          if [ -n "${{ inputs.publisher }}" ]; then
-            ARGS+=(--publisher "${{ inputs.publisher }}")
+          if [ -n "$PUBLISHER" ]; then
+            ARGS+=(--publisher "$PUBLISHER")
           fi
           if [ -n "${MP_SIGNING_KEY:-}" ]; then
             KEY_FILE="$(mktemp)"
@@ -108,7 +128,7 @@ jobs:
             chmod 600 "$KEY_FILE"
             ARGS+=(--sign-key "$KEY_FILE")
           fi
-          /tmp/mp-neo "${ARGS[@]}"
+          /tmp/mp-plugin-pack "${ARGS[@]}"
 
       - name: Upload packed plugin artifacts
         uses: actions/upload-artifact@v4

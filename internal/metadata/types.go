@@ -31,6 +31,7 @@ var (
 
 // EpisodeAirInfo 表示单集播出日历元数据（供订阅追更与日历视图共用）。
 type EpisodeAirInfo struct {
+	TMDBID        int     `json:"tmdb_id,omitempty"`
 	Season        int     `json:"season"`
 	Episode       int     `json:"episode"`
 	AbsoluteIndex int     `json:"absolute_index,omitempty"`
@@ -46,31 +47,31 @@ type EpisodeAirInfo struct {
 
 // SeasonAirCalendar 表示单季完整的分集播出日历。
 type SeasonAirCalendar struct {
-	Season       int              `json:"season"`
-	Name         string           `json:"name,omitempty"`
-	Overview     string           `json:"overview,omitempty"`
-	AirDate      string           `json:"air_date,omitempty"`
-	PosterPath   string           `json:"poster_path,omitempty"`
-	EpisodeCount int              `json:"episode_count"`
-	Episodes     []EpisodeAirInfo `json:"episodes,omitempty"`
-	originalJSON json.RawMessage
+	Season           int              `json:"season"`
+	Name             string           `json:"name,omitempty"`
+	Overview         string           `json:"overview,omitempty"`
+	AirDate          string           `json:"air_date,omitempty"`
+	PosterPath       string           `json:"poster_path,omitempty"`
+	EpisodeCount     int              `json:"episode_count"`
+	Episodes         []EpisodeAirInfo `json:"episodes,omitempty"`
+	originalJSON     json.RawMessage
 	originalEpisodes []EpisodeAirInfo
 }
 
 // DiscoverItem 表示多源榜单（/discover 与 /recommend）返回的统一发现条目。
 type DiscoverItem struct {
-	Source        string           `json:"source"`
-	Category      string           `json:"-"` // 内部榜单标识（如 discover/movie_hot/trending），严禁作为中文影视分类直接透出到前端卡片
-	Type          domain.MediaType `json:"type"`
-	Title         string           `json:"title"`
-	OriginalTitle string           `json:"original_title,omitempty"`
-	EnTitle       string           `json:"en_title,omitempty"`
-	AltTitles     []string         `json:"alt_titles,omitempty"`
-	Year          string           `json:"year,omitempty"`
-	TMDBID        int              `json:"tmdb_id,omitempty"`
-	IMDBID        string           `json:"imdb_id,omitempty"`
-	TVDBID        string           `json:"tvdb_id,omitempty"`
-	DoubanID      string           `json:"douban_id,omitempty"`
+	Source        string              `json:"source"`
+	Category      string              `json:"-"` // 内部榜单标识（如 discover/movie_hot/trending），严禁作为中文影视分类直接透出到前端卡片
+	Type          domain.MediaType    `json:"type"`
+	Title         string              `json:"title"`
+	OriginalTitle string              `json:"original_title,omitempty"`
+	EnTitle       string              `json:"en_title,omitempty"`
+	AltTitles     []string            `json:"alt_titles,omitempty"`
+	Year          string              `json:"year,omitempty"`
+	TMDBID        int                 `json:"tmdb_id,omitempty"`
+	IMDBID        string              `json:"imdb_id,omitempty"`
+	TVDBID        string              `json:"tvdb_id,omitempty"`
+	DoubanID      string              `json:"douban_id,omitempty"`
 	BangumiID     int                 `json:"bangumi_id,omitempty"`
 	AniListID     int                 `json:"anilist_id,omitempty"`
 	MediaID       string              `json:"media_id,omitempty"`
@@ -163,28 +164,29 @@ type DiscoverRequest struct {
 
 // ScrapeQuery 表示多源并发刮削聚合的查询输入。
 type ScrapeQuery struct {
-	Title           string           `json:"title,omitempty"`
-	CNName          string           `json:"cn_name,omitempty"`
-	ENName          string           `json:"en_name,omitempty"`
-	SubtitleCNName  string           `json:"subtitle_cn_name,omitempty"`
-	OriginalTitle   string           `json:"original_title,omitempty"`
-	Year            string           `json:"year,omitempty"`
-	MediaType       domain.MediaType `json:"media_type,omitempty"`
-	Season          int              `json:"season,omitempty"`
-	Episode         int              `json:"episode,omitempty"`
-	TMDBID          int              `json:"tmdb_id,omitempty"`
-	IMDBID          string           `json:"imdb_id,omitempty"`
-	TVDBID          string           `json:"tvdb_id,omitempty"`
-	DoubanID        string           `json:"douban_id,omitempty"`
-	BangumiID       int              `json:"bangumi_id,omitempty"`
-	AniListID       int              `json:"anilist_id,omitempty"`
-	EpisodeGroup    string           `json:"episode_group,omitempty"`
-	Language        string           `json:"language,omitempty"`
-	IncludeCalendar bool             `json:"include_calendar,omitempty"`
-	RecognizeMode   bool             `json:"recognize_mode,omitempty"` // 识别模式：优先主源 TMDB 精准消歧并开启缓存，避免盲目三源并发拼盘
-	Parsed *domain.ParsedMedia `json:"-"`
-	Lightweight     bool             `json:"lightweight,omitempty"`    // 轻量模式：剥离演职员/推荐/图集大对象，仅返回核心识别与分类字段
-	ForceRefresh    bool             `json:"force_refresh,omitempty"`  // 强制刷新旁路：跳过本地识别/详情缓存并回写最新结果
+	Title           string              `json:"title,omitempty"`
+	CNName          string              `json:"cn_name,omitempty"`
+	ENName          string              `json:"en_name,omitempty"`
+	SubtitleCNName  string              `json:"subtitle_cn_name,omitempty"`
+	OriginalTitle   string              `json:"original_title,omitempty"`
+	Year            string              `json:"year,omitempty"`
+	MediaType       domain.MediaType    `json:"media_type,omitempty"`
+	Season          int                 `json:"season,omitempty"`
+	Episode         int                 `json:"episode,omitempty"`
+	TMDBID          int                 `json:"tmdb_id,omitempty"`
+	IMDBID          string              `json:"imdb_id,omitempty"`
+	TVDBID          string              `json:"tvdb_id,omitempty"`
+	DoubanID        string              `json:"douban_id,omitempty"`
+	BangumiID       int                 `json:"bangumi_id,omitempty"`
+	AniListID       int                 `json:"anilist_id,omitempty"`
+	EpisodeGroup    string              `json:"episode_group,omitempty"`
+	Language        string              `json:"language,omitempty"`
+	IncludeCalendar bool                `json:"include_calendar,omitempty"`
+	RecognizeMode   bool                `json:"recognize_mode,omitempty"` // 识别模式：优先主源 TMDB 精准消歧并开启缓存，避免盲目三源并发拼盘
+	SearchMode      bool                `json:"search_mode,omitempty"`    // 搜索探索模式：预期未命中与正常主源回退次源不输出 WARN，但保留真实上游来源故障 WARN
+	Parsed          *domain.ParsedMedia `json:"-"`
+	Lightweight     bool                `json:"lightweight,omitempty"`   // 轻量模式：剥离演职员/推荐/图集大对象，仅返回核心识别与分类字段
+	ForceRefresh    bool                `json:"force_refresh,omitempty"` // 强制刷新旁路：跳过本地识别/详情缓存并回写最新结果
 }
 
 // ScrapeResult 表示多源并发刮削与日历聚合的完整输出。

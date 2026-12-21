@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
@@ -37,6 +38,7 @@ type directoryMonitorOptions struct {
 	NowFn        func() time.Time
 	StableWindow time.Duration
 	OnOutcome    func(scheduler.JobOutcome)
+	StatFn       func(string) (os.FileInfo, error)
 }
 
 type overlappingMonitorRoot struct {
@@ -50,11 +52,166 @@ type directoryMonitorScanPlan struct {
 	SkippedOverlaps      []overlappingMonitorRoot
 }
 
+type directoryMonitorStateStore struct {
+	// loadMu 串行冷启动首次从 DB 读取，绝不与 memMu 交叉嵌套，避免 DB IO 阻塞内存读写
+	loadMu sync.Mutex
+
+	// memMu 仅保护内存状态快照与单调版本号（纯内存微秒级临界区，严禁持锁执行 os.Stat / DB / JSON IO）
+	memMu  sync.RWMutex
+	loaded bool
+	gen    uint64
+	state  map[string]directoryMonitorFileFingerprint
+
+	// persistMu 串行化落盘写库并与 memMu 解耦，通过 gen/lastSavedGen 自动合并高并发写盘
+	persistMu    sync.Mutex
+	lastSavedGen uint64
+}
+
 var (
 	directoryMonitorInFlightMu sync.Mutex
 	directoryMonitorInFlight   = make(map[string]struct{})
-	directoryMonitorStateMu    sync.Mutex
+
+	directoryMonitorStoresMu sync.Mutex
+	directoryMonitorStores   = make(map[*db.DB]*directoryMonitorStateStore)
+
+	// directoryMonitorJSONDecodeCount 统计目录监控状态 JSON 反序列化次数（用于验证 O(N+M) 消除 O(N×M) 放大）
+	directoryMonitorJSONDecodeCount atomic.Int64
 )
+
+func getDirectoryMonitorStateStore(database *db.DB) *directoryMonitorStateStore {
+	if database == nil {
+		return nil
+	}
+	directoryMonitorStoresMu.Lock()
+	defer directoryMonitorStoresMu.Unlock()
+	if s, ok := directoryMonitorStores[database]; ok {
+		return s
+	}
+	s := &directoryMonitorStateStore{
+		state: make(map[string]directoryMonitorFileFingerprint),
+	}
+	directoryMonitorStores[database] = s
+	return s
+}
+
+func (s *directoryMonitorStateStore) ensureLoaded(ctx context.Context, database *db.DB) error {
+	if s == nil || database == nil {
+		return nil
+	}
+	s.memMu.RLock()
+	if s.loaded {
+		s.memMu.RUnlock()
+		return nil
+	}
+	s.memMu.RUnlock()
+
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+
+	s.memMu.RLock()
+	if s.loaded {
+		s.memMu.RUnlock()
+		return nil
+	}
+	s.memMu.RUnlock()
+
+	// 在 memMu 锁外执行数据库读取与 JSON 反序列化，避免阻塞并发回调；
+	// 遇到 ctx 取消或 DB 读取失败时绝不置 loaded=true，防止不完整内存快照覆写历史指纹。
+	diskState, err := loadDirectoryMonitorState(ctx, database)
+	if err != nil {
+		return err
+	}
+
+	s.memMu.Lock()
+	if !s.loaded {
+		if len(s.state) == 0 {
+			s.state = diskState
+		} else {
+			for k, v := range diskState {
+				if _, exists := s.state[k]; !exists {
+					s.state[k] = v
+				}
+			}
+		}
+		s.loaded = true
+	}
+	s.memMu.Unlock()
+	return nil
+}
+
+func (s *directoryMonitorStateStore) snapshot(ctx context.Context, database *db.DB) (map[string]directoryMonitorFileFingerprint, error) {
+	if s == nil || database == nil {
+		return make(map[string]directoryMonitorFileFingerprint), nil
+	}
+	if err := s.ensureLoaded(ctx, database); err != nil {
+		return nil, err
+	}
+	s.memMu.RLock()
+	out := make(map[string]directoryMonitorFileFingerprint, len(s.state))
+	for k, v := range s.state {
+		out[k] = v
+	}
+	s.memMu.RUnlock()
+	return out, nil
+}
+
+func (s *directoryMonitorStateStore) lookup(ctx context.Context, database *db.DB, key string) (directoryMonitorFileFingerprint, bool, error) {
+	if s == nil || database == nil {
+		return directoryMonitorFileFingerprint{}, false, nil
+	}
+	if err := s.ensureLoaded(ctx, database); err != nil {
+		return directoryMonitorFileFingerprint{}, false, err
+	}
+	s.memMu.RLock()
+	fp, ok := s.state[key]
+	s.memMu.RUnlock()
+	return fp, ok, nil
+}
+
+func (s *directoryMonitorStateStore) persistLatest(ctx context.Context, database *db.DB, targetGen uint64) error {
+	if s == nil || database == nil {
+		return nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	if err := s.ensureLoaded(ctx, database); err != nil {
+		return err
+	}
+
+	if s.lastSavedGen >= targetGen {
+		return nil
+	}
+
+	s.memMu.RLock()
+	if !s.loaded {
+		s.memMu.RUnlock()
+		return errors.New("目录监控状态尚未完成初始加载，禁止落盘覆写历史指纹")
+	}
+	snapGen := s.gen
+	snap := make(map[string]directoryMonitorFileFingerprint, len(s.state))
+	for k, v := range s.state {
+		snap[k] = v
+	}
+	s.memMu.RUnlock()
+
+	if s.lastSavedGen >= snapGen {
+		return nil
+	}
+	if err := saveDirectoryMonitorState(ctx, database, snap); err != nil {
+		return err
+	}
+	s.lastSavedGen = snapGen
+	return nil
+}
+
+func snapshotDirectoryMonitorState(ctx context.Context, database *db.DB) (map[string]directoryMonitorFileFingerprint, error) {
+	return getDirectoryMonitorStateStore(database).snapshot(ctx, database)
+}
+
+func lookupDirectoryMonitorState(ctx context.Context, database *db.DB, key string) (directoryMonitorFileFingerprint, bool, error) {
+	return getDirectoryMonitorStateStore(database).lookup(ctx, database, key)
+}
 
 func acquireDirectoryMonitorInFlight(key string) bool {
 	directoryMonitorInFlightMu.Lock()
@@ -80,14 +237,25 @@ func mutateDirectoryMonitorState(
 	if database == nil || fn == nil {
 		return nil
 	}
-	directoryMonitorStateMu.Lock()
-	defer directoryMonitorStateMu.Unlock()
-	state := loadDirectoryMonitorState(ctx, database)
-	if !fn(state) {
+	store := getDirectoryMonitorStateStore(database)
+	if err := store.ensureLoaded(ctx, database); err != nil {
+		return err
+	}
+
+	store.memMu.Lock()
+	changed := fn(store.state)
+	var targetGen uint64
+	if changed {
+		trimDirectoryMonitorState(store.state, maxDirectoryMonitorStateEntries)
+		store.gen++
+		targetGen = store.gen
+	}
+	store.memMu.Unlock()
+
+	if !changed {
 		return nil
 	}
-	trimDirectoryMonitorState(state, maxDirectoryMonitorStateEntries)
-	return saveDirectoryMonitorState(ctx, database, state)
+	return store.persistLatest(ctx, database, targetGen)
 }
 
 func runDirectoryMonitorJob(ctx context.Context, deps transferJobDeps, report scheduler.ProgressReporter) error {
@@ -155,10 +323,22 @@ func runDirectoryMonitorWithOptions(
 		return nil
 	}
 
-	// 在全局状态锁内读取当前已处理快照用于本轮筛选，后续写回全部走 mutateDirectoryMonitorState 增量合并
-	directoryMonitorStateMu.Lock()
-	initialState := loadDirectoryMonitorState(ctx, deps.DB)
-	directoryMonitorStateMu.Unlock()
+	// 单次读取内存状态快照（冷启动至多 1 次 DB 加载与 JSON 反序列化，热态零反序列化），
+	// 后续写回全部走 mutateDirectoryMonitorState 在内存锁外增量落盘；加载失败必须 Fail-Closed 中止本轮扫描。
+	initialState, snapErr := snapshotDirectoryMonitorState(ctx, deps.DB)
+	if snapErr != nil {
+		if deps.Logger != nil {
+			deps.Logger.WarnContext(ctx, "目录监控加载已处理状态失败，Fail-Closed 中止本轮扫描以防重复整理", "error", snapErr.Error())
+		}
+		emitOutcome(scheduler.JobOutcome{
+			Changed: false,
+			Summary: "目录监控状态加载失败，已中止本轮扫描",
+		})
+		if report != nil {
+			report(100, "目录监控状态加载失败，已中止本轮扫描", nil)
+		}
+		return fmt.Errorf("目录监控加载已处理状态失败: %w", snapErr)
+	}
 
 	excludeMatcher := chain.LoadTransferExcludeMatcher(ctx, deps.DB, asSlogLogger(deps.Logger))
 
@@ -175,6 +355,7 @@ func runDirectoryMonitorWithOptions(
 	var (
 		candidates         []candidateFile
 		candidateIdxByKey  = make(map[string]int)
+		seenExistingKeys   = make(map[string]struct{}, len(initialState))
 		existingRoots      []string
 		unstableSkipped    int
 		excludedSkipped    int
@@ -183,6 +364,7 @@ func runDirectoryMonitorWithOptions(
 
 	addCandidate := func(cleanPath, scanRoot string, size, mtimeNano int64, isBlurayDir, fromVideoTS bool) {
 		stateKey := db.NormalizeTransferSrcKey(cleanPath)
+		seenExistingKeys[stateKey] = struct{}{}
 		fp, exists := initialState[stateKey]
 		if exists && fp.Size == size && fp.MtimeUnixNano == mtimeNano {
 			return
@@ -376,17 +558,43 @@ func runDirectoryMonitorWithOptions(
 		candidates = filteredCands
 	}
 
-	// 自动裁剪已不存在的旧记录（锁内读取最新状态并仅删确认不存在的条目，防止覆盖其他并发写入）
+	// 自动裁剪已不存在的旧记录：
+	// 阶段 1 在完全无锁状态下对未在本轮扫描确认存活的条目执行 os.Stat（避免阻塞异步上传完成回调）；
+	// 阶段 2 仅持纯内存锁做 CAS 差量删除（若期间被并发写入刷新了指纹则保留），再在内存锁外落盘。
 	if len(existingRoots) > 0 && len(initialState) > 0 {
-		_ = mutateDirectoryMonitorState(ctx, deps.DB, func(latest map[string]directoryMonitorFileFingerprint) bool {
-			return pruneDirectoryMonitorState(latest, existingRoots)
-		})
+		missingEntries := collectMissingDirectoryMonitorEntries(initialState, existingRoots, seenExistingKeys, opts.StatFn)
+		if len(missingEntries) > 0 {
+			_ = mutateDirectoryMonitorState(ctx, deps.DB, func(latest map[string]directoryMonitorFileFingerprint) bool {
+				changed := false
+				for k, staleFP := range missingEntries {
+					if cur, ok := latest[k]; ok && cur == staleFP {
+						delete(latest, k)
+						changed = true
+					}
+				}
+				return changed
+			})
+		}
 	}
 
 	// 平滑兼容已有 transferhistory 成功记录：仅对首次进入状态表（!hadState）的候选文件查库补录指纹并跳过，
-	// 若已有指纹但文件被覆盖更新（hadState=true 且 size/mtime 改变）则正常触发重整。
+	// 若已有指纹但文件被覆盖更新（hadState=true 且 size/mtime 改变）则正常触发重整；查询失败必须 Fail-Closed 中止本轮扫描。
 	if len(untrackedCandPaths) > 0 {
-		if succeededSrcs, herr := deps.DB.FindSucceededTransferSrcs(ctx, untrackedCandPaths); herr == nil && len(succeededSrcs) > 0 {
+		succeededSrcs, herr := deps.DB.FindSucceededTransferSrcs(ctx, untrackedCandPaths)
+		if herr != nil {
+			if deps.Logger != nil {
+				deps.Logger.WarnContext(ctx, "目录监控查询历史成功记录失败，Fail-Closed 中止本轮扫描以防重复整理", "error", herr.Error())
+			}
+			emitOutcome(scheduler.JobOutcome{
+				Changed: false,
+				Summary: "目录监控历史状态校验失败，已中止本轮扫描",
+			})
+			if report != nil {
+				report(100, "目录监控历史状态校验失败，已中止本轮扫描", nil)
+			}
+			return fmt.Errorf("目录监控查询历史成功记录失败: %w", herr)
+		}
+		if len(succeededSrcs) > 0 {
 			backfill := make(map[string]directoryMonitorFileFingerprint)
 			filtered := make([]candidateFile, 0, len(candidates))
 			nowUnix := nowFn().Unix()
@@ -415,8 +623,6 @@ func runDirectoryMonitorWithOptions(
 					return changed
 				})
 			}
-		} else if herr != nil && deps.Logger != nil {
-			deps.Logger.WarnContext(ctx, "目录监控查询历史成功记录失败，将按常规流程检查", "error", herr.Error())
 		}
 	}
 
@@ -458,6 +664,8 @@ func runDirectoryMonitorWithOptions(
 	}()
 
 	newProcessedFPs := make(map[string]directoryMonitorFileFingerprint)
+	var movedCandidates []chain.MovedSrcCandidate
+	var stateAbortErr error
 
 	for idx, cand := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -473,11 +681,15 @@ func runDirectoryMonitorWithOptions(
 		func() {
 			defer releaseDirectoryMonitorInFlight(cand.stateKey)
 
-			// 持锁快速复查最新持久状态，避免并发轮次或异步回调刚落盘指纹后重复整理
-			directoryMonitorStateMu.Lock()
-			latestMap := loadDirectoryMonitorState(ctx, deps.DB)
-			latestFP, existsNow := latestMap[cand.stateKey]
-			directoryMonitorStateMu.Unlock()
+			// O(1) 内存快照快速复查最新状态（零 DB 读取、零 JSON 反序列化），避免并发轮次或异步回调刚落盘指纹后重复整理
+			latestFP, existsNow, lerr := lookupDirectoryMonitorState(ctx, deps.DB, cand.stateKey)
+			if lerr != nil {
+				stateAbortErr = fmt.Errorf("目录监控复查文件状态失败: %w", lerr)
+				if deps.Logger != nil {
+					deps.Logger.WarnContext(ctx, "目录监控复查文件状态失败，Fail-Closed 中止本轮剩余扫描", "file", filepath.Base(cand.path), "error", lerr.Error())
+				}
+				return
+			}
 			if existsNow && latestFP.Size == cand.size && latestFP.MtimeUnixNano == cand.mtime {
 				return
 			}
@@ -540,9 +752,29 @@ func runDirectoryMonitorWithOptions(
 				}
 			}
 
+			remapInvoker := deps.EpisodeRemapHooks
+			if remapInvoker == nil && deps.TransferChain != nil {
+				remapInvoker = deps.TransferChain.EpisodeRemapHook()
+			}
+			if remapInvoker != nil {
+				parsed, _ = chain.ApplyTransferEpisodeRemap(
+					ctx,
+					remapInvoker,
+					cand.path,
+					"",
+					parsed,
+					media,
+					0,
+					nil,
+					strings.TrimSpace(parsed.EpisodeGroup),
+				)
+			}
+
 			season := 0
+			hasSeason := false
 			if parsed.BeginSeason != nil {
 				season = *parsed.BeginSeason
+				hasSeason = true
 			}
 			episodes := extractEpisodesFromParsed(parsed)
 			if media.Type == domain.MediaTypeMovie && len(episodes) == 0 {
@@ -607,6 +839,11 @@ func runDirectoryMonitorWithOptions(
 			}
 
 			candCopy := cand
+			dirRuleCopy := dirRule
+			mediaTypeCopy := domain.MediaTypeUnknown
+			if media != nil {
+				mediaTypeCopy = media.Type
+			}
 			out, terr := deps.TransferChain.Execute(ctx, chain.TransferTask{
 				SrcStorage:     "local",
 				SrcPath:        cand.path,
@@ -617,26 +854,45 @@ func runDirectoryMonitorWithOptions(
 				Mode:           dirRule.Mode,
 				DeleteSource:   dirRule.DeleteSource,
 				SourceRoot:     dirRule.SourceRoot,
+				Scraping:       dirRule.Scraping,
 				OverwriteMode:  dirRule.OverwriteMode,
 				CompanionFiles: companions,
 				Media:          media,
 				Parsed:         parsed,
 				Season:         season,
+				HasSeason:      hasSeason,
 				Episodes:       episodes,
+				EpisodeGroup:   strings.TrimSpace(parsed.EpisodeGroup),
 				FileSize:       cand.size,
 				TransferSource: "organize",
 				AsyncUpload:    true,
 				OnAsyncComplete: func(cbCtx context.Context, asyncOut *chain.TransferOutcome, asyncErr error) {
-					if asyncErr == nil && asyncOut != nil && asyncOut.Status && deps.DB != nil {
-						_ = mutateDirectoryMonitorState(cbCtx, deps.DB, func(latest map[string]directoryMonitorFileFingerprint) bool {
-							latest[candCopy.stateKey] = directoryMonitorFileFingerprint{
-								Path:          candCopy.path,
-								Size:          candCopy.size,
-								MtimeUnixNano: candCopy.mtime,
-								ProcessedAt:   nowFn().Unix(),
+					if asyncErr == nil && asyncOut != nil && asyncOut.Status {
+						if deps.DB != nil {
+							_ = mutateDirectoryMonitorState(cbCtx, deps.DB, func(latest map[string]directoryMonitorFileFingerprint) bool {
+								latest[candCopy.stateKey] = directoryMonitorFileFingerprint{
+									Path:          candCopy.path,
+									Size:          candCopy.size,
+									MtimeUnixNano: candCopy.mtime,
+									ProcessedAt:   nowFn().Unix(),
+								}
+								return true
+							})
+						}
+						if !asyncOut.Skipped && dirRuleCopy.DeleteSource && deps.Downloader != nil {
+							srcRoot := strings.TrimSpace(dirRuleCopy.SourceRoot)
+							if srcRoot == "" {
+								srcRoot = candCopy.scanRoot
 							}
-							return true
-						})
+							tryAutoDeleteMovedTorrentsBySrcPaths(cbCtx, deps, []chain.MovedSrcCandidate{
+								{
+									SrcPath:      candCopy.path,
+									CloudSuccess: true,
+									SourceRoot:   srcRoot,
+									BoundType:    mediaTypeCopy,
+								},
+							}, localRoot, true)
+						}
 					}
 				},
 			})
@@ -661,8 +917,35 @@ func runDirectoryMonitorWithOptions(
 					MtimeUnixNano: cand.mtime,
 					ProcessedAt:   nowFn().Unix(),
 				}
+				if !out.Skipped && deps.Downloader != nil {
+					actualMove := dirRule.DeleteSource ||
+						(dirRule.Mode == chain.TransferModeLocalMove && (out.ActualMode == "" || out.ActualMode == chain.TransferModeLocalMove))
+					if actualMove {
+						srcRoot := strings.TrimSpace(dirRule.SourceRoot)
+						if srcRoot == "" {
+							srcRoot = cand.scanRoot
+						}
+						destStor := strings.ToLower(strings.TrimSpace(out.DestStorage))
+						isCloudOut := isCloudStorageLabel(destStor) || out.CloudUploaded || strings.TrimSpace(out.CloudPath) != ""
+						destLocal := ""
+						if !isCloudOut {
+							destLocal = strings.TrimSpace(out.DestPath)
+						}
+						movedCandidates = append(movedCandidates, chain.MovedSrcCandidate{
+							SrcPath:       cand.path,
+							DestLocalPath: destLocal,
+							CloudSuccess:  isCloudOut,
+							SourceRoot:    srcRoot,
+							BoundType:     mediaTypeCopy,
+						})
+					}
+				}
 			}
 		}()
+
+		if stateAbortErr != nil {
+			break
+		}
 
 		if report != nil && len(candidates) > 0 {
 			report(float64(idx+1)*100/float64(len(candidates)), fmt.Sprintf("目录监控整理中（已入库 %d 个文件）", transferredFiles), nil)
@@ -676,6 +959,20 @@ func runDirectoryMonitorWithOptions(
 			}
 			return true
 		})
+	}
+	if len(movedCandidates) > 0 && deps.Downloader != nil {
+		tryAutoDeleteMovedTorrentsBySrcPaths(context.WithoutCancel(ctx), deps, movedCandidates, localRoot, true)
+	}
+
+	if stateAbortErr != nil {
+		emitOutcome(scheduler.JobOutcome{
+			Changed: transferredFiles > 0 || queuedFiles > 0,
+			Summary: "目录监控状态复查失败，已中止本轮扫描",
+		})
+		if report != nil {
+			report(100, "目录监控状态复查失败，已中止本轮扫描", nil)
+		}
+		return stateAbortErr
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -968,19 +1265,28 @@ func countSiblingBlurayDirsForMonitor(blurayRoot, scanRoot string) int {
 	return count
 }
 
-func loadDirectoryMonitorState(ctx context.Context, database *db.DB) map[string]directoryMonitorFileFingerprint {
+func loadDirectoryMonitorState(ctx context.Context, database *db.DB) (map[string]directoryMonitorFileFingerprint, error) {
 	out := make(map[string]directoryMonitorFileFingerprint)
 	if database == nil {
-		return out
+		return out, nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	raw, ok, err := database.GetConfigRaw(ctx, directoryMonitorStateConfigKey)
-	if err != nil || !ok || strings.TrimSpace(raw) == "" {
-		return out
+	if err != nil {
+		return nil, err
 	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return out, nil
+	}
+	directoryMonitorJSONDecodeCount.Add(1)
 	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return make(map[string]directoryMonitorFileFingerprint)
+		return make(map[string]directoryMonitorFileFingerprint), nil
 	}
-	return out
+	return out, nil
 }
 
 func saveDirectoryMonitorState(ctx context.Context, database *db.DB, state map[string]directoryMonitorFileFingerprint) error {
@@ -988,6 +1294,48 @@ func saveDirectoryMonitorState(ctx context.Context, database *db.DB, state map[s
 		return nil
 	}
 	return database.SetConfig(ctx, directoryMonitorStateConfigKey, state)
+}
+
+func collectMissingDirectoryMonitorEntries(
+	state map[string]directoryMonitorFileFingerprint,
+	existingRoots []string,
+	seenExistingKeys map[string]struct{},
+	statFn func(string) (os.FileInfo, error),
+) map[string]directoryMonitorFileFingerprint {
+	if len(state) == 0 || len(existingRoots) == 0 {
+		return nil
+	}
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	var missing map[string]directoryMonitorFileFingerprint
+	for k, fp := range state {
+		if _, alive := seenExistingKeys[k]; alive {
+			continue
+		}
+		checkPath := strings.TrimSpace(fp.Path)
+		if checkPath == "" {
+			checkPath = k
+		}
+		cleanPath := filepath.Clean(checkPath)
+		underExistingRoot := false
+		for _, root := range existingRoots {
+			if cleanPath == root || (root == "/" && strings.HasPrefix(cleanPath, "/")) || strings.HasPrefix(cleanPath, root+string(filepath.Separator)) {
+				underExistingRoot = true
+				break
+			}
+		}
+		if !underExistingRoot {
+			continue
+		}
+		if _, err := statFn(cleanPath); errors.Is(err, os.ErrNotExist) {
+			if missing == nil {
+				missing = make(map[string]directoryMonitorFileFingerprint)
+			}
+			missing[k] = fp
+		}
+	}
+	return missing
 }
 
 func pruneDirectoryMonitorState(state map[string]directoryMonitorFileFingerprint, existingRoots []string) bool {

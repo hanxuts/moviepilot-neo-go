@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -893,10 +894,50 @@ func (e *dagExecutor) run() ExecuteResult {
 					wg.Add(1)
 					go func(act Action, shallow *ActionContext, rt map[string]any) {
 						defer wg.Done()
+						nodeStart := time.Now()
+						completed := false
+						defer func() {
+							if r := recover(); r != nil {
+								stack := string(debug.Stack())
+								if e.logger != nil {
+									e.logger.ErrorContext(e.cancelToken.Context(), fmt.Sprintf("工作流[%s]节点[%s]调度执行发生 panic: %v", e.wf.Name, act.ID, r),
+										"wf_id", e.wf.ID, "wf_name", e.wf.Name, "node_id", act.ID, "action_type", act.Type,
+										"panic", fmt.Sprint(r), "stack", stack)
+								}
+								if !completed {
+									completed = true
+									func() {
+										defer func() {
+											if r2 := recover(); r2 != nil {
+												// 兜底释放并发计数与条件变量，防止 onNodeComplete 异常导致主调度循环死锁
+												e.mu.Lock()
+												if ck := e.getActionConcurrencyKey(act); ck != "" {
+													delete(e.activeConcurrencyKeys, ck)
+												}
+												e.runningTasks--
+												e.success = false
+												e.hasFailure = true
+												if e.errMsg == "" {
+													e.errMsg = fmt.Sprintf("节点执行异常 panic: %v", r)
+												}
+												e.cond.Broadcast()
+												e.mu.Unlock()
+											}
+										}()
+										e.onNodeComplete(act, ActionResult{
+											Success:  false,
+											Done:     true,
+											Message:  fmt.Sprintf("节点执行异常 panic: %v", r),
+											Attempts: 1,
+										}, time.Since(nodeStart).Milliseconds())
+									}()
+								}
+							}
+						}()
 						snap := finishDeepCloneActionContext(shallow)
 						inputs := e.buildActionInputsFromContext(act, snap)
-						nodeStart := time.Now()
 						res := e.executeActionWithRetry(act, snap, inputs, rt)
+						completed = true
 						e.onNodeComplete(act, res, time.Since(nodeStart).Milliseconds())
 					}(action, shallowSnap, runtimeData)
 					goto nextLoop
@@ -1004,7 +1045,11 @@ func (e *dagExecutor) executeActionWithRetry(action Action, snap *ActionContext,
 		}
 	}
 
+	if snap == nil {
+		snap = NewActionContext()
+	}
 	applyInputsToContext(handler.Contract(), inputs, snap)
+	snap.EnsurePartitions()
 	retryCfg := getRetryConfig(action)
 	maxAttempts := max(retryCfg.MaxAttempts, 1)
 	interval := max(retryCfg.Interval, 0)
@@ -1019,22 +1064,31 @@ func (e *dagExecutor) executeActionWithRetry(action Action, snap *ActionContext,
 		if e.cancelToken.IsCancelled() {
 			return ActionResult{Success: false, Done: true, Message: "工作流已取消", Context: curCtx, Attempts: attempt}
 		}
+		// HUNT2-10：每次重试均从进入动作前的干净 snap 深度克隆独立上下文，防止前一次失败污染后续重试
+		attemptCtx := finishDeepCloneActionContext(shallowSnapshotActionContext(snap))
+		attemptInputs := deepCloneMap(inputs)
 		rt := deepCloneMap(runtimeData)
 		if rt == nil {
 			rt = make(map[string]any)
 		}
 		rt["attempt"] = attempt
 		rt["max_attempts"] = maxAttempts
-		curCtx.EnsurePartitions()
-		curCtx.RuntimeState["current_action_runtime"] = rt
+		attemptCtx.EnsurePartitions()
+		attemptCtx.RuntimeState["current_action_runtime"] = deepCloneMap(rt)
 
-		lastRes = e.runActionWithLoopAndTimeout(handler, action, curCtx, inputs, rt)
+		lastRes = e.runActionWithLoopAndTimeout(handler, action, attemptCtx, attemptInputs, rt)
 		lastRes.Attempts = attempt
-		if lastRes.Context != nil {
-			curCtx = lastRes.Context
-		}
 		if lastRes.Success {
+			if lastRes.Context != nil {
+				curCtx = lastRes.Context
+			} else {
+				curCtx = attemptCtx
+				lastRes.Context = curCtx
+			}
 			return lastRes
+		}
+		if attempt == maxAttempts && lastRes.Context != nil {
+			curCtx = lastRes.Context
 		}
 		if attempt < maxAttempts && !e.cancelToken.IsCancelled() {
 			waitSec := interval * math.Pow(backoff, float64(attempt-1))
@@ -1076,20 +1130,38 @@ func (e *dagExecutor) runActionWithLoopAndTimeout(
 			cancel()
 			callCtx, cancel = context.WithTimeout(baseCtx, remaining)
 		}
-		// 每次调用使用独立上下文深拷贝与受 callCtx 门控的 StateAccess，彻底隔离超时迟到 goroutine 的副作用
+		// 每次调用使用独立上下文与入参/运行时 map 深拷贝以及受 callCtx 门控的 StateAccess，彻底隔离超时迟到 goroutine 与重试/循环的副作用
 		isolatedCtx := cloneViaJSON(cur)
 		if isolatedCtx == nil {
 			isolatedCtx = NewActionContext()
 		}
+		isolatedInputs := deepCloneMap(inputs)
+		isolatedRuntime := deepCloneMap(runtimeData)
 		gatedState := e.stateAccess.withCancelGate(callCtx)
 		resCh := make(chan ActionResult, 1)
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					stack := string(debug.Stack())
+					if e.logger != nil {
+						e.logger.ErrorContext(callCtx, fmt.Sprintf("工作流[%s]节点[%s]动作执行发生 panic: %v", e.wf.Name, action.ID, r),
+							"wf_id", e.wf.ID, "wf_name", e.wf.Name, "node_id", action.ID, "action_type", action.Type,
+							"panic", fmt.Sprint(r), "stack", stack)
+					}
+					resCh <- ActionResult{
+						Success: false,
+						Done:    true,
+						Message: fmt.Sprintf("动作执行异常 panic: %v", r),
+						Context: cur,
+					}
+				}
+			}()
 			resCh <- handler.Execute(callCtx, ActionRequest{
 				WorkflowID: e.wf.ID,
 				Action:     action,
 				Context:    isolatedCtx,
-				Inputs:     inputs,
-				Runtime:    runtimeData,
+				Inputs:     isolatedInputs,
+				Runtime:    isolatedRuntime,
 				Deps:       e.deps,
 				State:      gatedState,
 			})

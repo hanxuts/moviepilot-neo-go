@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
@@ -79,14 +78,12 @@ func FetchSiteRSS(ctx context.Context, client *http.Client, site *ResolvedSite) 
 	if parsedURL, perr := url.Parse(rssURL); perr != nil || strings.TrimSpace(parsedURL.Host) == "" {
 		return nil, fmt.Errorf("站点 %s RSS 地址配置无效(%q)，请在站点编辑中填写完整 http(s):// RSS 链接或清空", site.Runtime.Name, rssURL)
 	}
+	reqCtx, cancel := context.WithTimeout(ctx, SiteRequestTimeout(site))
+	defer cancel()
 	if client == nil {
-		timeout := time.Duration(site.Runtime.Timeout) * time.Second
-		if timeout <= 0 {
-			timeout = 15 * time.Second
-		}
-		client = &http.Client{Timeout: timeout}
+		client = &http.Client{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rssURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rssURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +121,13 @@ func FetchSiteRSS(ctx context.Context, client *http.Client, site *ResolvedSite) 
 		return cloneTorrentItems(condEnt.items), nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// 403/503 可能是 Cloudflare 防护质询页而非真实 Cookie/Passkey 鉴权失效，需先识别再分类
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable {
+			errSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+			if IsCloudflareChallenge(resp.StatusCode, resp.Header, string(errSnippet)) {
+				return nil, fmt.Errorf("站点 %s RSS 触发 Cloudflare 质询（HTTP %d）", site.Runtime.Name, resp.StatusCode)
+			}
+		}
 		return nil, &HTTPStatusError{
 			StatusCode: resp.StatusCode,
 			Message:    fmt.Sprintf("站点 %s RSS 返回 HTTP %d", site.Runtime.Name, resp.StatusCode),
@@ -136,14 +140,31 @@ func FetchSiteRSS(ctx context.Context, client *http.Client, site *ResolvedSite) 
 	if len(body) > maxRSSBodyBytes {
 		return nil, fmt.Errorf("站点 %s %w", site.Runtime.Name, ErrRSSBodyTooLarge)
 	}
+	body = decodeXMLBytesToUTF8(body, resp.Header.Get("Content-Type"), site.Def.Encoding)
 	headLen := len(body)
 	if headLen > 512 {
 		headLen = 512
 	}
 	headLower := strings.ToLower(string(bytes.TrimSpace(body[:headLen])))
-	if (strings.HasPrefix(headLower, "<!doctype html") || strings.HasPrefix(headLower, "<html")) &&
-		!strings.Contains(headLower, "<rss") && !strings.Contains(headLower, "<feed") {
-		return nil, fmt.Errorf("站点 %s RSS 返回 HTML 页面（可能未登录或 RSS 链接误填）", site.Runtime.Name)
+	isFeed := strings.Contains(headLower, "<rss") || strings.Contains(headLower, "<feed")
+	if !isFeed {
+		bodyStr := string(body)
+		if resp.Request != nil && IsLoginRedirectURL(resp.Request.URL) {
+			return nil, fmt.Errorf("站点 %s RSS 重定向至登录页，Cookie 可能已失效", site.Runtime.Name)
+		}
+		isHTML := strings.HasPrefix(headLower, "<!doctype html") || strings.HasPrefix(headLower, "<html")
+		if isHTML {
+			if hasCloudflareChallengeSignals(resp.Header, bodyStr) {
+				return nil, fmt.Errorf("站点 %s RSS 触发 Cloudflare 质询页面", site.Runtime.Name)
+			}
+			if looksLikeLoginRedirect(bodyStr) {
+				return nil, fmt.Errorf("站点 %s RSS 返回登录页，Cookie 可能已失效", site.Runtime.Name)
+			}
+			return nil, fmt.Errorf("站点 %s RSS 返回异常 HTML 页面（可能正在维护或被网关拦截）", site.Runtime.Name)
+		}
+		if looksLikeLoginRedirect(bodyStr) {
+			return nil, fmt.Errorf("站点 %s RSS 返回登录页，Cookie 可能已失效", site.Runtime.Name)
+		}
 	}
 	items, perr := ParseRSSStreamWithURL(bytes.NewReader(body), site, rssURL)
 	if perr == nil {
@@ -186,17 +207,19 @@ func ParseRSSStreamWithURL(r io.Reader, site *ResolvedSite, rssURL string) ([]do
 	}
 	dec := xml.NewDecoder(r)
 	dec.Strict = false
+	dec.CharsetReader = xmlCharsetReader
 
 	var (
-		items          []domain.TorrentInfo
-		inItem         bool
-		itemDepth      int // 相对当前 <item>/<entry> 的嵌套深度：item 自身为 1，直接子元素为 2，嵌套子元素（如 <source>/<torrent>）>= 3
-		currentTag     string
-		currentParent  string
-		tagStack       []string
-		cur            domain.TorrentInfo
-		promoState     rssPromoState
-		textBuf        strings.Builder
+		items             []domain.TorrentInfo
+		inItem            bool
+		itemDepth         int // 相对当前 <item>/<entry> 的嵌套深度：item 自身为 1，直接子元素为 2，嵌套子元素（如 <source>/<torrent>）>= 3
+		currentTag        string
+		currentParent     string
+		captureNestedText bool
+		tagStack          []string
+		cur               domain.TorrentInfo
+		promoState        rssPromoState
+		textBuf           strings.Builder
 	)
 
 	resetItem := func() {
@@ -243,8 +266,21 @@ func ParseRSSStreamWithURL(r io.Reader, site *ResolvedSite, rssURL string) ([]do
 				currentParent = tagStack[len(tagStack)-1]
 			}
 			tagStack = append(tagStack, local)
-			currentTag = local
-			textBuf.Reset()
+			if itemDepth == 2 {
+				currentTag = local
+				textBuf.Reset()
+				captureNestedText = local == "description" || local == "summary" || local == "title"
+			} else if captureNestedText {
+				// 处于 <description>/<summary>/<title> 嵌套 XHTML 内部：保留前文并不覆盖外层 currentTag
+				if local == "br" || local == "p" || local == "div" || local == "li" {
+					if curStr := textBuf.String(); len(curStr) > 0 && !strings.HasSuffix(curStr, " ") && !strings.HasSuffix(curStr, "\n") && !strings.HasSuffix(curStr, "\t") {
+						textBuf.WriteByte(' ')
+					}
+				}
+			} else {
+				currentTag = local
+				textBuf.Reset()
+			}
 
 			// 仅在直接子元素（depth == 2）处理 <enclosure> 与 Atom <link href="..."/>
 			if itemDepth == 2 {
@@ -308,6 +344,21 @@ func ParseRSSStreamWithURL(r io.Reader, site *ResolvedSite, rssURL string) ([]do
 				continue
 			}
 			local := strings.ToLower(t.Name.Local)
+			if itemDepth > 2 && captureNestedText {
+				if local == "p" || local == "div" || local == "li" {
+					if curStr := textBuf.String(); len(curStr) > 0 && !strings.HasSuffix(curStr, " ") && !strings.HasSuffix(curStr, "\n") && !strings.HasSuffix(curStr, "\t") {
+						textBuf.WriteByte(' ')
+					}
+				}
+				itemDepth--
+				if len(tagStack) > 0 {
+					tagStack = tagStack[:len(tagStack)-1]
+				}
+				if len(tagStack) >= 2 {
+					currentParent = tagStack[len(tagStack)-2]
+				}
+				continue
+			}
 			val := strings.TrimSpace(textBuf.String())
 
 			if itemDepth == 2 && local == currentTag {
@@ -420,12 +471,21 @@ func ParseRSSStreamWithURL(r io.Reader, site *ResolvedSite, rssURL string) ([]do
 			}
 
 			textBuf.Reset()
+			if itemDepth <= 2 {
+				captureNestedText = false
+			}
 			itemDepth--
 			if len(tagStack) > 0 {
 				tagStack = tagStack[:len(tagStack)-1]
 			}
+			if len(tagStack) >= 2 {
+				currentParent = tagStack[len(tagStack)-2]
+			} else {
+				currentParent = ""
+			}
 			if itemDepth <= 0 {
 				inItem = false
+				captureNestedText = false
 				if cur.Title != "" {
 					if cur.Enclosure == "" && cur.PageURL != "" && strings.HasPrefix(cur.PageURL, "magnet:") {
 						cur.Enclosure = cur.PageURL

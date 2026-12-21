@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Check, Copy, Download, Pencil, ScanSearch, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { Check, Copy, Download, FolderInput, Pencil, ScanSearch, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { Button, Drawer, formatBytes, toast } from '@/design-system'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import type { FileItem } from '@/lib/api/types'
@@ -32,6 +32,7 @@ export interface FileInfoDrawerProps {
   onScrape: (item: FileItem) => void
   onRecognize: (item: FileItem) => void
   onRename: (item: FileItem) => void
+  onMove?: (item: FileItem) => void
   onDownload: (item: FileItem) => void
   onDelete: (item: FileItem) => void
 }
@@ -46,6 +47,7 @@ export function FileInfoDrawer({
   onScrape,
   onRecognize,
   onRename,
+  onMove,
   onDownload,
   onDelete,
 }: FileInfoDrawerProps) {
@@ -153,6 +155,12 @@ export function FileInfoDrawer({
                 <Pencil className="h-3.5 w-3.5" />
                 重命名
               </Button>
+              {onMove && (
+                <Button variant="ghost" size="sm" onClick={() => onMove(item)}>
+                  <FolderInput className="h-3.5 w-3.5" />
+                  移动到
+                </Button>
+              )}
               {isLocalFile && (
                 <Button variant="ghost" size="sm" loading={downloading} onClick={() => onDownload(item)}>
                   {!downloading && <Download className="h-3.5 w-3.5" />}

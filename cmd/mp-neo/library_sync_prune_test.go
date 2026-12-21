@@ -198,6 +198,114 @@ func TestLibraryCheckerLivePresenceCacheSingleflightAndInvalidation(t *testing.T
 	if err != nil || !pres3.MovieExists || itemQueries.Load() != 2 {
 		t.Fatalf("失效缓存后应重新实时查询 Emby: pres=%+v err=%v hits=%d", pres3, err, itemQueries.Load())
 	}
+
+	// 携带 WithFreshLibraryCheck 时应直接穿透 90s 缓存并刷新实时查询结果
+	pres4, err := checker.CheckLibraryPresence(chain.WithFreshLibraryCheck(ctx), sub)
+	if err != nil || !pres4.MovieExists || !pres4.LiveQueried || itemQueries.Load() != 3 {
+		t.Fatalf("WithFreshLibraryCheck 应穿透短缓存实时查询 Emby: pres=%+v err=%v hits=%d", pres4, err, itemQueries.Load())
+	}
+}
+
+func TestLibraryCheckerFreshCheckSkipsRecentTransferAndPreventsStaleOverwrite(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, db.Config{
+		Type:       "sqlite",
+		SQLitePath: filepath.Join(t.TempDir(), "fresh_race.db"),
+		WALEnable:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// 写入一条 5 分钟前的 u115 云盘整理成功记录（位于 2h 近期缓冲窗内）
+	if _, err := database.Exec(ctx,
+		`INSERT INTO transferhistory (src, src_storage, dest, dest_storage, mode, type, title, tmdbid, status, date) VALUES ('/dl/dune.mkv', 'local', '/115/Dune.mkv', 'u115', 'copy', '电影', 'Dune', 693134, ?, ?)`,
+		true, time.Now().Add(-5*time.Minute).Format("2006-01-02 15:04:05"),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		deleted         atomic.Bool
+		staleEntered    = make(chan struct{})
+		releaseStale    = make(chan struct{})
+		staleBlockedRun atomic.Bool
+	)
+	embyMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/emby/Users":
+			_, _ = w.Write([]byte(`[{"Id":"u1","Name":"admin","Policy":{"IsAdministrator":true}}]`))
+		case "/emby/Users/u1/Items":
+			if !deleted.Load() && staleBlockedRun.CompareAndSwap(false, true) {
+				close(staleEntered)
+				<-releaseStale
+				_, _ = w.Write([]byte(`{"TotalRecordCount":1,"Items":[{"Id":"m1","Type":"Movie","Name":"Dune","ProductionYear":2024,"ProviderIds":{"Tmdb":"693134"}}]}`))
+				return
+			}
+			if deleted.Load() {
+				_, _ = w.Write([]byte(`{"TotalRecordCount":0,"Items":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"TotalRecordCount":1,"Items":[{"Id":"m1","Type":"Movie","Name":"Dune","ProductionYear":2024,"ProviderIds":{"Tmdb":"693134"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer embyMock.Close()
+
+	msMgr := mediaserver.NewManager(50*time.Millisecond, nil)
+	defer func() { _ = msMgr.Close(context.Background()) }()
+	if _, err := msMgr.Register(mediaserver.ServerConfig{
+		Name:    "FreshEmby",
+		Type:    mediaserver.ServerTypeEmby,
+		Host:    embyMock.URL,
+		APIKey:  "k1",
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	checker := &dbAndMediaServerLibraryChecker{
+		database: database,
+		msMgr:    msMgr,
+		cacheTTL: 2 * time.Minute,
+	}
+	sub := &chain.SubscribeRecord{
+		Type:   domain.MediaTypeMovie,
+		TMDBID: 693134,
+		Name:   "Dune",
+		Year:   "2024",
+	}
+
+	// 1. 先发起一个在途普通请求（读取删片前状态）
+	staleDone := make(chan chain.LibraryPresence, 1)
+	go func() {
+		p, _ := checker.CheckLibraryPresence(ctx, sub)
+		staleDone <- p
+	}()
+	<-staleEntered
+
+	// 2. 期间用户从 Emby/115 删片并触发 fresh 重算：不得命中 2h 云盘近期记录，且返回 MovieExists=false
+	deleted.Store(true)
+	freshPres, err := checker.CheckLibraryPresence(chain.WithFreshLibraryCheck(ctx), sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !freshPres.LiveQueried || freshPres.MovieExists {
+		t.Fatalf("fresh 核验在 Emby 已删片时不得被 2h 云盘整理记录复活: pres=%+v", freshPres)
+	}
+
+	// 3. 放行较早启动的旧请求：旧请求回写不得覆盖更新鲜的 MovieExists=false 缓存
+	close(releaseStale)
+	<-staleDone
+
+	// 再次通过仅查本地缓存的常规调用确认 liveCache 未被旧请求污染（传 withLocalLibrarySnapshotOnly=false 验证 liveCache）
+	cachedLive := checker.queryLiveMediaPresenceCached(ctx, sub)
+	if !cachedLive.QueriedAny || cachedLive.MovieExists {
+		t.Fatalf("旧在途请求不得覆盖 fresh 刷新后的 liveCache: got=%+v", cachedLive)
+	}
 }
 
 func TestSiteStatFlusherBatchedPersist(t *testing.T) {

@@ -469,6 +469,7 @@ export interface SubscribeItem {
   user_note?: string
   note?: string | Record<string, unknown> | null
   current_priority?: number
+  version_mode?: string
   version_rules?: SubscribeVersionRule[]
   version_progress?: Record<
     string,
@@ -609,6 +610,16 @@ export interface StrmSubLibraryAudit {
   last_checked_at?: string
 }
 
+export type EmbyDeleteConfirmStatus =
+  | 'pending'
+  | 'executing'
+  | 'executed'
+  | 'rejected'
+  | 'dismissed'
+  | 'retained'
+  | 'ignored'
+  | (string & {})
+
 export interface EmbyDeleteConfirmItem {
   id: number
   server_name: string
@@ -617,7 +628,7 @@ export interface EmbyDeleteConfirmItem {
   item_path: string
   cloud_path?: string
   strm_path?: string
-  status: 'pending' | 'executed' | 'rejected'
+  status: EmbyDeleteConfirmStatus
   created_at: string
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -256,6 +257,9 @@ func (s *Server) handleLocalCookieCloudGet(w http.ResponseWriter, r *http.Reques
 	if !s.ensureLocalCookieCloudEnabled(w, r) {
 		return
 	}
+	if !s.verifyLocalCookieCloudUpdateAuth(w, r) {
+		return
+	}
 	uuid := strings.TrimSpace(r.PathValue("uuid"))
 	encrypted, ok := s.loadLocalCookieCloudEncrypted(w, uuid)
 	if !ok {
@@ -266,6 +270,9 @@ func (s *Server) handleLocalCookieCloudGet(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleLocalCookieCloudPostGet(w http.ResponseWriter, r *http.Request) {
 	if !s.ensureLocalCookieCloudEnabled(w, r) {
+		return
+	}
+	if !s.verifyLocalCookieCloudUpdateAuth(w, r) {
 		return
 	}
 	uuid := strings.TrimSpace(r.PathValue("uuid"))
@@ -310,20 +317,50 @@ func (s *Server) handleLocalCookieCloudPostGet(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	const decryptRateScope = "local_cookiecloud_decrypt"
+	clientIP := clientIPFromRequest(r)
+	if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+		if allowed, retry := s.deps.Auth.RateLimiter.Check(decryptRateScope, clientIP, uuid); !allowed {
+			if s.deps.Logs != nil {
+				s.deps.Logs.Logger(domain.ScopeSearch).WarnContext(r.Context(), "内置本地 CookieCloud 解密被防爆破限流拦截",
+					"uuid", uuid,
+					"client_ip", clientIP,
+					"reason", "rate_limited",
+					"retry_after", retry,
+				)
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			writeDetailError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+	}
+
 	passphrase := indexer.DeriveCookieCloudKey(uuid, password)
 	plaintext, derr := indexer.DecryptCryptoJSAESCBC(encrypted, passphrase)
 	if derr != nil {
+		if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+			s.deps.Auth.RateLimiter.RecordFailure(decryptRateScope, clientIP, uuid)
+		}
 		writeDetailError(w, http.StatusBadRequest, "解密 CookieCloud 数据失败")
 		return
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(plaintext, &decoded); err != nil {
+		if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+			s.deps.Auth.RateLimiter.RecordFailure(decryptRateScope, clientIP, uuid)
+		}
 		writeDetailError(w, http.StatusBadRequest, "解析解密后的 CookieCloud 数据失败")
 		return
 	}
 	if _, hasCookieData := decoded["cookie_data"]; !hasCookieData {
+		if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+			s.deps.Auth.RateLimiter.RecordFailure(decryptRateScope, clientIP, uuid)
+		}
 		writeDetailError(w, http.StatusBadRequest, "解密后的 CookieCloud 数据缺少 cookie_data")
 		return
+	}
+	if s.deps.Auth != nil && s.deps.Auth.RateLimiter != nil {
+		s.deps.Auth.RateLimiter.RecordSuccess(decryptRateScope, uuid)
 	}
 	writeJSON(w, http.StatusOK, decoded)
 }

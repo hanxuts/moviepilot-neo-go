@@ -66,11 +66,8 @@ func ValidateWorkflowDefinition(wf *Workflow) error {
 		}
 		id := strings.TrimSpace(a.ID)
 		if id == "" {
-			// 仅在存在连线时强制要求每个节点具备有效 ID，兼容存量无连线单/顺序草稿按索引保留掩码密钥
-			if len(wf.Flows) > 0 {
-				return fmt.Errorf("第 %d 个工作流节点缺少有效的 id", i+1)
-			}
-			continue
+			// HUNT2-10：无论是否存在连线，均强制要求每条 Action.ID 非空，避免校验放行却被执行器静默跳过返回假成功
+			return fmt.Errorf("第 %d 个工作流节点缺少有效的 id", i+1)
 		}
 		if _, dup := actions[id]; dup {
 			return fmt.Errorf("工作流存在重复的节点 id: %s", id)

@@ -31,11 +31,19 @@ type PasskeyChallenge struct {
 	ExpiresAt time.Time
 }
 
+const (
+	// DefaultMaxPasskeyChallenges 限制内存中活跃 Passkey 挑战事务总量上限，防止匿名刷接口引发内存 DoS。
+	DefaultMaxPasskeyChallenges        = 1024
+	defaultMaxPasskeyChallengesPerUser = 16
+)
+
 // PasskeyChallengeStore 管理短期一次性 WebAuthn 挑战事务。
 type PasskeyChallengeStore struct {
-	mu    sync.Mutex
-	ttl   time.Duration
-	items map[string]PasskeyChallenge
+	mu         sync.Mutex
+	ttl        time.Duration
+	maxEntries int
+	maxPerUser int
+	items      map[string]PasskeyChallenge
 }
 
 func NewPasskeyChallengeStore(ttl time.Duration) *PasskeyChallengeStore {
@@ -43,9 +51,25 @@ func NewPasskeyChallengeStore(ttl time.Duration) *PasskeyChallengeStore {
 		ttl = 5 * time.Minute
 	}
 	return &PasskeyChallengeStore{
-		ttl:   ttl,
-		items: make(map[string]PasskeyChallenge),
+		ttl:        ttl,
+		maxEntries: DefaultMaxPasskeyChallenges,
+		maxPerUser: defaultMaxPasskeyChallengesPerUser,
+		items:      make(map[string]PasskeyChallenge),
 	}
+}
+
+// Len 返回当前存储中尚未过期的挑战条目数。
+func (s *PasskeyChallengeStore) Len() int {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, item := range s.items {
+		if item.ExpiresAt.After(now) {
+			count++
+		}
+	}
+	return count
 }
 
 func randomB64URL(n int) string {
@@ -54,7 +78,7 @@ func randomB64URL(n int) string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// Issue 创建并返回新的 Passkey 挑战事务。
+// Issue 创建并返回新的 Passkey 挑战事务；自动清理过期项并严格执行单用户与全局容量上限。
 func (s *PasskeyChallengeStore) Issue(kind string, userID int64, username, rpID, origin string) PasskeyChallenge {
 	now := time.Now()
 	ch := PasskeyChallenge{
@@ -72,6 +96,49 @@ func (s *PasskeyChallengeStore) Issue(kind string, userID int64, username, rpID,
 		if !item.ExpiresAt.After(now) {
 			delete(s.items, tok)
 		}
+	}
+	maxPerUser := s.maxPerUser
+	if maxPerUser <= 0 {
+		maxPerUser = defaultMaxPasskeyChallengesPerUser
+	}
+	if userID > 0 {
+		for {
+			userCount := 0
+			oldestTok := ""
+			var oldestExp time.Time
+			for tok, item := range s.items {
+				if item.UserID != userID {
+					continue
+				}
+				userCount++
+				if oldestTok == "" || item.ExpiresAt.Before(oldestExp) || (item.ExpiresAt.Equal(oldestExp) && tok < oldestTok) {
+					oldestTok = tok
+					oldestExp = item.ExpiresAt
+				}
+			}
+			if userCount < maxPerUser || oldestTok == "" {
+				break
+			}
+			delete(s.items, oldestTok)
+		}
+	}
+	maxEntries := s.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxPasskeyChallenges
+	}
+	for len(s.items) >= maxEntries {
+		oldestTok := ""
+		var oldestExp time.Time
+		for tok, item := range s.items {
+			if oldestTok == "" || item.ExpiresAt.Before(oldestExp) || (item.ExpiresAt.Equal(oldestExp) && tok < oldestTok) {
+				oldestTok = tok
+				oldestExp = item.ExpiresAt
+			}
+		}
+		if oldestTok == "" {
+			break
+		}
+		delete(s.items, oldestTok)
 	}
 	s.items[ch.Token] = ch
 	s.mu.Unlock()

@@ -739,13 +739,61 @@ func ActionButtonsToRich(buttons [][]domain.ActionButton) [][]RichButton {
 	return out
 }
 
-// SplitRichHTMLBalanced 使用标签栈平衡算法安全切分超长 HTML，自动闭合当前段未闭合标签并在下一段续开。
+// telegramUTF16RuneLen 返回单个 Unicode 码点在 Telegram UTF-16 计数中的码元数（BMP=1，非 BMP 如 Emoji=2）。
+func telegramUTF16RuneLen(r rune) int {
+	if r > 0xFFFF {
+		return 2
+	}
+	return 1
+}
+
+// telegramUTF16Len 返回字符串在 Telegram Bot API 规范下的 UTF-16 码元长度。
+func telegramUTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func telegramUTF16RunesLen(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func utf16PrefixRuneCount(rs []rune, maxUnits int) int {
+	if maxUnits <= 0 {
+		return 0
+	}
+	used := 0
+	for i, r := range rs {
+		w := telegramUTF16RuneLen(r)
+		if used+w > maxUnits {
+			return i
+		}
+		used += w
+	}
+	return len(rs)
+}
+
+// SplitRichHTMLBalanced 使用标签栈平衡算法安全切分超长 HTML（按 Telegram UTF-16 码元计长），自动闭合当前段未闭合标签并在下一段续开。
 // 绝不劈断 <tag> 或 &entity;，并在续开 <details> 时自动补合法 <summary>续</summary>。
 func SplitRichHTMLBalanced(content string, maxChars int) []string {
 	return SplitRichHTMLBalancedWithFirstLimit(content, 0, maxChars)
 }
 
-// SplitRichHTMLBalancedWithFirstLimit 支持首段独立长度上限（例如 sendPhoto caption 1024 与后续 sendMessage 3900）。
+// SplitRichHTMLBalancedWithFirstLimit 支持首段独立 UTF-16 码元上限（例如 sendPhoto caption 1024 与后续 sendMessage 3900）。
 func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars int) []string {
 	if maxChars <= 0 {
 		maxChars = TelegramRichSafeChars
@@ -754,7 +802,7 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 	if firstMaxChars > 0 {
 		firstLimit = firstMaxChars
 	}
-	if len([]rune(content)) <= firstLimit {
+	if telegramUTF16Len(content) <= firstLimit {
 		return []string{content}
 	}
 
@@ -764,10 +812,10 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 	}
 	tokens := reHTMLToken.FindAllString(content, -1)
 	var (
-		chunks     []string
-		openStack  []openTag
-		curParts   []string
-		curRuneLen int
+		chunks      []string
+		openStack   []openTag
+		curParts    []string
+		curUTF16Len int
 	)
 
 	activeLimit := func() int {
@@ -816,15 +864,15 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 		prefix := openingPrefix()
 		if prefix != "" {
 			curParts = []string{prefix}
-			curRuneLen = len([]rune(prefix))
+			curUTF16Len = telegramUTF16Len(prefix)
 		} else {
 			curParts = nil
-			curRuneLen = 0
+			curUTF16Len = 0
 		}
 	}
 
 	for _, tok := range tokens {
-		tokLen := len([]rune(tok))
+		tokLen := telegramUTF16Len(tok)
 		if strings.HasPrefix(tok, "<") && strings.HasSuffix(tok, ">") {
 			m := reTagHeader.FindStringSubmatch(tok)
 			isClosing := len(m) >= 3 && m[1] == "/"
@@ -837,7 +885,7 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 			switch {
 			case isClosing && tagName != "":
 				curParts = append(curParts, tok)
-				curRuneLen += tokLen
+				curUTF16Len += tokLen
 				for i := len(openStack) - 1; i >= 0; i-- {
 					if openStack[i].name == tagName {
 						openStack = append(openStack[:i], openStack[i+1:]...)
@@ -845,55 +893,64 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 					}
 				}
 			case tagName != "" && !isSelfClosing:
-				reserved := len([]rune(closingSuffix())) + len([]rune("</"+tagName+">"))
-				if len(curParts) > 0 && curRuneLen+tokLen+reserved > activeLimit() {
+				reserved := telegramUTF16Len(closingSuffix()) + telegramUTF16Len("</"+tagName+">")
+				if len(curParts) > 0 && curUTF16Len+tokLen+reserved > activeLimit() {
 					flush()
 				}
 				curParts = append(curParts, tok)
-				curRuneLen += tokLen
+				curUTF16Len += tokLen
 				openStack = append(openStack, openTag{name: tagName, raw: tok})
 			default:
-				reserved := len([]rune(closingSuffix()))
-				if len(curParts) > 0 && curRuneLen+tokLen+reserved > activeLimit() {
+				reserved := telegramUTF16Len(closingSuffix())
+				if len(curParts) > 0 && curUTF16Len+tokLen+reserved > activeLimit() {
 					flush()
 				}
 				curParts = append(curParts, tok)
-				curRuneLen += tokLen
+				curUTF16Len += tokLen
 			}
 			continue
 		}
 
 		if strings.HasPrefix(tok, "&") && strings.HasSuffix(tok, ";") {
-			reserved := len([]rune(closingSuffix()))
-			if len(curParts) > 0 && curRuneLen+tokLen+reserved > activeLimit() {
+			reserved := telegramUTF16Len(closingSuffix())
+			if len(curParts) > 0 && curUTF16Len+tokLen+reserved > activeLimit() {
 				flush()
 			}
 			curParts = append(curParts, tok)
-			curRuneLen += tokLen
+			curUTF16Len += tokLen
 			continue
 		}
 
 		rem := []rune(tok)
 		for len(rem) > 0 {
-			reserved := len([]rune(closingSuffix()))
-			avail := activeLimit() - curRuneLen - reserved
+			reserved := telegramUTF16Len(closingSuffix())
+			avail := activeLimit() - curUTF16Len - reserved
 			if avail <= 0 {
 				if len(curParts) > 0 && strings.Join(curParts, "") != openingPrefix() {
 					flush()
-					avail = activeLimit() - curRuneLen - len([]rune(closingSuffix()))
+					avail = activeLimit() - curUTF16Len - telegramUTF16Len(closingSuffix())
 				}
 				if avail <= 0 {
-					avail = max(1, len(rem))
+					avail = max(telegramUTF16RuneLen(rem[0]), telegramUTF16RunesLen(rem))
 				}
 			}
-			if len(rem) <= avail {
+			remUnits := telegramUTF16RunesLen(rem)
+			if remUnits <= avail {
 				part := string(rem)
 				curParts = append(curParts, part)
-				curRuneLen += len(rem)
+				curUTF16Len += remUnits
 				break
 			}
-			splitAt := avail
-			for i := avail - 1; i > 0; i-- {
+			limitIdx := utf16PrefixRuneCount(rem, avail)
+			if limitIdx == 0 {
+				if len(curParts) > 0 && strings.Join(curParts, "") != openingPrefix() {
+					flush()
+					continue
+				}
+				limitIdx = 1
+			}
+			splitAt := limitIdx
+			for i := limitIdx - 1; i > 0; i-- {
 				if rem[i] == '\n' {
 					splitAt = i
 					break
@@ -902,7 +959,7 @@ func SplitRichHTMLBalancedWithFirstLimit(content string, firstMaxChars, maxChars
 			piece := string(rem[:splitAt])
 			if piece != "" {
 				curParts = append(curParts, piece)
-				curRuneLen += len([]rune(piece))
+				curUTF16Len += telegramUTF16Len(piece)
 			}
 			rem = rem[splitAt:]
 			for len(rem) > 0 && rem[0] == '\n' {
@@ -1127,12 +1184,12 @@ func DowngradeRichButtonsInHTML(richHTML string, buttons [][]RichButton) string 
 	return strings.TrimSpace(out)
 }
 
-// SplitRichMarkdownBalanced 按代码块围栏感知的方式安全切分超长 Rich Markdown。
+// SplitRichMarkdownBalanced 按代码块围栏感知的方式安全切分超长 Rich Markdown（按 Telegram UTF-16 码元计长）。
 func SplitRichMarkdownBalanced(content string, maxChars int) []string {
 	if maxChars <= 0 {
 		maxChars = TelegramRichSafeChars
 	}
-	if len([]rune(content)) <= maxChars {
+	if telegramUTF16Len(content) <= maxChars {
 		return []string{content}
 	}
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
@@ -1186,13 +1243,13 @@ func SplitRichMarkdownBalanced(content string, maxChars int) []string {
 			reserve = 1 + fenceLen
 		}
 
-		lineRunes := len([]rune(line))
-		if len(curLines) > 0 && curLen+lineRunes+reserve > maxChars {
+		lineUnits := telegramUTF16Len(line)
+		if len(curLines) > 0 && curLen+lineUnits+reserve > maxChars {
 			flush(inFence)
 			if inFence {
 				reopen := fenceOpenLine + "\n"
 				curLines = []string{reopen}
-				curLen = len([]rune(reopen))
+				curLen = telegramUTF16Len(reopen)
 			}
 		}
 		if isOpen {
@@ -1201,7 +1258,7 @@ func SplitRichMarkdownBalanced(content string, maxChars int) []string {
 			fenceLen = nextLen
 			fenceOpenLine = strings.TrimRight(line, "\r\n")
 		}
-		if lineRunes > maxChars-curLen-reserve && !isOpen && !isClose {
+		if lineUnits > maxChars-curLen-reserve && !isOpen && !isClose {
 			rem := []rune(line)
 			for len(rem) > 0 {
 				avail := maxChars - curLen - reserve
@@ -1210,29 +1267,44 @@ func SplitRichMarkdownBalanced(content string, maxChars int) []string {
 					if inFence {
 						reopen := fenceOpenLine + "\n"
 						curLines = []string{reopen}
-						curLen = len([]rune(reopen))
+						curLen = telegramUTF16Len(reopen)
 					}
-					avail = max(1, maxChars-curLen-reserve)
+					avail = max(telegramUTF16RuneLen(rem[0]), maxChars-curLen-reserve)
 				}
-				if len(rem) <= avail {
+				remUnits := telegramUTF16RunesLen(rem)
+				if remUnits <= avail {
 					curLines = append(curLines, string(rem))
-					curLen += len(rem)
+					curLen += remUnits
 					break
 				}
-				curLines = append(curLines, string(rem[:avail]))
-				curLen += avail
-				rem = rem[avail:]
+				limitIdx := utf16PrefixRuneCount(rem, avail)
+				if limitIdx == 0 {
+					if len(curLines) > 0 && (!inFence || len(curLines) > 1) {
+						flush(inFence)
+						if inFence {
+							reopen := fenceOpenLine + "\n"
+							curLines = []string{reopen}
+							curLen = telegramUTF16Len(reopen)
+						}
+						continue
+					}
+					limitIdx = 1
+				}
+				piece := string(rem[:limitIdx])
+				curLines = append(curLines, piece)
+				curLen += telegramUTF16Len(piece)
+				rem = rem[limitIdx:]
 				flush(inFence)
 				if inFence {
 					reopen := fenceOpenLine + "\n"
 					curLines = []string{reopen}
-					curLen = len([]rune(reopen))
+					curLen = telegramUTF16Len(reopen)
 				}
 			}
 			continue
 		}
 		curLines = append(curLines, line)
-		curLen += lineRunes
+		curLen += lineUnits
 		if isClose {
 			inFence = false
 			fenceChar = 0

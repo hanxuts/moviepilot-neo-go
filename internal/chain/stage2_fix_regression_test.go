@@ -4,12 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
+	"github.com/4Nest/moviepilot-neo-go/internal/keylock"
 )
 
 type multiCloudDeleteCall struct {
@@ -228,7 +231,9 @@ func (b *blockingProgressCloudExec) UploadToCloudWithOptions(ctx context.Context
 		}
 		return &CloudUploadResult{RemoteFileID: "fid1", PickCode: "pc1", CloudPath: targetCloudPath, FileSize: 10}, nil
 	}
-	close(b.secondStart)
+	if n == 2 {
+		close(b.secondStart)
+	}
 	select {
 	case <-b.secondUnblk:
 	case <-ctx.Done():
@@ -237,8 +242,22 @@ func (b *blockingProgressCloudExec) UploadToCloudWithOptions(ctx context.Context
 	return &CloudUploadResult{RemoteFileID: "fid2", PickCode: "pc2", CloudPath: targetCloudPath, FileSize: 10}, nil
 }
 
-// TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked 验证 runAsyncCloud115Upload 先 trackEnd 后 unlock，
-// 确保同一 MediaRelPath 排队的后续任务不会被前一个异步协程退出时误删 active/controls 状态。
+func waitForPathMutexRefs(t *testing.T, pm *keylock.PathMutex, rel domain.MediaRelPath, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if pm.RefCount(rel) >= want {
+			return
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("等待 PathMutex(%s) 引用数达到 %d 超时，当前=%d", rel.String(), want, pm.RefCount(rel))
+}
+
+// TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked 验证 runAsyncCloud115Upload 在释放 PathMutex 前
+// 先按代际令牌清理 active/controls/asyncPaths，确保阻塞在 PathMutex 上的同路径后继任务不会被错误去重吞掉，
+// 也不会被前序协程退出时的 defer 误删活跃状态与控制句柄。
 func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
@@ -251,6 +270,7 @@ func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	pm := keylock.NewPathMutex()
 	exec := &blockingProgressCloudExec{
 		firstStart:  make(chan struct{}),
 		firstUnblk:  make(chan struct{}),
@@ -263,6 +283,7 @@ func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 			CloudRoot: "/media",
 			StrmRoot:  filepath.Join(tmpDir, "strm"),
 		},
+		PathMutex:  pm,
 		CloudExec:  exec,
 		StrmWriter: &realFileStrmWriter{},
 		StrmStore:  newReorgMockStrmStore(),
@@ -287,12 +308,17 @@ func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 			close(firstDone)
 		},
 	})
-	if err != nil || !out1.Queued {
-		t.Fatalf("首个异步任务应入队: err=%v out=%+v", err, out1)
+	if err != nil || !out1.Queued || out1.Deduplicated {
+		t.Fatalf("首个异步任务应入队且非去重: err=%v out=%+v", err, out1)
 	}
-	<-exec.firstStart
+	select {
+	case <-exec.firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待首个异步任务开始上传超时")
+	}
 
-	// 启动第二个同路径任务：它将阻塞在 PathMutex 上等待第一个任务解锁
+	// 启动第二个同路径任务：确定性等待其阻塞在 PathMutex 上后再放行第一个任务
+	secondDone := make(chan struct{})
 	secondQueued := make(chan *TransferOutcome, 1)
 	secondErr := make(chan error, 1)
 	go func() {
@@ -304,26 +330,37 @@ func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 			StorageSlug:  "u115",
 			MediaRelPath: rel,
 			AsyncUpload:  true,
+			OnAsyncComplete: func(context.Context, *TransferOutcome, error) {
+				close(secondDone)
+			},
 		})
 		secondQueued <- o
 		secondErr <- e
 	}()
 
-	time.Sleep(40 * time.Millisecond)
+	waitForPathMutexRefs(t, pm, rel, 2, 3*time.Second)
 	close(exec.firstUnblk)
-	<-firstDone
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待首个异步任务完成回调超时")
+	}
 
 	select {
 	case e := <-secondErr:
 		o := <-secondQueued
-		if e != nil || o == nil || !o.Queued {
-			t.Fatalf("第二个同路径异步任务应成功入队: err=%v out=%+v", e, o)
+		if e != nil || o == nil || !o.Queued || o.Deduplicated {
+			t.Fatalf("第二个同路径异步任务应成功入队且不可被前序残留误去重: err=%v out=%+v", e, o)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("等待第二个异步任务入队超时")
 	}
 
-	<-exec.secondStart
+	select {
+	case <-exec.secondStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待第二个异步任务真正进入 CloudExec 上传超时")
+	}
 	// 关键断言：第二个任务此时必须仍在活跃队列与控制表中（未被第一个协程的 defer 误删）
 	q := tc.ActiveTasks()
 	if len(q) != 1 || q[0].Key != rel.String() {
@@ -333,6 +370,233 @@ func TestAsyncUploadDeferOrderKeepsQueuedSuccessorTracked(t *testing.T) {
 		t.Fatalf("第二个异步任务应可被正常取消（说明 controls 未被误删）")
 	}
 	close(exec.secondUnblk)
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待第二个异步任务取消收尾超时")
+	}
+	if rem := tc.ActiveTasks(); len(rem) != 0 {
+		t.Fatalf("全部任务结束后活跃队列应为空，实际=%+v", rem)
+	}
+	if refs := pm.ActiveCount(); refs != 0 {
+		t.Fatalf("全部任务结束后路径锁应无泄漏，实际 ActiveCount=%d", refs)
+	}
+}
+
+// TestAsyncUploadQueuedDifferentSourceSuccessorNotRejected 验证不同源文件（如洗版替旧）阻塞等待同 MediaRelPath
+// 前序实传完成时，不会因前序 asyncPaths 晚删而误报「已有进行中的异步上传任务」。
+func TestAsyncUploadQueuedDifferentSourceSuccessorNotRejected(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	srcOld := filepath.Join(tmpDir, "SampleShow.S01E01.1080p.mkv")
+	srcNew := filepath.Join(tmpDir, "SampleShow.S01E01.2160p.mkv")
+	if err := os.WriteFile(srcOld, []byte("old-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcNew, []byte("new-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := domain.NewMediaRelPath("剧集/SampleShow (2025)/Season 01/SampleShow - S01E01.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pm := keylock.NewPathMutex()
+	exec := &blockingProgressCloudExec{
+		firstStart:  make(chan struct{}),
+		firstUnblk:  make(chan struct{}),
+		secondStart: make(chan struct{}),
+		secondUnblk: make(chan struct{}),
+	}
+	tc := NewTransferChain(TransferChainDeps{
+		Projector: domain.PathProjector{
+			LocalRoot: filepath.Join(tmpDir, "local"),
+			CloudRoot: "/media",
+			StrmRoot:  filepath.Join(tmpDir, "strm"),
+		},
+		PathMutex:  pm,
+		CloudExec:  exec,
+		StrmWriter: &realFileStrmWriter{},
+		StrmStore:  newReorgMockStrmStore(),
+		UploadPolicy: &domain.Cloud115UploadPolicy{
+			NonRapidStrategy:   domain.NonRapidDirect,
+			CheckInstantUpload: true,
+			MaxUploadTasks:     2,
+		},
+	})
+	defer tc.Close()
+
+	firstDone := make(chan struct{})
+	out1, err := tc.Execute(ctx, TransferTask{
+		Mode:         TransferModeLocalUpload115,
+		SrcStorage:   "local",
+		SrcPath:      srcOld,
+		DestStorage:  "u115",
+		StorageSlug:  "u115",
+		MediaRelPath: rel,
+		AsyncUpload:  true,
+		OnAsyncComplete: func(context.Context, *TransferOutcome, error) {
+			close(firstDone)
+		},
+	})
+	if err != nil || !out1.Queued {
+		t.Fatalf("首个任务入队失败: err=%v out=%+v", err, out1)
+	}
+	select {
+	case <-exec.firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待首个任务开始上传超时")
+	}
+
+	secondDone := make(chan struct{})
+	secondRes := make(chan struct {
+		out *TransferOutcome
+		err error
+	}, 1)
+	go func() {
+		o, e := tc.Execute(ctx, TransferTask{
+			Mode:         TransferModeLocalUpload115,
+			SrcStorage:   "local",
+			SrcPath:      srcNew,
+			DestStorage:  "u115",
+			StorageSlug:  "u115",
+			MediaRelPath: rel,
+			AsyncUpload:  true,
+			OnAsyncComplete: func(context.Context, *TransferOutcome, error) {
+				close(secondDone)
+			},
+		})
+		secondRes <- struct {
+			out *TransferOutcome
+			err error
+		}{out: o, err: e}
+	}()
+
+	waitForPathMutexRefs(t, pm, rel, 2, 3*time.Second)
+	close(exec.firstUnblk)
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待首个任务收尾超时")
+	}
+
+	select {
+	case res := <-secondRes:
+		if res.err != nil || res.out == nil || !res.out.Queued || res.out.Deduplicated {
+			t.Fatalf("不同源文件的同路径后继任务不应被误拒或误去重: err=%v out=%+v", res.err, res.out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待不同源文件后继任务入队超时")
+	}
+
+	select {
+	case <-exec.secondStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待不同源文件后继任务进入上传超时")
+	}
+	close(exec.secondUnblk)
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待不同源文件后继任务完成超时")
+	}
+}
+
+// TestAsyncUploadWaitingRapidStillDeduplicatesConcurrentDuplicate 验证任务处于延迟秒传等待期（不持 PathMutex）时，
+// 同源路径重复请求仍正确命中轻量去重，异源路径同目标请求仍被冲突拦截。
+func TestAsyncUploadWaitingRapidStillDeduplicatesConcurrentDuplicate(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	srcFile := filepath.Join(tmpDir, "DelayDedup.S01E01.mkv")
+	srcOther := filepath.Join(tmpDir, "DelayDedup.S01E01.ALT.mkv")
+	if err := os.WriteFile(srcFile, []byte("delay-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcOther, []byte("other-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := domain.NewMediaRelPath("剧集/DelayDedup (2025)/Season 01/DelayDedup - S01E01.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exec := &blockingProgressCloudExec{
+		firstStart:  make(chan struct{}),
+		firstUnblk:  make(chan struct{}),
+		secondStart: make(chan struct{}),
+		secondUnblk: make(chan struct{}),
+	}
+	tc := NewTransferChain(TransferChainDeps{
+		Projector: domain.PathProjector{
+			LocalRoot: filepath.Join(tmpDir, "local"),
+			CloudRoot: "/media",
+			StrmRoot:  filepath.Join(tmpDir, "strm"),
+		},
+		CloudExec:  exec,
+		StrmWriter: &realFileStrmWriter{},
+		StrmStore:  newReorgMockStrmStore(),
+		UploadPolicy: &domain.Cloud115UploadPolicy{
+			NonRapidStrategy:     domain.NonRapidDelayThenUpload,
+			DelayUploadSeconds:   30,
+			InstantCheckInterval: 10,
+			InstantCheckCount:    2,
+			CheckInstantUpload:   true,
+			MaxUploadTasks:       2,
+		},
+	})
+	defer tc.Close()
+
+	firstDone := make(chan struct{})
+	out1, err := tc.Execute(ctx, TransferTask{
+		Mode:         TransferModeLocalUpload115,
+		SrcStorage:   "local",
+		SrcPath:      srcFile,
+		DestStorage:  "u115",
+		StorageSlug:  "u115",
+		MediaRelPath: rel,
+		AsyncUpload:  true,
+		OnAsyncComplete: func(context.Context, *TransferOutcome, error) {
+			close(firstDone)
+		},
+	})
+	if err != nil || !out1.Queued || out1.Deduplicated || out1.QueueState != "waiting_rapid" {
+		t.Fatalf("延迟秒传任务应进入 waiting_rapid 队列: err=%v out=%+v", err, out1)
+	}
+
+	dupOut, dupErr := tc.Execute(ctx, TransferTask{
+		Mode:         TransferModeLocalUpload115,
+		SrcStorage:   "local",
+		SrcPath:      srcFile,
+		DestStorage:  "u115",
+		StorageSlug:  "u115",
+		MediaRelPath: rel,
+		AsyncUpload:  true,
+	})
+	if dupErr != nil || dupOut == nil || !dupOut.Queued || !dupOut.Deduplicated {
+		t.Fatalf("延迟等待期同源重复任务应命中去重: err=%v out=%+v", dupErr, dupOut)
+	}
+
+	_, conflictErr := tc.Execute(ctx, TransferTask{
+		Mode:         TransferModeLocalUpload115,
+		SrcStorage:   "local",
+		SrcPath:      srcOther,
+		DestStorage:  "u115",
+		StorageSlug:  "u115",
+		MediaRelPath: rel,
+		AsyncUpload:  true,
+	})
+	if conflictErr == nil || !strings.Contains(conflictErr.Error(), "已有进行中的异步上传任务") {
+		t.Fatalf("延迟等待期异源同目标任务应被冲突拦截，实际 err=%v", conflictErr)
+	}
+
+	if !tc.CancelTask(rel.String()) {
+		t.Fatalf("等待中的延迟秒传任务应可被取消")
+	}
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待延迟秒传任务取消收尾超时")
+	}
 }
 
 // TestHandleIngestEventMatchesDefaultSeasonZeroWithoutSubscribeID 验证无 SubscribeID 入库回消时，

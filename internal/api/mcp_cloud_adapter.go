@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
+	"github.com/4Nest/moviepilot-neo-go/internal/cloud139"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/mcp"
@@ -83,10 +84,14 @@ func (a *mcpCloudAdapter) SubmitOffline(ctx context.Context, links []string, wpP
 				res.Duplicated = append(res.Duplicated, item)
 				continue
 			}
-			res.Failed = append(res.Failed, mcp.CloudOfflineSubmitItem{
+			failedItem := mcp.CloudOfflineSubmitItem{
 				URL:    link,
-				Reason: err.Error(),
-			})
+				Reason: sanitizeOfflineFailureReason(err),
+			}
+			if parsed, perr := cloud115.ParseOfflineURL(link); perr == nil && parsed != nil {
+				failedItem.InfoHash = parsed.InfoHash
+			}
+			res.Failed = append(res.Failed, failedItem)
 			continue
 		}
 		item := mcp.CloudOfflineSubmitItem{
@@ -547,10 +552,45 @@ func (a *mcpCloudAdapter) DeleteCloudFile(ctx context.Context, actor, keyID, sto
 		return nil, fmt.Errorf("禁止删除受保护的云盘媒体库/下载配置根（命中保护路径：%s）", blockedRoot)
 	}
 
+	// Issue #182/#184 防线 1 (V-4)：当同时传入 fileID 与 cloudPath 时，强制执行云端权威归属交叉校验，
+	// 防止传入过期/伪造 cloudPath 与其他有效 fileID 触发误删或绕过保护根校验。
 	var msg string
 	if storage == "u115" {
 		if a.deps.Cloud115 == nil {
 			return nil, errors.New("115 云盘客户端未初始化")
+		}
+		if a.deps.Cloud115.HasOpenAPIChannel() {
+			infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			info, ierr := a.deps.Cloud115.GetInfoByID(infoCtx, domain.QoSP0Realtime, fileID)
+			cancel()
+			if ierr != nil {
+				return nil, fmt.Errorf("核验 115 目标 fileid 权威归属失败（Fail-Closed 已拒绝删除）: %w", ierr)
+			}
+			if info == nil {
+				return nil, fmt.Errorf("115 目标 fileid=%s 不存在，已中止删除", fileID)
+			}
+			if authPath := cleanCloudDisplayPath(info.FullCloudPath()); authPath != "" && authPath != "/" {
+				if blockedRoot, blocked := matchProtectedCloudRoot(authPath, protectedRoots); blocked {
+					return nil, fmt.Errorf("禁止删除受保护的云盘媒体库/下载配置根（目标真实路径 %s 命中保护路径：%s）", authPath, blockedRoot)
+				}
+				if strings.TrimSpace(cloudPath) != "" && authPath != cleanPath {
+					return nil, fmt.Errorf("云盘路径与 fileid 不一致（期望 %s，实际归属 %s），已拒绝删除", cleanPath, authPath)
+				}
+				cleanPath = authPath
+			}
+		} else if strings.TrimSpace(cloudPath) != "" && a.deps.Cloud115.HasCookieChannel() {
+			gCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			item, gerr := a.deps.Cloud115.GetItemStrict(gCtx, cleanPath)
+			cancel()
+			if gerr != nil {
+				return nil, fmt.Errorf("核验 115 目标路径失败（Fail-Closed 已拒绝删除）: %w", gerr)
+			}
+			if item == nil {
+				return nil, fmt.Errorf("115 路径 %q 不存在，已拒绝按 fileid=%s 删除", cleanPath, fileID)
+			}
+			if strings.TrimSpace(item.FileID) != "" && strings.TrimSpace(item.FileID) != fileID {
+				return nil, fmt.Errorf("云盘路径与 fileid 不一致（路径 %s 对应 %s，传入 %s），已拒绝删除", cleanPath, item.FileID, fileID)
+			}
 		}
 		if err := a.deps.Cloud115.Delete(ctx, cloud115.FileItem{
 			FileID: fileID,
@@ -560,18 +600,35 @@ func (a *mcpCloudAdapter) DeleteCloudFile(ctx context.Context, actor, keyID, sto
 			return nil, err
 		}
 		if a.deps.DB != nil {
-			_ = a.deps.DB.DeleteCloudFileCache(ctx, "u115", fileID)
+			_ = a.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u115", fileID, cleanPath)
 		}
 		msg = "已将 115 云端条目移入回收站并清理本地缓存"
 	} else {
 		if a.deps.Cloud139 == nil {
 			return nil, errors.New("移动云盘客户端未初始化")
 		}
+		if strings.TrimSpace(cloudPath) != "" && a.deps.Cloud139.HasAuth() {
+			gCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			item, gerr := a.deps.Cloud139.GetItemStrict(gCtx, cleanPath)
+			cancel()
+			if gerr != nil {
+				if errors.Is(gerr, cloud139.ErrNotFound) {
+					return nil, fmt.Errorf("移动云盘路径 %q 不存在，已拒绝按 fileid=%s 删除", cleanPath, fileID)
+				}
+				return nil, fmt.Errorf("核验移动云盘目标路径失败（Fail-Closed 已拒绝删除）: %w", gerr)
+			}
+			if item == nil {
+				return nil, fmt.Errorf("移动云盘路径 %q 不存在，已拒绝按 fileid=%s 删除", cleanPath, fileID)
+			}
+			if strings.TrimSpace(item.FileID) != "" && strings.TrimSpace(item.FileID) != fileID {
+				return nil, fmt.Errorf("移动云盘路径与 fileid 不一致（路径 %s 对应 %s，传入 %s），已拒绝删除", cleanPath, item.FileID, fileID)
+			}
+		}
 		if err := a.deps.Cloud139.Trash(ctx, []string{fileID}, isDir); err != nil {
 			return nil, err
 		}
 		if a.deps.DB != nil {
-			_ = a.deps.DB.DeleteCloudFileCache(ctx, "u139", fileID)
+			_ = a.deps.DB.DeleteCloudFileCacheIfPathMatches(ctx, "u139", fileID, cleanPath)
 		}
 		msg = "已将移动云盘条目移入回收站并清理本地缓存"
 	}

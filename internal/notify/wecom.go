@@ -92,6 +92,72 @@ func NewWeComClient(cfg WeComConfig) *WeComClient {
 	}
 }
 
+type weComAPIError struct {
+	channel     string
+	errCode     int
+	errMsg      string
+	httpStatus  int
+	canFallback bool
+}
+
+func (e *weComAPIError) Error() string {
+	return fmt.Sprintf("企业微信接口错误: errcode=%d %s", e.errCode, e.errMsg)
+}
+
+func (e *weComAPIError) Unwrap() error {
+	return &HTTPStatusError{
+		Channel:    e.channel,
+		StatusCode: e.httpStatus,
+		Body:       fmt.Sprintf("errcode=%d %s", e.errCode, strings.TrimSpace(e.errMsg)),
+	}
+}
+
+// newWeComAPIError 将企业微信业务 errcode 归类为可重试临时错误（503/429）或永久性业务错误（400），
+// 仅明确属于图文格式/内容长度受限的业务码允许从 news 降级为纯文本，其余永久/限流错误均禁止双投。
+func newWeComAPIError(channel string, errCode int, errMsg string, allowNewsFallback bool) *weComAPIError {
+	status := http.StatusBadRequest
+	canFallback := false
+	switch errCode {
+	case -1:
+		// 系统繁忙，可退避重试，但禁止双投降级
+		status = http.StatusServiceUnavailable
+	case 45009, 45011, 45033:
+		// 接口频控 / 并发超限，按 429 退避重试，禁止双投降级
+		status = http.StatusTooManyRequests
+	case 40004, 40005, 40006, 40007, 40008, 40009, 40010, 40011, 40012,
+		40058, 44001, 44002, 44003,
+		45001, 45002, 45003, 45004, 45005, 45006, 45008:
+		// 图文媒体/参数长度受限：不交由队列重试，但允许 SendNews 降级为纯文本发送一次
+		status = http.StatusBadRequest
+		canFallback = allowNewsFallback
+	default:
+		// 40001/40003/40013/40014/40056/42001/48002/60011/60020/81013/82001 等永久性业务错：
+		// 包装为 400 禁止队列无效重试，且禁止降级双投
+		status = http.StatusBadRequest
+	}
+	return &weComAPIError{
+		channel:     channel,
+		errCode:     errCode,
+		errMsg:      strings.TrimSpace(errMsg),
+		httpStatus:  status,
+		canFallback: canFallback,
+	}
+}
+
+func shouldWeComFallbackToText(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if isRateLimitErr(err) || isAmbiguousDeliveryError(err) {
+		return false
+	}
+	var apiErr *weComAPIError
+	if errors.As(err, &apiErr) {
+		return apiErr.canFallback
+	}
+	return false
+}
+
 func (w *WeComClient) Name() string { return w.name }
 
 func (w *WeComClient) ensureAccessToken(ctx context.Context, forceRefresh bool) (string, error) {
@@ -143,8 +209,11 @@ func (w *WeComClient) ensureAccessToken(ctx context.Context, forceRefresh bool) 
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return "", errors.New("企业微信解析 token JSON 失败")
 	}
-	if parsed.ErrCode != 0 || strings.TrimSpace(parsed.AccessToken) == "" {
-		return "", fmt.Errorf("企业微信获取 access_token 失败: errcode=%d %s", parsed.ErrCode, parsed.ErrMsg)
+	if parsed.ErrCode != 0 {
+		return "", newWeComAPIError(w.name, parsed.ErrCode, parsed.ErrMsg, false)
+	}
+	if strings.TrimSpace(parsed.AccessToken) == "" {
+		return "", &HTTPStatusError{Channel: w.name, StatusCode: http.StatusBadGateway, Body: "企业微信返回空 access_token"}
 	}
 
 	ttl := time.Duration(parsed.ExpiresIn) * time.Second
@@ -206,7 +275,7 @@ func (w *WeComClient) postMessage(ctx context.Context, payload map[string]any) (
 			continue
 		}
 		if res.ErrCode != 0 {
-			return "", fmt.Errorf("企业微信发送失败: errcode=%d %s", res.ErrCode, res.ErrMsg)
+			return "", newWeComAPIError(w.name, res.ErrCode, res.ErrMsg, payload["msgtype"] == "news")
 		}
 		return res.MsgID, nil
 	}
@@ -231,7 +300,10 @@ func (w *WeComClient) Send(ctx context.Context, msg domain.NotificationMessage) 
 			if err == nil {
 				return id, nil
 			}
-			// 图文发送失败自动降级为纯文本
+			// 仅图文内容/格式受限类错误才降级纯文本；永久性业务错（如 40003/60020）、限流、系统繁忙与投递结果不明严禁双投
+			if !shouldWeComFallbackToText(err) {
+				return "", err
+			}
 			return w.SendText(ctx, msg.Title, msg.Text, msg.Link, toUser)
 		}
 		return w.SendText(ctx, msg.Title, msg.Text, msg.Link, toUser)

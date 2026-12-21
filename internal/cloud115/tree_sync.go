@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,16 +64,63 @@ type TreeSynchronizer struct {
 	watchRoots      []WatchRoot // OpenAPI 降级模式下巡检的指定监控根目录
 	maxCursorGapSec int64       // 超过该断层秒数视为游标断层并做受影响 cid 局部自愈
 	logger          *slog.Logger
+	nowFunc         func() time.Time
 
-	seenMu             sync.Mutex
-	seenCursorTS       int64
-	seenEventIDs       map[string]struct{}
-	pendingTruncated   bool
-	pendingCursor      int64
-	pendingOffset      int
-	pendingDateFilter  string
-	pendingMaxTS       int64
-	pendingBoundaryIDs []string
+	seenMu               sync.Mutex
+	seenCursorTS         int64
+	seenEventIDs         map[string]struct{}
+	pendingTruncated     bool
+	pendingCursor        int64
+	pendingOffset        int
+	pendingDateFilter    string
+	pendingCapturedMaxTS int64
+	pendingEvents        []lifeEventItem
+}
+
+const maxPendingLifeEvents = 10000
+
+func (s *TreeSynchronizer) nowTime() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
+}
+
+// resolveWatchRootCID 严格解析监控目录的真实 CID（Fail-Closed）：
+// 仅当目标路径明确为网盘根目录 "/" 时才允许使用 "0"；任何子目录缺失 CID 或解析失败一律报错中止，
+// 严禁静默回退 "0" 导致根目录内容覆写子目录前缀污染 cloud_file_cache 与 STRM。
+func (s *TreeSynchronizer) resolveWatchRootCID(ctx context.Context, root WatchRoot) (string, string, error) {
+	normDir := normalizeCloudPath(root.CloudPath, true)
+	cid := strings.TrimSpace(root.CID)
+	if cid == "0" && normDir != "/" {
+		err := fmt.Errorf("115 目录同步拒绝将根目录 CID(0) 映射到子目录(%s)", normDir)
+		if logger := s.activeLogger(); logger != nil {
+			logger.ErrorContext(ctx, "115 WatchRoot 配置非法：子目录禁止使用根目录 CID 0", "cloud_path", normDir, "cid", cid)
+		}
+		return "", normDir, err
+	}
+	if cid != "" {
+		return cid, normDir, nil
+	}
+	if normDir == "/" {
+		return "0", "/", nil
+	}
+	item, err := s.client.GetItemStrict(ctx, normDir)
+	if err != nil {
+		if logger := s.activeLogger(); logger != nil {
+			logger.WarnContext(ctx, "115 解析监控目录 CID 失败，已按 Fail-Closed 中止同步（拒绝回退根目录 0）",
+				"cloud_path", normDir, "error", err.Error())
+		}
+		return "", normDir, fmt.Errorf("解析 115 目录(%s) CID 失败: %w", normDir, err)
+	}
+	if item == nil || strings.TrimSpace(item.FileID) == "" || strings.TrimSpace(item.FileID) == "0" {
+		if logger := s.activeLogger(); logger != nil {
+			logger.WarnContext(ctx, "115 解析监控目录返回空或根目录 CID，已按 Fail-Closed 中止同步",
+				"cloud_path", normDir)
+		}
+		return "", normDir, fmt.Errorf("解析 115 目录(%s) CID 失败: 返回空或无效 CID", normDir)
+	}
+	return strings.TrimSpace(item.FileID), normDir, nil
 }
 
 // SetWatchRoots 线程安全更新监控同步的 115 云端根目录列表（供 OpenAPI 降级巡检及热重载使用）。
@@ -570,18 +618,22 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 	if err != nil {
 		return nil, fmt.Errorf("%w: 读取云盘同步游标失败: %w", errTreeStorePersist, err)
 	}
-	now := time.Now().Unix()
+	now := s.nowTime().Unix()
 
 	// 游标断层检测：若 cursor 非 0 且已超过断层阈值，只对已知监控根 cid 做局部自愈而非全盘扫描
 	var healed []string
 	if cursor > 0 && now-cursor > s.maxCursorGapSec {
 		var changes []TreeChangeEvent
 		for _, wr := range s.WatchRoots() {
-			evs, err := s.HealSingleCID(ctx, wr.CID, wr.CloudPath)
+			cid, normDir, rerr := s.resolveWatchRootCID(ctx, wr)
+			if rerr != nil {
+				return nil, rerr
+			}
+			evs, err := s.HealSingleCID(ctx, cid, normDir)
 			if err != nil {
 				return nil, err
 			}
-			healed = append(healed, wr.CID)
+			healed = append(healed, cid)
 			changes = append(changes, evs...)
 		}
 		if err := store.SetCursor(ctx, slug, now); err != nil {
@@ -596,32 +648,46 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 	}
 
 	// 当 cursor 与当前时间在 115 服务端（东八区）属于同一天时，携带 date=YYYY-MM-DD 走当日分表极速查询
+	nowDay := time.Unix(now, 0).In(cloud115CST).Format("2006-01-02")
 	dateFilter := ""
 	if cursor > 0 {
 		cursorDay := time.Unix(cursor, 0).In(cloud115CST).Format("2006-01-02")
-		nowDay := time.Unix(now, 0).In(cloud115CST).Format("2006-01-02")
 		if cursorDay == nowDay {
 			dateFilter = nowDay
 		}
 	}
 
 	// 检查是否存在上轮分页截断遗留的续传上下文（仅当游标未被外部改写时继续从断层 offset 补拉旧事件）
+	// 注意：/behavior/detail 按时间严格倒序返回，截断时绝不能先回放新事件再下轮回放旧事件（会复活已删/改名文件），
+	// 必须暂存新事件缓冲，待翻页追平至 cursor 边界后再将全量事件按时间严格正序一次性回放。
 	s.seenMu.Lock()
 	resuming := s.pendingTruncated && s.pendingCursor == cursor && s.pendingOffset > 0
 	startOffset := 0
-	resumeMaxTS := cursor
-	var resumeBoundaryIDs []string
+	var carriedEvents []lifeEventItem
+	capturedMaxTS := int64(0)
 	if resuming {
 		startOffset = s.pendingOffset
 		dateFilter = s.pendingDateFilter
-		resumeMaxTS = s.pendingMaxTS
-		resumeBoundaryIDs = append([]string(nil), s.pendingBoundaryIDs...)
+		capturedMaxTS = s.pendingCapturedMaxTS
+		carriedEvents = append([]lifeEventItem(nil), s.pendingEvents...)
+	} else if s.pendingTruncated {
+		s.pendingTruncated = false
+		s.pendingCursor = 0
+		s.pendingOffset = 0
+		s.pendingDateFilter = ""
+		s.pendingCapturedMaxTS = 0
+		s.pendingEvents = nil
 	}
 	s.seenMu.Unlock()
 
-	// /behavior/detail 按 update_time 严格倒序分页返回：收集所有 >= cursor 且未处理的新事件，随后反转按正序重放
+	// /behavior/detail 按 update_time 严格倒序分页返回：收集所有 >= cursor 且未处理的新事件
 	var collected []lifeEventItem
-	pageSeenID := make(map[string]struct{})
+	pageSeenID := make(map[string]struct{}, len(carriedEvents)+64)
+	for _, ev := range carriedEvents {
+		if eid := ev.ID.String(); eid != "" {
+			pageSeenID[eid] = struct{}{}
+		}
+	}
 	offset := startOffset
 	limit := lifeEventFirstPageSize
 	if resuming {
@@ -675,11 +741,60 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 		limit = lifeEventNextPageSize
 	}
 	truncated := !completed
-
-	// 反转成时间正序（旧 -> 新），确保先建父目录再传子文件、先上传后删除的顺序严格一致
-	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
-		collected[i], collected[j] = collected[j], collected[i]
+	allReverse := carriedEvents
+	if len(collected) > 0 {
+		allReverse = append(allReverse, collected...)
 	}
+
+	// B-04 / BUG-186：达到分页上限发生截断时，尚未追到 cursor 边界（仍有更旧的事件未拉取）。
+	// 此时严禁提前回放新事件（否则下轮补拉旧事件后会倒序覆写，复活已删/改名文件），
+	// 也绝不得推进游标；暂存倒序缓冲并保持旧游标，待后续轮次完整追平至 cursor 边界后再统一按正序回放。
+	if truncated {
+		if len(allReverse) > maxPendingLifeEvents {
+			s.seenMu.Lock()
+			s.pendingTruncated = false
+			s.pendingCursor = 0
+			s.pendingOffset = 0
+			s.pendingDateFilter = ""
+			s.pendingCapturedMaxTS = 0
+			s.pendingEvents = nil
+			s.seenMu.Unlock()
+			return nil, fmt.Errorf("115 LifeEvent 续传暂存事件超过上限(%d)，已中止以防乱序回放", maxPendingLifeEvents)
+		}
+		nextCapturedMaxTS := capturedMaxTS
+		for _, ev := range allReverse {
+			if ev.UpdateTime > nextCapturedMaxTS {
+				nextCapturedMaxTS = ev.UpdateTime
+			}
+		}
+		s.seenMu.Lock()
+		s.pendingTruncated = true
+		s.pendingCursor = cursor
+		s.pendingOffset = offset
+		s.pendingDateFilter = dateFilter
+		s.pendingCapturedMaxTS = nextCapturedMaxTS
+		s.pendingEvents = allReverse
+		s.seenMu.Unlock()
+		if logger := s.activeLogger(); logger != nil {
+			logger.WarnContext(ctx, "115 LifeEvent 同步达到分页上限发生截断，已暂存事件并保持旧游标等待下轮续传追平后正序回放",
+				"cursor", cursor, "next_offset", offset, "buffered", len(allReverse))
+		}
+		return &SyncResult{
+			Mode:      "life_event",
+			Cursor:    cursor,
+			HealedCID: healed,
+		}, nil
+	}
+
+	// 已完整追平至游标边界：将全部倒序事件反转为时间正序（旧 -> 新），并用稳定排序按 UpdateTime 升序兜底，
+	// 确保先建父目录再传子文件、先上传后改名/删除的因果顺序跨页严格一致。
+	ordered := allReverse
+	for i, j := 0, len(ordered)-1; i < j; i, j = i+1, j-1 {
+		ordered[i], ordered[j] = ordered[j], ordered[i]
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].UpdateTime < ordered[j].UpdateTime
+	})
 
 	maxTS := cursor
 	var changes []TreeChangeEvent
@@ -697,7 +812,7 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 	}
 	healedSet := make(map[string]bool)
 
-	for _, item := range collected {
+	for _, item := range ordered {
 		if item.UpdateTime > maxTS {
 			maxTS = item.UpdateTime
 		}
@@ -719,6 +834,14 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 				oldPath = oldNode.CloudPath
 				if oldNode.IsDir {
 					isDir = true
+				}
+			}
+			// 兜底：若被删节点本身未命中缓存，但父目录在缓存中且事件携带文件名，则拼接权威旧路径，供下游目录级 STRM 联动清理
+			if oldPath == "" && strings.TrimSpace(item.FileName) != "" {
+				if pid == "" || pid == "0" {
+					oldPath = normalizeCloudPath(path.Join("/", item.FileName), isDir)
+				} else if pNode := lookupNode(pid); pNode != nil && pNode.CloudPath != "" {
+					oldPath = normalizeCloudPath(path.Join(pNode.CloudPath, item.FileName), isDir)
 				}
 			}
 			if isDir {
@@ -854,48 +977,17 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 		}
 	}
 
-	// 汇总本轮及续传上下文中的最大事件时间戳与同秒边界事件 ID
+	// 汇总本轮（含续传合并后的完整批次）最大事件时间戳与同秒边界事件 ID
 	effectiveMaxTS := maxTS
 	var boundaryIDs []string
 	if maxTS > 0 {
-		for _, item := range collected {
+		for _, item := range ordered {
 			if item.UpdateTime == maxTS {
 				if eid := item.ID.String(); eid != "" {
 					boundaryIDs = append(boundaryIDs, eid)
 				}
 			}
 		}
-	}
-	if resuming {
-		if resumeMaxTS > effectiveMaxTS {
-			effectiveMaxTS = resumeMaxTS
-			boundaryIDs = resumeBoundaryIDs
-		} else if resumeMaxTS == effectiveMaxTS && len(resumeBoundaryIDs) > 0 {
-			boundaryIDs = append(boundaryIDs, resumeBoundaryIDs...)
-		}
-	}
-
-	// BUG-186：达到分页上限发生截断时，绝不得将游标超前推进到最新时间戳（会永久跳过未拉取的旧事件）；
-	// 保持旧游标并记录续传 offset，待后续轮次补齐至 cursor 边界后再推进游标。
-	if truncated {
-		s.seenMu.Lock()
-		s.pendingTruncated = true
-		s.pendingCursor = cursor
-		s.pendingOffset = offset
-		s.pendingDateFilter = dateFilter
-		s.pendingMaxTS = effectiveMaxTS
-		s.pendingBoundaryIDs = append([]string(nil), boundaryIDs...)
-		s.seenMu.Unlock()
-		if logger := s.activeLogger(); logger != nil {
-			logger.WarnContext(ctx, "115 LifeEvent 同步达到分页上限发生截断，保持旧游标等待下轮续传补齐",
-				"cursor", cursor, "next_offset", offset, "collected", len(collected), "max_ts", effectiveMaxTS)
-		}
-		return &SyncResult{
-			Mode:      "life_event",
-			Cursor:    cursor,
-			HealedCID: healed,
-			Changes:   changes,
-		}, nil
 	}
 
 	// 已完整消费到游标边界，清空续传状态
@@ -904,8 +996,8 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 	s.pendingCursor = 0
 	s.pendingOffset = 0
 	s.pendingDateFilter = ""
-	s.pendingMaxTS = 0
-	s.pendingBoundaryIDs = nil
+	s.pendingCapturedMaxTS = 0
+	s.pendingEvents = nil
 	s.seenMu.Unlock()
 
 	// 记录 effectiveMaxTS 同秒内已消费事件 ID，防止下一轮重复处理同秒事件
@@ -913,11 +1005,37 @@ func (s *TreeSynchronizer) syncViaLifeEvent(ctx context.Context, ck *CookieCrede
 		s.recordSeenAtCursor(effectiveMaxTS, boundaryIDs)
 	}
 
-	// 若长时间无新事件，安全推进游标至 now-60（留出 60s 服务端写入/时钟余量），避免闲置多天后误触断层自愈
-	if effectiveMaxTS == 0 {
-		effectiveMaxTS = now
-	} else if safeAdvance := now - 60; safeAdvance > effectiveMaxTS {
-		effectiveMaxTS = safeAdvance
+	// 跨午夜与同日续传安全护栏（B-04 / LOOP8-01）：
+	// 1. 若本次查询携带的 dateFilter 是过去的某一天（如 23:59 截断后在次日 00:02 完成续传），
+	//    本次结果仅覆盖 dateFilter 当天而未包含次日 00:00:00 起的新事件，严禁将游标推进至 now-60 越过午夜丢失当日事件！
+	// 2. 若本轮是分页截断续传追平（resuming == true），本轮仅从 pendingOffset 向旧事件翻页而未重拉 offset=0 顶部区间，
+	//    Round 1 开始到本轮结束之间到达的新事件尚未消费，同样严禁用 now-60 越过已捕获顶部上限 effectiveMaxTS / capturedMaxTS，
+	//    仅推进至实际已消费的 effectiveMaxTS（保留同秒 boundaryIDs 去重），让下一轮从 offset=0 自然补拉截断期间新增事件。
+	crossedMidnightFiltered := dateFilter != "" && dateFilter != nowDay
+	if crossedMidnightFiltered {
+		if dayStart, perr := time.ParseInLocation("2006-01-02", dateFilter, cloud115CST); perr == nil {
+			dayEndInclusive := dayStart.Add(24*time.Hour).Unix() - 1
+			if effectiveMaxTS > dayEndInclusive {
+				effectiveMaxTS = dayEndInclusive
+			}
+		}
+		if effectiveMaxTS <= 0 {
+			effectiveMaxTS = cursor
+		}
+	} else if resuming {
+		if capturedMaxTS > 0 && effectiveMaxTS > capturedMaxTS {
+			effectiveMaxTS = capturedMaxTS
+		}
+		if effectiveMaxTS <= 0 {
+			effectiveMaxTS = cursor
+		}
+	} else {
+		// 非续传且未跨午夜（或已做跨日无 dateFilter 查询）：安全推进游标至 now-60（留出 60s 服务端写入/时钟余量），避免闲置多天后误触断层自愈
+		if effectiveMaxTS == 0 {
+			effectiveMaxTS = now
+		} else if safeAdvance := now - 60; safeAdvance > effectiveMaxTS {
+			effectiveMaxTS = safeAdvance
+		}
 	}
 	if err := store.SetCursor(ctx, slug, effectiveMaxTS); err != nil {
 		return nil, fmt.Errorf("%w: 更新云盘同步游标失败: %w", errTreeStorePersist, err)
@@ -973,11 +1091,26 @@ func (s *TreeSynchronizer) resolveParentPathWithHeal(ctx context.Context, pid st
 }
 
 // HealSingleCID Layer 3：仅刷新单个受影响 cid 的直属子项，计算与缓存树的差异，绝不触发全盘扫描。
+// 遵循 Fail-Closed 原则：仅当 dirPath 明确为 "/" 时才允许空 CID 回退 "0"；任何子目录缺失 CID 或误传 "0" 一律拒绝中止。
 func (s *TreeSynchronizer) HealSingleCID(ctx context.Context, cid, dirPath string) ([]TreeChangeEvent, error) {
-	if cid == "" {
-		cid = "0"
-	}
 	normDir := normalizeCloudPath(dirPath, true)
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		if normDir != "/" {
+			if logger := s.activeLogger(); logger != nil {
+				logger.ErrorContext(ctx, "115 HealSingleCID 拒绝空 CID 回退根目录 0（防止根目录内容污染子目录缓存与 STRM）",
+					"dir_path", normDir)
+			}
+			return nil, fmt.Errorf("115 目录自愈拒绝空 CID 回退根目录: dir=%s", normDir)
+		}
+		cid = "0"
+	} else if cid == "0" && normDir != "/" {
+		if logger := s.activeLogger(); logger != nil {
+			logger.ErrorContext(ctx, "115 HealSingleCID 拒绝使用根目录 CID 0 同步子目录",
+				"dir_path", normDir, "cid", cid)
+		}
+		return nil, fmt.Errorf("115 目录自愈拒绝将根目录 CID(0) 映射到子目录: dir=%s", normDir)
+	}
 	slug := s.client.cfg.StorageSlug
 	store := s.client.treeStore
 
@@ -1269,22 +1402,17 @@ func renameTreeSubtree(ctx context.Context, store CloudTreeStore, slug, fid, old
 func (s *TreeSynchronizer) syncViaOpenAPIPoll(ctx context.Context) (*SyncResult, error) {
 	var allChanges []TreeChangeEvent
 	for _, root := range s.WatchRoots() {
-		cid := strings.TrimSpace(root.CID)
-		if cid == "" && strings.TrimSpace(root.CloudPath) != "" && root.CloudPath != "/" {
-			if item, ierr := s.client.GetItemStrict(ctx, root.CloudPath); ierr == nil && item != nil && item.FileID != "" {
-				cid = item.FileID
-			}
+		cid, normDir, rerr := s.resolveWatchRootCID(ctx, root)
+		if rerr != nil {
+			return nil, rerr
 		}
-		if cid == "" {
-			cid = "0"
-		}
-		evs, err := s.HealSingleCID(ctx, cid, root.CloudPath)
+		evs, err := s.HealSingleCID(ctx, cid, normDir)
 		if err != nil {
 			return nil, err
 		}
 		allChanges = append(allChanges, evs...)
 	}
-	now := time.Now().Unix()
+	now := s.nowTime().Unix()
 	if err := s.client.treeStore.SetCursor(ctx, s.client.cfg.StorageSlug, now); err != nil {
 		return nil, fmt.Errorf("%w: 更新 OpenAPI 巡检游标失败: %w", errTreeStorePersist, err)
 	}

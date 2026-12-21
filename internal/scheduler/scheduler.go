@@ -336,13 +336,17 @@ func (s *Scheduler) Unregister(jobID string) bool {
 
 // UpdateJobTrigger 热更新已注册定时任务的触发器或将其置为禁用（trig == nil 时仅允许手动触发）。
 func (s *Scheduler) UpdateJobTrigger(jobID string, trig Trigger) bool {
+	var nextRun time.Time
+	if trig != nil {
+		nextRun = trig.Next(s.now())
+	}
 	s.mu.Lock()
 	entry, ok := s.jobs[jobID]
 	if ok {
 		if trig != nil {
 			entry.defaultTrigger = trig
 			entry.trigger = trig
-			entry.nextRun = trig.Next(s.now())
+			entry.nextRun = nextRun
 		} else {
 			if entry.trigger != nil && entry.defaultTrigger == nil {
 				entry.defaultTrigger = entry.trigger

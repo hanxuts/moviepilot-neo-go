@@ -286,22 +286,40 @@ func (c *Client) getItemStrictCookie(ctx context.Context, norm string) (*FileIte
 	if base == "" {
 		base = DefaultWebAPIBaseURL
 	}
-	if err := c.qos.Acquire(ctx, domain.QoSP1Transfer, BucketAPI); err == nil {
-		q := url.Values{}
-		q.Set("file_name", norm)
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/files/getid?"+q.Encode(), nil)
-		if rerr == nil {
-			req.Header.Set("Cookie", ck.Cookie)
-			req.Header.Set("User-Agent", DefaultOpenAPIUA)
-			if resp, derr := c.httpClient.Do(req); derr == nil {
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					var parsed struct {
-						State flexBool   `json:"state"`
-						ID    flexString `json:"id"`
-					}
-					if json.Unmarshal(raw, &parsed) == nil && bool(parsed.State) {
+	if err := c.qos.Acquire(ctx, domain.QoSP1Transfer, BucketAPI); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrStorageQuery, err)
+	}
+	q := url.Values{}
+	q.Set("path", norm)
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/files/getid?"+q.Encode(), nil)
+	if rerr == nil {
+		req.Header.Set("Cookie", ck.Cookie)
+		req.Header.Set("User-Agent", DefaultOpenAPIUA)
+		if resp, derr := c.httpClient.Do(req); derr == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			switch resp.StatusCode {
+			case http.StatusTooManyRequests:
+				c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+				return nil, fmt.Errorf("%w: %w", ErrStorageQuery, ErrCloudGuardTripped)
+			case http.StatusUnauthorized:
+				c.RecordCookieAuthExpired(ctx, "401", "HTTP 401")
+				return nil, fmt.Errorf("%w: %w", ErrStorageQuery, ErrCookieAuthExpired)
+			case http.StatusForbidden:
+				return nil, fmt.Errorf("%w: cloud115 /files/getid HTTP 403", ErrStorageQuery)
+			case http.StatusOK:
+				var parsed struct {
+					State   flexBool   `json:"state"`
+					ID      flexString `json:"id"`
+					ErrNo   flexInt64  `json:"errNo"`
+					Errno   flexInt64  `json:"errno"`
+					Code    flexInt64  `json:"code"`
+					Error   string     `json:"error"`
+					Message string     `json:"message"`
+				}
+				if json.Unmarshal(raw, &parsed) == nil {
+					if bool(parsed.State) {
+						c.RecordCookieAuthSuccess()
 						if id := strings.TrimSpace(parsed.ID.String()); id != "" && id != "0" {
 							item := &FileItem{
 								Storage: c.cfg.StorageSlug,
@@ -313,9 +331,32 @@ func (c *Client) getItemStrictCookie(ctx context.Context, norm string) (*FileIte
 							c.putCachedFolder(item)
 							return item, nil
 						}
+					} else {
+						code := int64(parsed.ErrNo)
+						if code == 0 {
+							code = int64(parsed.Errno)
+						}
+						if code == 0 {
+							code = int64(parsed.Code)
+						}
+						codeStr := ""
+						if code != 0 {
+							codeStr = strconv.FormatInt(code, 10)
+						}
+						msg := firstNonEmptyTip(parsed.Error, parsed.Message, "")
+						if isCookieAuthExpiredCode(codeStr, msg) {
+							c.RecordCookieAuthExpired(ctx, codeStr, msg)
+							return nil, fmt.Errorf("%w: %w (code=%d msg=%s)", ErrStorageQuery, ErrCookieAuthExpired, code, msg)
+						}
+						if isCookieRateLimitCode(codeStr, msg) {
+							c.qos.CoolChannel("cookie:"+ck.ID, c.maxGuardCooldown())
+							return nil, fmt.Errorf("%w: %w", ErrStorageQuery, ErrCloudGuardTripped)
+						}
 					}
 				}
 			}
+		} else if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStorageQuery, ctx.Err())
 		}
 	}
 

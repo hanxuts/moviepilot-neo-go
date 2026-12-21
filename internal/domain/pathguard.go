@@ -55,33 +55,90 @@ func HasDotDotSegment(raw string) bool {
 	return false
 }
 
+const maxSymlinkEvalHops = 40
+
 // EvalNearestExistingSymlinks 解析路径或其最近已存在祖先目录的符号链接真实路径。
+// 遇到悬空符号链接（dangling symlink，指向不存在的目标文件或目录）时，仍沿 os.Readlink 逐跳展开真实目标并拼接剩余后缀；
+// 遇到符号链接循环或不可解析错误时 Fail-Closed 返回 error。
 func EvalNearestExistingSymlinks(clean string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return resolved, nil
+	trimmed := strings.TrimSpace(clean)
+	if trimmed == "" {
+		return "", nil
 	}
-	cur := clean
-	var suffix []string
+	curPath := filepath.Clean(trimmed)
+	if !filepath.IsAbs(curPath) {
+		if resolved, err := filepath.EvalSymlinks(curPath); err == nil {
+			return filepath.Clean(resolved), nil
+		}
+		absPath, err := filepath.Abs(curPath)
+		if err != nil {
+			return "", err
+		}
+		curPath = filepath.Clean(absPath)
+	}
+
+	hops := 0
 	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+		vol := filepath.VolumeName(curPath)
+		rest := strings.TrimPrefix(curPath, vol)
+		sep := string(os.PathSeparator)
+		prefix := vol + sep
+		rawSegs := strings.Split(strings.TrimPrefix(rest, sep), sep)
+		segs := make([]string, 0, len(rawSegs))
+		for _, s := range rawSegs {
+			if s != "" && s != "." {
+				segs = append(segs, s)
+			}
 		}
-		suffix = append([]string{filepath.Base(cur)}, suffix...)
-		if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
-			parts := append([]string{resolvedParent}, suffix...)
-			return filepath.Join(parts...), nil
+
+		resolved := prefix
+		restarted := false
+		for i, seg := range segs {
+			next := filepath.Join(resolved, seg)
+			info, err := os.Lstat(next)
+			if err != nil {
+				if os.IsNotExist(err) {
+					tail := append([]string{resolved}, segs[i:]...)
+					return filepath.Clean(filepath.Join(tail...)), nil
+				}
+				return "", err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				hops++
+				if hops > maxSymlinkEvalHops {
+					return "", fmt.Errorf("符号链接层级过深或存在循环: %s", clean)
+				}
+				target, rerr := os.Readlink(next)
+				if rerr != nil {
+					return "", rerr
+				}
+				var baseTarget string
+				if filepath.IsAbs(target) {
+					baseTarget = filepath.Clean(target)
+				} else {
+					baseTarget = filepath.Clean(filepath.Join(resolved, target))
+				}
+				if i+1 < len(segs) {
+					parts := append([]string{baseTarget}, segs[i+1:]...)
+					curPath = filepath.Clean(filepath.Join(parts...))
+				} else {
+					curPath = baseTarget
+				}
+				restarted = true
+				break
+			}
+			resolved = next
 		}
-		cur = parent
+		if !restarted {
+			return filepath.Clean(resolved), nil
+		}
 	}
-	return clean, nil
 }
 
-// NormalizePathVariants 返回目标路径的绝对 Clean 形式与符号链接解析后的真实路径变体。
-func NormalizePathVariants(raw string) []string {
+func normalizePathVariantsStrict(raw string) ([]string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil
+		return nil, nil
 	}
 	absPath, err := filepath.Abs(trimmed)
 	if err != nil {
@@ -89,12 +146,20 @@ func NormalizePathVariants(raw string) []string {
 	}
 	absClean := filepath.Clean(absPath)
 	out := []string{absClean}
-	if realPath, err := EvalNearestExistingSymlinks(absClean); err == nil {
-		realClean := filepath.Clean(realPath)
-		if realClean != "" && realClean != absClean {
-			out = append(out, realClean)
-		}
+	realPath, rerr := EvalNearestExistingSymlinks(absClean)
+	if rerr != nil {
+		return out, rerr
 	}
+	realClean := filepath.Clean(realPath)
+	if realClean != "" && realClean != absClean {
+		out = append(out, realClean)
+	}
+	return out, nil
+}
+
+// NormalizePathVariants 返回目标路径的绝对 Clean 形式与符号链接解析后的真实路径变体。
+func NormalizePathVariants(raw string) []string {
+	out, _ := normalizePathVariantsStrict(raw)
 	return out
 }
 
@@ -157,7 +222,10 @@ func IsBlockedSensitivePath(p string, opts PathGuardOptions) bool {
 		return true
 	}
 
-	candVariants := NormalizePathVariants(clean)
+	candVariants, verr := normalizePathVariantsStrict(clean)
+	if verr != nil {
+		return true
+	}
 	if isWithinAllowedSubtrees(candVariants, opts.AllowedSubtrees) {
 		return false
 	}
@@ -202,7 +270,10 @@ func IsProtectedOrAncestorPath(rawPath string, opts PathGuardOptions) bool {
 	if IsBlockedSensitivePath(clean, opts) {
 		return true
 	}
-	candVariants := NormalizePathVariants(clean)
+	candVariants, verr := normalizePathVariantsStrict(clean)
+	if verr != nil {
+		return true
+	}
 	if isWithinAllowedSubtrees(candVariants, opts.AllowedSubtrees) {
 		return false
 	}
@@ -260,10 +331,12 @@ func ValidateSafeLocalPath(rawPath string, opts PathGuardOptions) (string, int, 
 			return "", PathStatusForbidden, "无法访问目标路径"
 		}
 	}
-	if realTarget, err := EvalNearestExistingSymlinks(clean); err == nil {
-		if realTarget != "/" && IsBlockedSensitivePath(realTarget, opts) {
-			return "", PathStatusForbidden, "禁止通过符号链接操作敏感路径"
-		}
+	realTarget, err := EvalNearestExistingSymlinks(clean)
+	if err != nil {
+		return "", PathStatusForbidden, "无法解析符号链接目标路径"
+	}
+	if realTarget != "/" && IsBlockedSensitivePath(realTarget, opts) {
+		return "", PathStatusForbidden, "禁止通过符号链接操作敏感路径"
 	}
 	return clean, PathStatusOK, ""
 }
@@ -283,7 +356,7 @@ func ValidatePathStrictlyUnderRoots(targetPath string, allowedRoots ...string) (
 	}
 	realTarget, err := EvalNearestExistingSymlinks(cleanTarget)
 	if err != nil {
-		realTarget = cleanTarget
+		return "", fmt.Errorf("解析目标路径符号链接失败: %w", err)
 	}
 	realTarget = filepath.Clean(realTarget)
 
@@ -299,7 +372,7 @@ func ValidatePathStrictlyUnderRoots(targetPath string, allowedRoots ...string) (
 		}
 		realRoot, rerr := EvalNearestExistingSymlinks(cleanRoot)
 		if rerr != nil {
-			realRoot = cleanRoot
+			continue
 		}
 		realRoot = filepath.Clean(realRoot)
 

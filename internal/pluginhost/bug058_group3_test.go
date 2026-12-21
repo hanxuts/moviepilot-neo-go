@@ -94,6 +94,8 @@ id: AssetSecDemo
 name: AssetSecDemo
 version: 1.0.0
 binary: bin/dummy
+permissions:
+  - ui:esm
 ui:
   mode: esm
   esm_entry: ui/dist/index.mjs
@@ -115,6 +117,9 @@ ui:
 	defer mgr.Shutdown(ctx)
 	if _, err := mgr.Discover(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := mgr.UpdatePluginGrants(ctx, "AssetSecDemo", []string{pluginsdk.PermUIESM}, "admin"); err != nil {
+		t.Fatalf("授予 AssetSecDemo ui:esm 权限失败: %v", err)
 	}
 
 	// HTML 面板需 inline 渲染以支持沙箱 iframe，但 CSP 严格不含 allow-same-origin，防止直接新标签访问触发主站同源 XSS

@@ -212,19 +212,15 @@ func (s *Server) NotifyToolsListChanged() {
 	const frame = `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
 
 	s.notifyMu.RLock()
-	subs := make([]chan string, 0, len(s.notifySubs))
 	for ch := range s.notifySubs {
-		subs = append(subs, ch)
-	}
-	hooks := append([]func(string){}, s.notifyHooks...)
-	s.notifyMu.RUnlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- frame:
 		default:
 		}
 	}
+	hooks := append([]func(string){}, s.notifyHooks...)
+	s.notifyMu.RUnlock()
+
 	for _, fn := range hooks {
 		fn(frame)
 	}
@@ -538,7 +534,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params map[string]any, pri
 		return nil, err
 	}
 
-	text, err := tool.handler(ctx, args, principal)
+	text, err := tool.handler(ContextWithPrincipal(ctx, principal), args, principal)
 	if err != nil {
 		if errors.Is(err, ErrInvalidArgument) || errors.Is(err, ErrPermissionDenied) {
 			return nil, err
@@ -654,7 +650,7 @@ func (s *Server) handleRESTToolCall(w http.ResponseWriter, r *http.Request, prin
 	if req.Arguments == nil {
 		req.Arguments = map[string]any{}
 	}
-	text, err := tool.handler(r.Context(), req.Arguments, principal)
+	text, err := tool.handler(ContextWithPrincipal(r.Context(), principal), req.Arguments, principal)
 	if err != nil {
 		if errors.Is(err, ErrPermissionDenied) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"detail": err.Error()})

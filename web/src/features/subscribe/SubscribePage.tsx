@@ -70,6 +70,7 @@ import {
   useSearchShortcut,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateDownloadQueries, invalidateSubscribeQueries } from '@/lib/api/queryInvalidation'
 import type { MediaItem, SubscribeCalendarItem, SubscribeItem, SubscribeSearchStatusesResponse } from '@/lib/api/types'
 import { formatEpisodeNumbersRange } from '@/lib/formatEpisodes'
 import { useAuthStore } from '@/stores/authStore'
@@ -518,10 +519,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
       } else {
         toast.success(res?.message || '已触发全量订阅状态刷新')
       }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['subscribe', 'list'] }),
-        queryClient.invalidateQueries({ queryKey: ['subscribe', 'calendar'] }),
-      ])
+      await invalidateSubscribeQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '刷新请求失败'),
   })
@@ -541,7 +539,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
       }
       const nextState = getNextToggleState(sub.state)
       toast.success(nextState === 'S' ? `已暂停订阅：${sub.name}` : `已恢复订阅：${sub.name}`)
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '切换失败'),
   })
@@ -609,7 +607,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         return
       }
       toast.success(res?.message || '订阅进度重算完成')
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '重算进度失败'),
   })
@@ -623,7 +621,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         return
       }
       toast.success(res?.message || '已清空订阅进度')
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '清空进度失败'),
   })
@@ -652,7 +650,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         return
       }
       toast.success('已删除订阅')
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '删除失败'),
   })
@@ -674,7 +672,8 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         return
       }
       toast.success(`已强制放行下载：${vars.candidate.title}`)
-      void queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+      void invalidateSubscribeQueries(queryClient)
+      void invalidateDownloadQueries(queryClient)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '强制放行失败'),
     onSettled: () => setReleasingCandId(null),
@@ -955,7 +954,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         toast.success(`已批量${actionLabel} ${okCount} 项订阅`)
       }
       if (okCount > 0) {
-        await queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+        await invalidateSubscribeQueries(queryClient)
         if (failCount === 0) setSelectedIds([])
       }
     } finally {
@@ -995,7 +994,7 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         toast.success(`已批量删除 ${okCount} 项订阅`)
       }
       if (okCount > 0) {
-        await queryClient.invalidateQueries({ queryKey: ['subscribe'] })
+        await invalidateSubscribeQueries(queryClient)
         if (failCount === 0) exitBatchMode()
       }
     } finally {

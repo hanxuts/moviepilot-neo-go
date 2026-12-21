@@ -39,6 +39,7 @@ type MediaServerPresenceResult struct {
 }
 
 // QueryMediaServerPresence 从本地 mediaserveritem 表高速检索某作品（电影/剧集季集）的存在快照。
+// 可选传入 servers 按媒体服务器实例名筛选（为空则查询全部服务器快照）。
 func (d *DB) QueryMediaServerPresence(
 	ctx context.Context,
 	mtype domain.MediaType,
@@ -46,6 +47,7 @@ func (d *DB) QueryMediaServerPresence(
 	imdbID string,
 	title string,
 	year string,
+	servers ...string,
 ) (MediaServerPresenceResult, error) {
 	out := MediaServerPresenceResult{SeasonEpisodes: make(map[int][]int)}
 	if d == nil {
@@ -59,9 +61,36 @@ func (d *DB) QueryMediaServerPresence(
 		typeCond = `item_type IN ('电影','Movie','movie')`
 	}
 
+	var (
+		serverCond string
+		serverArgs []any
+	)
+	if len(servers) > 0 {
+		seenSrv := make(map[string]struct{}, len(servers))
+		placeholders := make([]string, 0, len(servers))
+		for _, srv := range servers {
+			name := strings.TrimSpace(srv)
+			if name == "" {
+				continue
+			}
+			if _, dup := seenSrv[name]; dup {
+				continue
+			}
+			seenSrv[name] = struct{}{}
+			placeholders = append(placeholders, "?")
+			serverArgs = append(serverArgs, name)
+		}
+		if len(placeholders) > 0 {
+			serverCond = ` AND server IN (` + strings.Join(placeholders, ",") + `)`
+		}
+	}
+
 	queryRows := func(where string, args ...any) (bool, error) {
-		q := `SELECT COALESCE(item_type,''), COALESCE(CAST(seasoninfo AS TEXT),'') FROM mediaserveritem WHERE ` + typeCond + ` AND ` + where
-		rows, err := d.Query(ctx, q, args...)
+		q := `SELECT COALESCE(item_type,''), COALESCE(CAST(seasoninfo AS TEXT),'') FROM mediaserveritem WHERE ` + typeCond + serverCond + ` AND ` + where
+		fullArgs := make([]any, 0, len(serverArgs)+len(args))
+		fullArgs = append(fullArgs, serverArgs...)
+		fullArgs = append(fullArgs, args...)
+		rows, err := d.Query(ctx, q, fullArgs...)
 		if err != nil {
 			return false, err
 		}
@@ -367,18 +396,37 @@ func (d *DB) QueryAnySuccessfulTransferPresence(
 }
 
 // QueryVerifiedTransferPresence 不限时间窗查询 transferhistory 中已成功整理入库且目标仍有效的记录
-// （本地目标校验磁盘文件存在，云端目标信任成功记录），用于订阅进度重算。
+// （本地目标校验磁盘文件存在，云端目标信任成功记录；电视剧场景排除衍生变体），用于无实时媒体服务器时的订阅进度重算。
 func (d *DB) QueryVerifiedTransferPresence(
 	ctx context.Context,
 	mtype domain.MediaType,
 	tmdbID int,
+) (MediaServerPresenceResult, error) {
+	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID, true)
+}
+
+// QueryVerifiedLocalTransferPresence 仅查询本地目标磁盘文件仍物理存在的成功整理记录（排除衍生变体），
+// 用于实时媒体服务器在线时的辅助对齐，避免已删除的云盘文件被旧整理历史复活。
+func (d *DB) QueryVerifiedLocalTransferPresence(
+	ctx context.Context,
+	mtype domain.MediaType,
+	tmdbID int,
+) (MediaServerPresenceResult, error) {
+	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID, false)
+}
+
+func (d *DB) queryVerifiedTransferPresence(
+	ctx context.Context,
+	mtype domain.MediaType,
+	tmdbID int,
+	includeCloud bool,
 ) (MediaServerPresenceResult, error) {
 	out := MediaServerPresenceResult{SeasonEpisodes: make(map[int][]int)}
 	if d == nil || tmdbID <= 0 {
 		return out, nil
 	}
 	typeCond, typeArgs := mediaTypeSQLCondition("type", mtype)
-	q := `SELECT COALESCE(seasons,''), COALESCE(episodes,''), COALESCE(dest_storage,'local'), COALESCE(dest,'')
+	q := `SELECT COALESCE(seasons,''), COALESCE(episodes,''), COALESCE(dest_storage,'local'), COALESCE(dest,''), COALESCE(src,'')
 		FROM transferhistory
 		WHERE status = ? AND tmdbid = ? AND ` + typeCond
 	queryArgs := make([]any, 0, 2+len(typeArgs))
@@ -388,34 +436,58 @@ func (d *DB) QueryVerifiedTransferPresence(
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
+	type transferRow struct {
+		sRaw, eRaw, destStorage, destPath, srcPath string
+	}
+	var scanned []transferRow
 	for rows.Next() {
-		var sRaw, eRaw, destStorage, destPath string
-		if serr := rows.Scan(&sRaw, &eRaw, &destStorage, &destPath); serr != nil {
+		var r transferRow
+		if serr := rows.Scan(&r.sRaw, &r.eRaw, &r.destStorage, &r.destPath, &r.srcPath); serr != nil {
 			continue
 		}
-		stor := strings.ToLower(strings.TrimSpace(destStorage))
-		if stor == "" || stor == "local" || stor == "本地" {
-			cleanDest := strings.TrimSpace(destPath)
+		scanned = append(scanned, r)
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return out, rowsErr
+	}
+
+	// 先关闭 DB 游标再执行磁盘 os.Stat，避免在慢速 SMB/NFS/FUSE 挂载上长时间占住 SQLite/PG 连接
+	for _, r := range scanned {
+		stor := strings.ToLower(strings.TrimSpace(r.destStorage))
+		isLocal := stor == "" || stor == "local" || stor == "本地"
+		if isLocal {
+			cleanDest := strings.TrimSpace(r.destPath)
 			if cleanDest == "" {
+				continue
+			}
+			// 实时媒体服在线（!includeCloud）时跳过本地 .strm 占位文件，避免已从云盘/Emby 删片的孤立 .strm 复活旧进度
+			if !includeCloud && strings.HasSuffix(strings.ToLower(cleanDest), ".strm") {
 				continue
 			}
 			if _, statErr := os.Stat(cleanDest); statErr != nil {
 				continue
 			}
+		} else if !includeCloud {
+			continue
 		}
-		out.HasRows = true
 		if mtype == domain.MediaTypeMovie {
+			out.HasRows = true
 			out.MovieExists = true
 			continue
 		}
+		if isTransferDerivativeVariantPath(r.destPath) || isTransferDerivativeVariantPath(r.srcPath) {
+			continue
+		}
+		out.HasRows = true
 		season := 1
-		if sm := reTransferSeasonNum.FindStringSubmatch(sRaw); len(sm) >= 2 {
+		if sm := reTransferSeasonNum.FindStringSubmatch(r.sRaw); len(sm) >= 2 {
 			if v, cerr := strconv.Atoi(sm[1]); cerr == nil && v >= 0 {
 				season = v
 			}
 		}
-		matches := reTransferEpisodeNum.FindAllStringSubmatch(eRaw, -1)
+		matches := reTransferEpisodeNum.FindAllStringSubmatch(r.eRaw, -1)
 		var eps []int
 		for _, em := range matches {
 			startEp, cerr1 := strconv.Atoi(em[1])
@@ -436,7 +508,7 @@ func (d *DB) QueryVerifiedTransferPresence(
 			mergeIntSliceMap(out.SeasonEpisodes, map[int][]int{season: eps})
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // isPGMediaServerTVDBInteger 探测 PostgreSQL 下 mediaserveritem.tvdbid 是否为存量 Python 遗留的整型列。

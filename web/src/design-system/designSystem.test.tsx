@@ -548,4 +548,38 @@ describe('Batch UI 4：Type Scale、4px 栅格、圆角、显式过渡与原语�
     expect(onChange).toHaveBeenCalledWith('u139')
     expect(container.querySelector('.shadow-xs')).toBeNull()
   })
+
+  it('Phase 4/5 终局门禁：工作流内置模板横向步长 >= 380px，且全站源码零残余「右上角」指路文案', async () => {
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const { BUILTIN_WORKFLOW_TEMPLATES } = await import('@/features/workflows/WorkflowTemplateDialog')
+
+    // 1. 校验所有内置模板相邻节点横向步长 >= 380px，避免连线标签与 Handle 重叠
+    expect(BUILTIN_WORKFLOW_TEMPLATES.length).toBeGreaterThan(0)
+    for (const tpl of BUILTIN_WORKFLOW_TEMPLATES) {
+      const xs = tpl.actions.map(a => a.position?.x ?? 0).sort((a, b) => a - b)
+      for (let i = 1; i < xs.length; i += 1) {
+        expect(xs[i] - xs[i - 1], `模板 ${tpl.id} 步长不足`).toBeGreaterThanOrEqual(380)
+      }
+    }
+
+    // 2. 校验全站非测试源码不再出现「点击右上角 / 可在右上角」等指路废话
+    const srcRoot = path.resolve(__dirname, '..')
+    const badCopyHits: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(full)
+        } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name)) {
+          const content = fs.readFileSync(full, 'utf8')
+          if (/(点击|可在)右上角/.test(content)) {
+            badCopyHits.push(path.relative(srcRoot, full))
+          }
+        }
+      }
+    }
+    walk(srcRoot)
+    expect(badCopyHits).toEqual([])
+  })
 })

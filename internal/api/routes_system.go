@@ -265,6 +265,12 @@ func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if rawAPITok, exists := normalizedEnv["API_TOKEN"]; exists && rawAPITok != nil {
+		if _, ok := rawAPITok.(string); !ok {
+			writeDetailError(w, http.StatusBadRequest, "API_TOKEN 必须为字符串类型")
+			return
+		}
+	}
 	if rawGHProxy, exists := normalizedEnv["GITHUB_PROXY"]; exists && rawGHProxy != nil {
 		ghProxyStr, ok := rawGHProxy.(string)
 		if !ok {
@@ -432,7 +438,11 @@ func (s *Server) readSettingValueForPrincipal(ctx context.Context, p *Principal,
 	}
 	var val any
 	fromDB := false
-	if v, ok, err := s.deps.DB.GetConfig(ctx, key); err == nil && ok {
+	if normKey == "API_TOKEN" && s.deps.Config != nil {
+		if envVal, ok := s.deps.Config.GetRuntimeEnv(ctx, "API_TOKEN"); ok {
+			val = envVal
+		}
+	} else if v, ok, err := s.deps.DB.GetConfig(ctx, key); err == nil && ok {
 		val = v
 		fromDB = true
 	} else if envVal, ok := s.deps.Config.GetRuntimeEnv(ctx, key); ok {
@@ -549,6 +559,57 @@ func (s *Server) handleSetSetting(w http.ResponseWriter, r *http.Request) {
 			val = string(bodyBytes)
 		}
 	}
+	// API_TOKEN 统一走 Config.UpdateEnv 单一路径落盘 Env:API_TOKEN 并立即热同步 Bootstrap.SetAPIToken，
+	// 同步覆写历史裸键消除双键阴影，且支持清空撤销（"" / null）与掩码占位符无损跳过。
+	if normKey == "API_TOKEN" {
+		if val != nil {
+			tokStr, ok := val.(string)
+			if !ok {
+				writeDetailError(w, http.StatusBadRequest, "API_TOKEN 必须为字符串类型")
+				return
+			}
+			if config.IsMaskedPlaceholder(tokStr) {
+				writeJSON(w, http.StatusOK, APIResponse{Success: true})
+				return
+			}
+			val = strings.TrimSpace(tokStr)
+		} else {
+			val = ""
+		}
+		if s.deps.Config != nil {
+			if _, blocked, _, err := s.deps.Config.UpdateEnv(ctx, map[string]any{"API_TOKEN": val}); len(blocked) > 0 {
+				writeDetailError(w, http.StatusForbidden, "安全配置项禁止通过接口修改")
+				return
+			} else if err != nil {
+				if s.deps.Logs != nil {
+					s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "保存系统配置失败",
+						"key", key,
+						"actor", actorFromContext(ctx),
+						"error", err.Error(),
+					)
+				}
+				writeDetailError(w, http.StatusInternalServerError, "写入系统配置失败")
+				return
+			}
+		} else {
+			if err := s.deps.DB.SetConfig(ctx, config.EnvConfigKeyPrefix+"API_TOKEN", val); err != nil {
+				writeDetailError(w, http.StatusInternalServerError, "写入系统配置失败")
+				return
+			}
+		}
+		s.invokeOnConfigSaved(ctx, "API_TOKEN")
+		if s.deps.Bus != nil {
+			s.deps.Bus.Publish(ctx, domain.EventConfigUpdated, map[string]any{"key": "API_TOKEN"})
+		}
+		if s.deps.Logs != nil {
+			s.deps.Logs.Logger(domain.ScopeSystem).InfoContext(ctx, "已保存系统配置",
+				"key", "API_TOKEN",
+				"actor", actorFromContext(ctx),
+			)
+		}
+		writeJSON(w, http.StatusOK, APIResponse{Success: true})
+		return
+	}
 	// 严格校验关键结构化配置（过滤规则组、自定义规则、场景规则组列表、电影/剧集重命名模板）与订阅自动填充配置
 	if status, errMsg := s.validateSystemSettingValue(ctx, key, trimmedBody, jsonParsed, val); errMsg != "" {
 		if s.deps.Logs != nil {
@@ -640,18 +701,17 @@ func validateRenameFormatTemplate(rawTpl string, isTV bool) string {
 	s1 := 1
 	e1 := 1
 	mtype := domain.MediaTypeMovie
+	orgStr := "Fight.Club.1999.1080p.BluRay.x265-WiKi.mkv"
 	if isTV {
 		mtype = domain.MediaTypeTV
+		orgStr = "Fight.Club.S01E01.1999.1080p.BluRay.x265-WiKi.mkv"
 	}
 	samplePM := &domain.ParsedMedia{
+		OrgString:      orgStr,
 		Title:          "Fight Club",
 		ENName:         "Fight Club",
 		Year:           "1999",
 		Type:           mtype,
-		BeginSeason:    &s1,
-		BeginEpisode:   &e1,
-		TotalEpisode:   12,
-		SeasonEpisode:  "S01E01",
 		ResourcePix:    "1080p",
 		ResourceType:   "BluRay",
 		VideoEncode:    "H.265",
@@ -671,7 +731,13 @@ func validateRenameFormatTemplate(rawTpl string, isTV bool) string {
 		TMDBID:        550,
 		IMDBID:        "tt0137523",
 		Type:          mtype,
-		Season:        &s1,
+	}
+	if isTV {
+		samplePM.BeginSeason = &s1
+		samplePM.BeginEpisode = &e1
+		samplePM.TotalEpisode = 12
+		samplePM.SeasonEpisode = "S01E01"
+		sampleMedia.Season = &s1
 	}
 	ctxMap := metainfo.BuildRenameContext(samplePM, sampleMedia, ".mkv")
 	if _, err := metainfo.RenderRenamePath(trimmed, ctxMap, ""); err != nil {
@@ -686,8 +752,11 @@ func (s *Server) validateSystemSettingValue(ctx context.Context, key string, raw
 	}
 	upperKey := normalizeSettingKey(key)
 	if val == nil {
-		// 清空 CustomFilterRules（传 null）同样需要校验规则组反向引用，禁止孤儿引用破坏运行态过滤
-		if upperKey == "CUSTOMFILTERRULES" {
+		switch upperKey {
+		case "DIRECTORIES", "DOWNLOADERS", "MEDIASERVERS", "STORAGES", "NOTIFICATIONS":
+			return http.StatusBadRequest, key + " 不能为 null，必须是 JSON 对象数组（清空请显式传入 []）"
+		case "CUSTOMFILTERRULES":
+			// 清空 CustomFilterRules（传 null）同样需要校验规则组反向引用，禁止孤儿引用破坏运行态过滤
 			if conflictMsg := s.checkCustomFilterRuleReferences(ctx, nil); conflictMsg != "" {
 				return http.StatusConflict, conflictMsg
 			}
@@ -696,6 +765,19 @@ func (s *Server) validateSystemSettingValue(ctx context.Context, key string, raw
 	}
 
 	switch upperKey {
+	case "DIRECTORIES", "DOWNLOADERS", "MEDIASERVERS", "STORAGES", "NOTIFICATIONS":
+		if !jsonParsed {
+			return http.StatusBadRequest, key + " 必须是合法的 JSON 数组"
+		}
+		arr, ok := val.([]any)
+		if !ok {
+			return http.StatusBadRequest, key + " 必须是 JSON 数组格式"
+		}
+		for idx, item := range arr {
+			if _, ok := item.(map[string]any); !ok {
+				return http.StatusBadRequest, fmt.Sprintf("%s 第 %d 项必须是对象", key, idx+1)
+			}
+		}
 	case "STRUCTUREDFILTERPROFILES":
 		if !jsonParsed {
 			return http.StatusBadRequest, "StructuredFilterProfiles 必须是合法的 JSON 数组"

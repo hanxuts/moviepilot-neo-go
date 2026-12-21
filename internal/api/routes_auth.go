@@ -79,17 +79,19 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type loginAccessTokenRequest struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	OTPPassword string `json:"otp_password,omitempty"`
+}
+
 func (s *Server) handleLoginAccessToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var username, password, otpPassword string
 
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
-		var body struct {
-			Username    string `json:"username"`
-			Password    string `json:"password"`
-			OTPPassword string `json:"otp_password"`
-		}
+		var body loginAccessTokenRequest
 		if err := decodeJSONBody(r, &body); err != nil {
 			writeDetailError(w, http.StatusBadRequest, "无效的登录请求体")
 			return

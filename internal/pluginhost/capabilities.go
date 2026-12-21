@@ -2,6 +2,7 @@ package pluginhost
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -74,6 +75,22 @@ type SubscribeControlGateway interface {
 // MediaLibraryExistsGateway 提供媒体库存在性检查能力（复用宿主 LibraryChecker 与 mediaserveritem 索引）。
 type MediaLibraryExistsGateway interface {
 	CheckMediaLibraryExists(ctx context.Context, req pluginsdk.MediaLibraryExistsRequest) (*pluginsdk.MediaLibraryExistsResponse, error)
+}
+
+// ErrLibraryPolicyDenied 表示插件媒体库或封面解析请求触发宿主安全策略拦截（如 SSRF/非法外链/越权路径）。
+var ErrLibraryPolicyDenied = errors.New("媒体库安全策略拒绝访问")
+
+// LibraryRequestContext 携带单次媒体库只读能力桥调用的实时插件身份与实时授权目录边界。
+type LibraryRequestContext struct {
+	PluginID    string
+	AllowedDirs []pluginsdk.DirectoryMapping
+}
+
+// LibraryGateway 提供轻量只读媒体库聚合分页、授权文件目标查询与沙箱安全封面 URL 解析能力。
+type LibraryGateway interface {
+	ListLibraryMedia(ctx context.Context, rctx LibraryRequestContext, query pluginsdk.LibraryMediaQuery) (*pluginsdk.LibraryMediaPage, error)
+	ListLibraryTargets(ctx context.Context, rctx LibraryRequestContext, query pluginsdk.LibraryTargetQuery) (*pluginsdk.LibraryTargetPage, error)
+	ResolveLibraryArtwork(ctx context.Context, rctx LibraryRequestContext, req pluginsdk.ResolveLibraryArtworkRequest) (*pluginsdk.ResolveLibraryArtworkResponse, error)
 }
 
 // MetadataOptionsGateway 提供宿主只读下拉选项（过滤规则组、下载器、存储、代理开关，零凭据）。
@@ -213,8 +230,12 @@ type SiteFetchProfile struct {
 	Name     string
 	Domain   string
 	URL      string
+	APIURL   string // 站点可信 API 基址（仅 target=api 时生效）
+	Schema   string // 站点协议架构标识（如 SunnyPT / MTorrent / NexusPhp）
 	UA       string
 	Cookie   string
+	APIKey   string
+	Token    string
 	Proxy    bool
 	ProxyURL string
 	Timeout  int
@@ -381,6 +402,7 @@ type Capabilities struct {
 	MetadataOptions    MetadataOptionsGateway
 	MediaSearch        MediaSearchGateway
 	LibraryExists      MediaLibraryExistsGateway
+	Library            LibraryGateway
 	NetFetch           NetFetchGateway
 	Sites              SiteGateway
 	WorkflowRefs       WorkflowRefFinder

@@ -961,6 +961,83 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(await screen.findByText(/已登录 \(网页端 \/ 电视端\)/)).toBeTruthy()
   })
 
+  it('Issue #186: Cloud115QrPanel 手动填写模式支持按当前槽位删除已导入 Cookie 并清空输入框与状态', async () => {
+    const savedWebCookie = 'UID=123456_A1_1700000000; CID=test_cid_placeholder; SEID=test_seid_placeholder'
+    let currentCookies: Record<string, string> = { web: savedWebCookie }
+
+    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
+      if (url === 'cloud/guard') {
+        const hasCookie = Object.keys(currentCookies).length > 0
+        return {
+          has_openapi: false,
+          has_cookie: hasCookie,
+        }
+      }
+      if (url === 'system/setting/Cloud115Credentials?reveal=all') {
+        return {
+          success: true,
+          data: {
+            value: {
+              openapi: {},
+              cookies: currentCookies,
+            },
+          },
+        }
+      }
+      return { success: true, data: {} }
+    }) as any)
+
+    const delSpy = vi.spyOn(api, 'delete').mockImplementation((async (url: string, opts?: any) => {
+      if (url === 'cloud/auth/cookie') {
+        const app = opts?.params?.app
+        if (app) {
+          const next = { ...currentCookies }
+          delete next[app]
+          currentCookies = next
+        } else {
+          currentCookies = {}
+        }
+        const remaining = Object.keys(currentCookies)
+        return {
+          success: true,
+          message: `已删除 115 (${app || 'all'}) Cookie 凭证`,
+          data: {
+            app: app || 'all',
+            removed_apps: app ? [app] : ['web'],
+            remaining_apps: remaining,
+            has_cookie: remaining.length > 0,
+          },
+        }
+      }
+      return { success: true }
+    }) as any)
+
+    const onCookieDeleted = vi.fn()
+    render(<Cloud115QrPanel defaultMode="cookie" onCookieDeleted={onCookieDeleted} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: '手动填写' }))
+    const textarea = (await screen.findByLabelText('115 Cookie 明文')) as HTMLTextAreaElement
+    await waitFor(() => {
+      expect(textarea.value).toBe(savedWebCookie)
+    })
+
+    // 点击「删除 Cookie」-> 内联确认「确认删除」
+    fireEvent.click(screen.getByRole('button', { name: /删除 Cookie/ }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+
+    await waitFor(() => {
+      expect(delSpy).toHaveBeenCalledWith('cloud/auth/cookie', { params: { app: 'web' } })
+    })
+    await waitFor(() => {
+      expect(onCookieDeleted).toHaveBeenCalledWith({ app: 'web', remainingApps: [] })
+    })
+    await waitFor(() => {
+      expect(textarea.value).toBe('')
+    })
+    expect(await screen.findByText(/Cookie：未登录/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /删除 Cookie/ })).toBeNull()
+  })
+
   it('SubscribeSeasonDialog 选中/取消季度时三态模式栏常驻渲染避免高度跳动', async () => {
     vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
       if (url.startsWith('tmdb/seasons/')) {
@@ -2780,5 +2857,123 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     fireEvent.keyDown(toolsBtn, { key: 'Enter' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /导入规则/ }))
     expect(await screen.findByText('支持 Base64 分享码与 JSON 导入导出')).toBeTruthy()
+  })
+
+  it('LOOP5-02: handleSaveMediaServer 主列表保存成功但联动项保存失败时立即同步本地列表，下次保存不丢失已存实例', async () => {
+    mockSettingsApi()
+    const errSpy = vi.spyOn(toast, 'error')
+    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (url: string) => {
+      if (url === 'cloud/sync-delete/config') {
+        return { success: false, message: '同步删除配置写入失败' }
+      }
+      return { success: true }
+    }) as any)
+
+    renderSettings('/settings?tab=system')
+    await screen.findByText('Emby 主库')
+
+    // 新增一台 Emby 实例并修改同步删除开关触发联动保存
+    fireEvent.click(screen.getByRole('button', { name: /添加媒体服务器/ }))
+    await screen.findByRole('heading', { name: '添加媒体服务器' })
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: 'Emby 备库' } })
+    fireEvent.change(screen.getByLabelText('服务器内网地址'), { target: { value: 'http://10.0.0.8:8096' } })
+    const syncSwitch = await screen.findByRole('switch', { name: '启用 Emby 同步删除' })
+    await waitFor(() => expect(syncSwitch).not.toBeDisabled())
+    fireEvent.click(syncSwitch)
+    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
+
+    // 主保存成功但联动失败：提示部分失败，且本地已立即渲染新保存的「Emby 备库」
+    await waitFor(() => {
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('媒体服务器 Emby 备库 已保存'))
+    })
+    expect(await screen.findByText('Emby 备库')).toBeTruthy()
+
+    // 关闭弹窗后修改原「Plex 影库」并保存，校验提交列表仍完整保留「Emby 备库」
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    const leaveBtn = screen.queryByRole('button', { name: /放弃/ })
+    if (leaveBtn) fireEvent.click(leaveBtn)
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: '添加媒体服务器' })).toBeNull()
+    })
+
+    postSpy.mockClear()
+    fireEvent.click(screen.getByText('Plex 影库'))
+    await screen.findByText(/编辑媒体服务器 · Plex 影库/)
+    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
+
+    await waitFor(() => {
+      const msCalls = postSpy.mock.calls.filter(([u]) => u === 'system/setting/MediaServers')
+      expect(msCalls.length).toBeGreaterThanOrEqual(1)
+      const submitted = msCalls[msCalls.length - 1][1] as Array<{ name: string }>
+      expect(submitted.map(s => s.name)).toEqual(expect.arrayContaining(['Emby 主库', 'Plex 影库', 'Emby 备库']))
+    })
+  })
+
+  it('LOOP10-09: MediaServerModal 在 GET cloud/sync-delete/config 失败时禁用同步删除区块、展示重试且禁止默认值覆写后端', async () => {
+    let failSyncDelete = true
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
+    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
+      if (url === 'cloud/sync-delete/config') {
+        if (failSyncDelete) {
+          throw new Error('后端服务暂时不可用 (500)')
+        }
+        return {
+          success: true,
+          data: { enabled: true, mode: 'auto_strm' },
+        }
+      }
+      if (url === 'system/setting/MediaServers') {
+        return {
+          data: {
+            value: [
+              {
+                name: 'Emby 主库',
+                type: 'emby',
+                enabled: true,
+                config: { host: 'http://10.0.0.5:8096', apikey: 'em******99' },
+              },
+            ],
+          },
+        }
+      }
+      if (url === 'system/env') return { data: {} }
+      return { data: { value: [] } }
+    }) as any)
+
+    renderSettings('/settings?tab=system')
+    fireEvent.click(await screen.findByText('Emby 主库'))
+    await screen.findByText(/编辑媒体服务器 · Emby 主库/)
+
+    // 失败时显式展示告警与重试按钮，同步删除开关和策略按钮均禁用
+    expect(await screen.findByText(/同步删除配置加载失败/)).toBeTruthy()
+    const syncSwitch = screen.getByRole('switch', { name: '启用 Emby 同步删除' })
+    expect(syncSwitch).toBeDisabled()
+    expect(screen.getByRole('button', { name: /自动同步删 STRM 与云端/ })).toBeDisabled()
+
+    // 即使编辑实例地址并保存，也只提交 MediaServers 主配置，绝不调用 POST cloud/sync-delete/config
+    fireEvent.change(screen.getByLabelText('服务器内网地址'), { target: { value: 'http://10.0.0.9:8096' } })
+    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        'system/setting/MediaServers',
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'Emby 主库',
+            config: expect.objectContaining({ host: 'http://10.0.0.9:8096' }),
+          }),
+        ]),
+      )
+    })
+    expect(postSpy).not.toHaveBeenCalledWith('cloud/sync-delete/config', expect.anything())
+
+    // 重新打开弹窗并点击重试加载恢复成功，开关解锁并回显后端原值 auto_strm
+    failSyncDelete = false
+    fireEvent.click(await screen.findByText('Emby 主库'))
+    await screen.findByText(/编辑媒体服务器 · Emby 主库/)
+    const retryBtn = screen.queryByRole('button', { name: '重试加载' })
+    if (retryBtn) fireEvent.click(retryBtn)
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '启用 Emby 同步删除' })).not.toBeDisabled()
+    })
   })
 })

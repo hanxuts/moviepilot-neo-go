@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -48,6 +49,14 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 		return nil, &siteFetchError{status: http.StatusBadRequest, msg: fmt.Sprintf("仅支持 GET/POST 方法，拒绝 %s", method)}
 	}
 
+	targetMode := strings.ToLower(strings.TrimSpace(req.Target))
+	if targetMode == "" {
+		targetMode = pluginsdk.SiteFetchTargetWeb
+	}
+	if targetMode != pluginsdk.SiteFetchTargetWeb && targetMode != pluginsdk.SiteFetchTargetAPI {
+		return nil, &siteFetchError{status: http.StatusBadRequest, msg: fmt.Sprintf("仅支持 web/api 目标通道，拒绝 %q", req.Target)}
+	}
+
 	profile, err := provider.GetSiteFetchProfile(ctx, req.SiteID)
 	if err != nil {
 		return nil, &siteFetchError{status: http.StatusInternalServerError, msg: fmt.Sprintf("查询站点配置失败: %v", err)}
@@ -56,7 +65,16 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 		return nil, &siteFetchError{status: http.StatusNotFound, msg: fmt.Sprintf("站点 %d 不存在", req.SiteID)}
 	}
 
-	baseParsed, targetParsed, err := resolveAndValidateSiteURL(ctx, profile, req.URL)
+	var apiAuthHeader, apiAuthValue string
+	if targetMode == pluginsdk.SiteFetchTargetAPI {
+		var ok bool
+		apiAuthHeader, apiAuthValue, ok = resolveSiteAPIAuth(profile)
+		if !ok {
+			return nil, &siteFetchError{status: http.StatusBadRequest, msg: "站点未配置 API Key，请在站点设置中填写"}
+		}
+	}
+
+	baseParsed, targetParsed, apiPathPrefix, err := resolveAndValidateSiteURL(ctx, profile, targetMode, req.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +95,8 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 		ua = defaultSiteFetchUA
 	}
 
+	cookie := strings.TrimSpace(profile.Cookie)
+
 	checkRedirect := func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("超过最大允许重定向次数 (5)")
@@ -84,16 +104,34 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 		if err := validateSameSiteTarget(baseParsed, r.URL); err != nil {
 			return err
 		}
+		if targetMode == pluginsdk.SiteFetchTargetAPI {
+			if err := rejectSuspiciousAPIPath(r.URL.EscapedPath(), r.URL); err != nil {
+				return err
+			}
+			if apiPathPrefix != "" {
+				if err := validateAPIPathPrefix(apiPathPrefix, r.URL); err != nil {
+					return err
+				}
+			}
+		}
 		if !siteFetchAllowLoopbackForTest {
 			if err := validateExternalFetchURL(r.Context(), r.URL.String()); err != nil {
 				return err
 			}
 		}
 		r.Header.Set("User-Agent", ua)
-		if profile.Cookie != "" {
-			r.Header.Set("Cookie", profile.Cookie)
-		} else {
+		if targetMode == pluginsdk.SiteFetchTargetAPI {
 			r.Header.Del("Cookie")
+			r.Header.Del("Authorization")
+			r.Header.Del("X-API-Key")
+			r.Header.Set(apiAuthHeader, apiAuthValue)
+		} else {
+			r.Header.Del("X-API-Key")
+			if cookie != "" {
+				r.Header.Set("Cookie", cookie)
+			} else {
+				r.Header.Del("Cookie")
+			}
 		}
 		return nil
 	}
@@ -112,17 +150,33 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 		return nil, &siteFetchError{status: http.StatusBadRequest, msg: sanitizeSiteFetchErrMsg(err.Error(), profile)}
 	}
 
-	// 允许非敏感自定义请求头，宿主强制覆盖保护 Cookie / User-Agent / Host
+	// 严格过滤自定义请求头：API 通道仅允许白名单非敏感头，Web 通道屏蔽凭据、逐跳与路径/方法覆写头
 	for k, v := range req.Headers {
-		kl := strings.ToLower(strings.TrimSpace(k))
-		if kl == "" || kl == "host" || kl == "content-length" || kl == "cookie" || kl == "user-agent" {
+		tk := strings.TrimSpace(k)
+		kl := strings.ToLower(tk)
+		if tk == "" {
 			continue
 		}
-		hreq.Header.Set(k, v)
+		if targetMode == pluginsdk.SiteFetchTargetAPI {
+			if !isAllowedAPISiteFetchHeader(kl) {
+				continue
+			}
+		} else if isBlockedWebSiteFetchHeader(kl) {
+			continue
+		}
+		hreq.Header.Set(tk, v)
 	}
 	hreq.Header.Set("User-Agent", ua)
-	if profile.Cookie != "" {
-		hreq.Header.Set("Cookie", profile.Cookie)
+	if targetMode == pluginsdk.SiteFetchTargetAPI {
+		if hreq.Header.Get("Accept") == "" {
+			hreq.Header.Set("Accept", "application/json")
+		}
+		hreq.Header.Del("Cookie")
+		hreq.Header.Del("Authorization")
+		hreq.Header.Del("X-API-Key")
+		hreq.Header.Set(apiAuthHeader, apiAuthValue)
+	} else if cookie != "" {
+		hreq.Header.Set("Cookie", cookie)
 	}
 
 	resp, err := cli.Do(hreq)
@@ -169,59 +223,255 @@ func executeSiteFetch(ctx context.Context, provider SiteProfileProvider, req plu
 	}, nil
 }
 
-func resolveAndValidateSiteURL(ctx context.Context, profile *SiteFetchProfile, rawTarget string) (baseParsed *url.URL, targetParsed *url.URL, err error) {
-	baseRaw := strings.TrimSpace(profile.URL)
-	if baseRaw == "" && strings.TrimSpace(profile.Domain) != "" {
-		dom := strings.TrimSpace(profile.Domain)
-		if strings.Contains(dom, "://") {
-			baseRaw = dom
-		} else {
-			baseRaw = "https://" + dom
+func isAllowedAPISiteFetchHeader(kl string) bool {
+	switch kl {
+	case "accept", "accept-language", "content-type", "if-none-match", "if-modified-since", "x-requested-with":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockedWebSiteFetchHeader(kl string) bool {
+	switch kl {
+	case "host", "content-length", "cookie", "cookie2", "user-agent",
+		"authorization", "proxy-authorization", "x-api-key",
+		"connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+		"x-original-url", "x-rewrite-url", "x-forwarded-host", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-prefix", "forwarded",
+		"x-http-method-override", "x-method-override", "x-http-method":
+		return true
+	}
+	return strings.HasPrefix(kl, "x-mp-")
+}
+
+func resolveSiteAPIAuth(profile *SiteFetchProfile) (headerName string, headerValue string, ok bool) {
+	if profile == nil {
+		return "", "", false
+	}
+	apiKey := strings.TrimSpace(profile.APIKey)
+	token := strings.TrimSpace(profile.Token)
+	switch strings.ToLower(strings.TrimSpace(profile.Schema)) {
+	case "sunnypt":
+		// SunnyPT API 严格要求仅使用站点设置的 API Key 通过 X-API-Key 传输，不得混用 JWT/Token 或发送 Authorization。
+		if apiKey == "" {
+			return "", "", false
+		}
+		return "X-API-Key", apiKey, true
+	case "mtorrent", "hddolby":
+		val := apiKey
+		if val == "" {
+			val = token
+		}
+		if val == "" {
+			return "", "", false
+		}
+		return "x-api-key", val, true
+	case "piggo", "unit3d":
+		val := apiKey
+		if val == "" {
+			val = token
+		}
+		if val == "" {
+			return "", "", false
+		}
+		return "Authorization", "Bearer " + val, true
+	case "rousipro", "hdarea", "fluxtorrent", "colapt":
+		val := token
+		if val == "" {
+			val = apiKey
+		}
+		if val == "" {
+			return "", "", false
+		}
+		return "Authorization", "Bearer " + val, true
+	case "gazelle":
+		val := apiKey
+		if val == "" {
+			val = token
+		}
+		if val == "" {
+			return "", "", false
+		}
+		return "Authorization", val, true
+	default:
+		// 仅允许显式声明的 API 协议架构，未知或纯网页站点 Fail-Closed 拒绝
+		return "", "", false
+	}
+}
+
+func resolveAndValidateSiteURL(ctx context.Context, profile *SiteFetchProfile, targetMode string, rawTarget string) (baseParsed *url.URL, targetParsed *url.URL, apiPathPrefix string, err error) {
+	baseRaw := ""
+	if targetMode == pluginsdk.SiteFetchTargetAPI {
+		baseRaw = strings.TrimSpace(profile.APIURL)
+		if baseRaw == "" {
+			return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: "同域校验拦截：该站点未配置可信 API 基址，禁止使用 api 通道"}
+		}
+	} else {
+		baseRaw = strings.TrimSpace(profile.URL)
+		if baseRaw == "" && strings.TrimSpace(profile.Domain) != "" {
+			dom := strings.TrimSpace(profile.Domain)
+			if strings.Contains(dom, "://") {
+				baseRaw = dom
+			} else {
+				baseRaw = "https://" + dom
+			}
 		}
 	}
 	if baseRaw == "" {
-		return nil, nil, &siteFetchError{status: http.StatusBadRequest, msg: "站点未配置有效地址"}
+		return nil, nil, "", &siteFetchError{status: http.StatusBadRequest, msg: "站点未配置有效地址"}
 	}
 
 	baseParsed, err = url.Parse(baseRaw)
 	if err != nil || baseParsed.Hostname() == "" {
-		return nil, nil, &siteFetchError{status: http.StatusBadRequest, msg: "站点主地址配置无效"}
+		return nil, nil, "", &siteFetchError{status: http.StatusBadRequest, msg: "站点主地址配置无效"}
 	}
 	baseScheme := strings.ToLower(strings.TrimSpace(baseParsed.Scheme))
 	if baseScheme != "http" && baseScheme != "https" {
-		return nil, nil, &siteFetchError{status: http.StatusForbidden, msg: fmt.Sprintf("站点主地址协议不受支持: %q", baseParsed.Scheme)}
+		return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: fmt.Sprintf("站点主地址协议不受支持: %q", baseParsed.Scheme)}
+	}
+	if targetMode == pluginsdk.SiteFetchTargetAPI && !siteFetchAllowLoopbackForTest && baseScheme != "https" {
+		return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: "同域校验拦截：API 通道仅允许使用 HTTPS 协议"}
 	}
 	if baseParsed.User != nil {
-		return nil, nil, &siteFetchError{status: http.StatusForbidden, msg: "禁止站点 URL 内嵌用户名/密码凭据"}
+		return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: "禁止站点 URL 内嵌用户名/密码凭据"}
+	}
+
+	if targetMode == pluginsdk.SiteFetchTargetAPI {
+		apiPathPrefix = normalizeAPIPathPrefix(baseParsed.Path)
 	}
 
 	trimmedTarget := strings.TrimSpace(rawTarget)
 	if trimmedTarget == "" {
-		targetParsed = baseParsed
+		cp := *baseParsed
+		targetParsed = &cp
 	} else {
 		parsed, perr := url.Parse(trimmedTarget)
 		if perr != nil {
-			return nil, nil, &siteFetchError{status: http.StatusBadRequest, msg: fmt.Sprintf("无效目标 URL: %v", perr)}
+			return nil, nil, "", &siteFetchError{status: http.StatusBadRequest, msg: fmt.Sprintf("无效目标 URL: %v", perr)}
 		}
 		if parsed.Scheme == "" {
-			if parsed.Host != "" {
-				return nil, nil, &siteFetchError{status: http.StatusForbidden, msg: "禁止使用协议相对 URL 跨站访问"}
+			if parsed.Host != "" || parsed.User != nil || strings.HasPrefix(trimmedTarget, "//") {
+				return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: "禁止使用协议相对 URL 跨站访问"}
 			}
-			targetParsed = baseParsed.ResolveReference(parsed)
+			if targetMode == pluginsdk.SiteFetchTargetAPI {
+				if err := rejectSuspiciousAPIPath(trimmedTarget, parsed); err != nil {
+					return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+				}
+				if apiPathPrefix != "" {
+					relPath := parsed.Path
+					if relPath != "" && !strings.HasPrefix(relPath, "/") {
+						relPath = "/" + relPath
+					}
+					joinedPath := apiPathPrefix
+					if relPath != "" && relPath != "/" {
+						if relPath == apiPathPrefix || strings.HasPrefix(relPath, apiPathPrefix+"/") {
+							joinedPath = relPath
+						} else {
+							joinedPath = apiPathPrefix + "/" + strings.TrimLeft(relPath, "/")
+						}
+					}
+					cp := *baseParsed
+					cp.Path = joinedPath
+					cp.RawPath = ""
+					cp.RawQuery = parsed.RawQuery
+					cp.Fragment = ""
+					targetParsed = &cp
+				} else {
+					targetParsed = baseParsed.ResolveReference(parsed)
+				}
+			} else {
+				targetParsed = baseParsed.ResolveReference(parsed)
+			}
 		} else {
+			if targetMode == pluginsdk.SiteFetchTargetAPI {
+				if err := rejectSuspiciousAPIPath(parsed.EscapedPath(), parsed); err != nil {
+					return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+				}
+			}
 			targetParsed = parsed
 		}
 	}
 
 	if err := validateSameSiteTarget(baseParsed, targetParsed); err != nil {
-		return nil, nil, &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+		return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+	}
+	if targetMode == pluginsdk.SiteFetchTargetAPI {
+		if err := rejectSuspiciousAPIPath(targetParsed.EscapedPath(), targetParsed); err != nil {
+			return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+		}
+		if apiPathPrefix != "" {
+			if err := validateAPIPathPrefix(apiPathPrefix, targetParsed); err != nil {
+				return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+			}
+			targetParsed.Path = path.Clean("/" + targetParsed.Path)
+			targetParsed.RawPath = ""
+		}
 	}
 	if !siteFetchAllowLoopbackForTest {
 		if err := validateExternalFetchURL(ctx, targetParsed.String()); err != nil {
-			return nil, nil, &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
+			return nil, nil, "", &siteFetchError{status: http.StatusForbidden, msg: err.Error()}
 		}
 	}
-	return baseParsed, targetParsed, nil
+	return baseParsed, targetParsed, apiPathPrefix, nil
+}
+
+func normalizeAPIPathPrefix(rawPath string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || p == "/" {
+		return ""
+	}
+	cleaned := path.Clean("/" + p)
+	if cleaned == "/" || cleaned == "." {
+		return ""
+	}
+	return strings.TrimRight(cleaned, "/")
+}
+
+func rejectSuspiciousAPIPath(rawTarget string, parsed *url.URL) error {
+	rawPathPart := rawTarget
+	if idx := strings.IndexAny(rawPathPart, "?#"); idx >= 0 {
+		rawPathPart = rawPathPart[:idx]
+	}
+	rawLower := strings.ToLower(rawPathPart)
+	if strings.Contains(rawLower, "\\") ||
+		strings.Contains(rawLower, ";") ||
+		strings.Contains(rawLower, "//") ||
+		strings.Contains(rawLower, "%2f") ||
+		strings.Contains(rawLower, "%5c") ||
+		strings.Contains(rawLower, "%2e") ||
+		strings.Contains(rawLower, "%3b") ||
+		strings.Contains(rawLower, "%25") ||
+		strings.Contains(rawLower, "%00") {
+		return errors.New("同域校验拦截：API 路径包含禁止的编码、矩阵参数或穿越字符")
+	}
+	if parsed != nil {
+		if strings.Contains(parsed.Path, "//") || strings.Contains(parsed.Path, ";") || strings.Contains(parsed.Path, "\\") {
+			return errors.New("同域校验拦截：API 路径包含禁止的分隔或穿越字符")
+		}
+		for _, seg := range strings.Split(parsed.Path, "/") {
+			if seg == "." || seg == ".." {
+				return errors.New("同域校验拦截：禁止 API 路径穿越")
+			}
+		}
+	}
+	return nil
+}
+
+func validateAPIPathPrefix(apiPathPrefix string, targetParsed *url.URL) error {
+	if apiPathPrefix == "" {
+		return nil
+	}
+	if targetParsed == nil {
+		return errors.New("同域校验拦截：API 目标路径不能为空")
+	}
+	if err := rejectSuspiciousAPIPath(targetParsed.EscapedPath(), targetParsed); err != nil {
+		return err
+	}
+	cleaned := path.Clean("/" + targetParsed.Path)
+	if cleaned != apiPathPrefix && !strings.HasPrefix(cleaned, apiPathPrefix+"/") {
+		return fmt.Errorf("同域校验拦截：目标路径 %q 超出站点 API 前缀 %q 边界", cleaned, apiPathPrefix)
+	}
+	return nil
 }
 
 func validateSameSiteTarget(baseParsed, targetParsed *url.URL) error {
@@ -315,6 +565,7 @@ func isSameSiteOrSSRFError(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "同域校验拦截") ||
+		strings.Contains(msg, "仅允许 http/https 协议") ||
 		strings.Contains(msg, "SSRF") ||
 		strings.Contains(msg, "禁止") ||
 		strings.Contains(msg, "拦截跨站")
@@ -323,11 +574,22 @@ func isSameSiteOrSSRFError(err error) bool {
 func sanitizeSiteFetchErrMsg(msg string, profile *SiteFetchProfile) string {
 	out := msg
 	if profile != nil {
-		if profile.Cookie != "" && strings.Contains(out, profile.Cookie) {
-			out = strings.ReplaceAll(out, profile.Cookie, "[REDACTED]")
+		for _, secret := range []string{
+			profile.Cookie, strings.TrimSpace(profile.Cookie),
+			profile.APIKey, strings.TrimSpace(profile.APIKey),
+			profile.Token, strings.TrimSpace(profile.Token),
+		} {
+			if secret != "" && strings.Contains(out, secret) {
+				out = strings.ReplaceAll(out, secret, "[REDACTED]")
+			}
 		}
-		if profile.ProxyURL != "" && strings.Contains(out, profile.ProxyURL) {
-			out = strings.ReplaceAll(out, profile.ProxyURL, "[REDACTED_PROXY]")
+		if profile.ProxyURL != "" {
+			if strings.Contains(out, profile.ProxyURL) {
+				out = strings.ReplaceAll(out, profile.ProxyURL, "[REDACTED_PROXY]")
+			}
+			if trimmedProxy := strings.TrimSpace(profile.ProxyURL); trimmedProxy != "" && strings.Contains(out, trimmedProxy) {
+				out = strings.ReplaceAll(out, trimmedProxy, "[REDACTED_PROXY]")
+			}
 		}
 	}
 	return out

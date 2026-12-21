@@ -1,5 +1,7 @@
 package pluginsdk
 
+import "strings"
+
 // 宿主向插件子进程注入的标准环境变量。
 const (
 	EnvPluginID      = "MP_PLUGIN_ID"
@@ -40,6 +42,26 @@ type APIResponse struct {
 	Data    any    `json:"data,omitempty"`
 }
 
+// 宿主运行时能力特性标识（通过 InitRequest.HostFeatures 与 GET /host/v1/capabilities 暴露，
+// 供插件按特性探测并优雅降级，避免为小增量能力一刀切抬高 min_core_version）。
+const (
+	HostFeatureCapabilitiesEndpoint = "host.capabilities.v1"
+	HostFeatureSiteFetch            = "site.fetch.v1"
+	HostFeatureSiteFetchAPI         = "site.fetch.api.v1"
+	HostFeatureSubscribeSkipNotify  = "subscribe.skip_notify.v1"
+	HostFeatureSubscribeControl     = "subscribe.control.v1"
+	HostFeatureLibraryLite          = "library.lite.v1"
+	HostFeatureTransferSafetyPaging = "transfer.safety_index.paging.v1"
+	HostFeatureTransferRenameHook   = "hook.transfer_rename.v1"
+	HostFeatureEpisodeRemapHook     = "hook.episode_remap.v1"
+	HostFeatureNetFetch             = "net.fetch.v1"
+	HostFeatureStorageBridge        = "storage.bridge.v1"
+	HostFeatureMediaRecognize       = "media.recognize.v1"
+	HostFeatureMediaServerRefresh   = "mediaserver.refresh.v1"
+	HostFeatureCrossPluginRPC       = "plugin.call.v1"
+	HostFeatureUIESMCSS             = "ui.esm_css.v1"
+)
+
 // InitRequest 由宿主在握手后下发给插件，包含当前持久化配置与运行环境上下文。
 type InitRequest struct {
 	PluginID         string         `json:"plugin_id"`
@@ -50,6 +72,41 @@ type InitRequest struct {
 	DataDir          string         `json:"data_dir,omitempty"`
 	TempDir          string         `json:"temp_dir,omitempty"`
 	Config           map[string]any `json:"config,omitempty"`
+	HostFeatures     []string       `json:"host_features,omitempty"`
+}
+
+// HasHostFeature 判断宿主在初始化阶段是否已宣告支持指定能力特性（大小写不敏感）。
+func (r InitRequest) HasHostFeature(feature string) bool {
+	return containsFeature(r.HostFeatures, feature)
+}
+
+// HostCapabilitiesResponse 是 GET /host/v1/capabilities 的宿主运行时能力探测响应。
+type HostCapabilitiesResponse struct {
+	CoreVersion        string   `json:"core_version"`
+	APIVersion         int      `json:"api_version"`
+	Features           []string `json:"features"`
+	GrantedPermissions []string `json:"granted_permissions,omitempty"`
+}
+
+// HasFeature 判断当前宿主是否支持指定能力特性（大小写不敏感）。
+func (c *HostCapabilitiesResponse) HasFeature(feature string) bool {
+	if c == nil {
+		return false
+	}
+	return containsFeature(c.Features, feature)
+}
+
+func containsFeature(features []string, target string) bool {
+	want := strings.TrimSpace(target)
+	if want == "" {
+		return false
+	}
+	for _, f := range features {
+		if strings.EqualFold(strings.TrimSpace(f), want) {
+			return true
+		}
+	}
+	return false
 }
 
 // InitResponse 是插件初始化响应。
@@ -125,6 +182,68 @@ type TransferRenameResponse struct {
 	UpdatedStr string         `json:"updated_str,omitempty"`
 	Source     string         `json:"source,omitempty"`
 	RenameDict map[string]any `json:"rename_dict,omitempty"`
+}
+
+// EpisodeRemapSegment 表达单季或跨季的结构化季集映射片段
+// （例如 S01E01-E24 → [{Season:1, Episodes:[1..12]}, {Season:2, Episodes:[1..12]}]）。
+type EpisodeRemapSegment struct {
+	Season   int   `json:"season"`
+	Episodes []int `json:"episodes,omitempty"`
+}
+
+// EpisodeRemapItem 是宿主批量派发给 episode.remap 插件的单条待修正候选/文件上下文。
+type EpisodeRemapItem struct {
+	Index        int    `json:"index"`
+	Title        string `json:"title"`
+	Subtitle     string `json:"subtitle,omitempty"`
+	Path         string `json:"path,omitempty"`
+	MediaType    string `json:"media_type,omitempty"`
+	TMDBID       int    `json:"tmdb_id,omitempty"`
+	TVDBID       int    `json:"tvdb_id,omitempty"`
+	IMDBID       string `json:"imdb_id,omitempty"`
+	DoubanID     string `json:"douban_id,omitempty"`
+	BangumiID    string `json:"bangumi_id,omitempty"`
+	MediaTitle   string `json:"media_title,omitempty"`
+	Year         string `json:"year,omitempty"`
+	SubscribeID  int64  `json:"subscribe_id,omitempty"`
+	TargetSeason *int   `json:"target_season,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
+	PublishTime  string `json:"publish_time,omitempty"`
+	BeginSeason  *int   `json:"begin_season,omitempty"`
+	EndSeason    *int   `json:"end_season,omitempty"`
+	SeasonList   []int  `json:"season_list,omitempty"`
+	BeginEpisode *int   `json:"begin_episode,omitempty"`
+	EndEpisode   *int   `json:"end_episode,omitempty"`
+	EpisodeList  []int  `json:"episode_list,omitempty"`
+	TotalEpisode int    `json:"total_episode,omitempty"`
+}
+
+// EpisodeRemapRequest 是宿主触发 episode.remap 同步批量 Hook 的入参。
+// Scene 取值："search" | "rss" | "subscribe" | "transfer" | "recognize"。
+type EpisodeRemapRequest struct {
+	Scene string             `json:"scene"`
+	Items []EpisodeRemapItem `json:"items"`
+}
+
+// EpisodeRemapResult 是单条候选/文件经插件修正后的结构化季集结果。
+type EpisodeRemapResult struct {
+	Index        int                   `json:"index"`
+	Updated      bool                  `json:"updated"`
+	Source       string                `json:"source,omitempty"`
+	BeginSeason  *int                  `json:"begin_season,omitempty"`
+	EndSeason    *int                  `json:"end_season,omitempty"`
+	SeasonList   []int                 `json:"season_list,omitempty"`
+	BeginEpisode *int                  `json:"begin_episode,omitempty"`
+	EndEpisode   *int                  `json:"end_episode,omitempty"`
+	EpisodeList  []int                 `json:"episode_list,omitempty"`
+	TotalEpisode *int                  `json:"total_episode,omitempty"`
+	Segments     []EpisodeRemapSegment `json:"segments,omitempty"`
+	Skip         bool                  `json:"skip,omitempty"`
+}
+
+// EpisodeRemapResponse 是 episode.remap 批量 Hook 的返回结果。
+type EpisodeRemapResponse struct {
+	Results []EpisodeRemapResult `json:"results,omitempty"`
 }
 
 // CronTriggerRequest 是宿主触发插件声明的定时任务时传入的载荷。
@@ -771,21 +890,31 @@ type TransferHistoryPage struct {
 	HasMore bool                   `json:"has_more"`
 }
 
-// SiteSummary 是脱敏后的站点摘要（强类型白名单投影：严禁包含 Cookie、UA、Token、Proxy、Passkey）。
+// SiteSummary 是脱敏后的站点摘要（强类型白名单投影：严禁包含 Cookie、UA、Token、APIKey、Proxy、Passkey）。
 type SiteSummary struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	Domain  string `json:"domain"`
-	Enabled bool   `json:"enabled"`
-	Public  bool   `json:"public,omitempty"`
-	RSS     bool   `json:"rss,omitempty"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Domain    string `json:"domain"`
+	Enabled   bool   `json:"enabled"`
+	Public    bool   `json:"public,omitempty"`
+	RSS       bool   `json:"rss,omitempty"`
+	Schema    string `json:"schema,omitempty"`      // 站点协议架构标识（如 NexusPhp / SunnyPT / MTorrent），脱敏非凭据
+	HasAPIKey bool   `json:"has_api_key,omitempty"` // 宿主是否已为该站点配置 API Key（仅布尔状态，绝不暴露凭据）
+	HasCookie bool   `json:"has_cookie,omitempty"`  // 宿主是否已为该站点配置 Cookie（仅布尔状态，绝不暴露凭据）
 }
 
-// SiteFetchRequest 请求宿主代表指定站点发起受控 HTTP 请求（自动注入站点 Cookie、UA 与代理，凭据永不出宿主）。
+// SiteFetch 目标通道常量。
+const (
+	SiteFetchTargetWeb = "web" // 默认：使用站点主地址 URL，注入站点 Cookie 与 UA
+	SiteFetchTargetAPI = "api" // API 通道：使用宿主可信站点 APIURL 基址，仅注入站点 API 凭据（不发送 Cookie）
+)
+
+// SiteFetchRequest 请求宿主代表指定站点发起受控 HTTP 请求（自动注入站点 Cookie/API Key、UA 与代理，凭据永不出宿主）。
 type SiteFetchRequest struct {
 	SiteID         int64             `json:"site_id"`
 	Method         string            `json:"method,omitempty"` // GET | POST（默认 GET）
-	URL            string            `json:"url,omitempty"`    // 相对路径或同域完整 URL；空值默认站点主地址
+	Target         string            `json:"target,omitempty"` // web（默认）| api
+	URL            string            `json:"url,omitempty"`    // 相对路径或同源完整 URL；空值默认站点主地址或 API 基址
 	Headers        map[string]string `json:"headers,omitempty"`
 	Body           string            `json:"body,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
@@ -825,4 +954,88 @@ type MediaServerRefreshResponse struct {
 	Server  string `json:"server,omitempty"`
 	Mode    string `json:"mode,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// ---------------- 轻量只读媒体库聚合、文件目标与沙箱安全封面契约 ----------------
+
+// LibraryMediaQuery 描述插件只读媒体库作品分页查询参数（基于宿主现有记录，不触发扫盘）。
+type LibraryMediaQuery struct {
+	Type     string `json:"type,omitempty"`      // movie | tv | ""
+	Query    string `json:"query,omitempty"`     // 标题或年份关键词过滤
+	Page     int    `json:"page,omitempty"`      // 默认 1
+	PageSize int    `json:"page_size,omitempty"` // 默认 30，上限 100
+}
+
+// LibraryMediaItem 表示按作品聚合的只读媒体摘要（严禁包含任何物理文件路径）。
+type LibraryMediaItem struct {
+	MediaID     string `json:"media_id"`               // 宿主稳定作品 ID（优先 tmdb:<type>:<id>，无 TMDB ID 时按类型+规范化标题+年份确定性生成）
+	Type        string `json:"type"`                   // movie | tv
+	Title       string `json:"title"`
+	Year        string `json:"year,omitempty"`
+	TMDBID      int    `json:"tmdb_id,omitempty"`
+	IMDBID      string `json:"imdb_id,omitempty"`
+	PosterURL   string `json:"poster_url,omitempty"`   // 封面引用（可传入 ResolveLibraryArtwork）
+	BackdropURL string `json:"backdrop_url,omitempty"` // 背景图引用（可传入 ResolveLibraryArtwork）
+	ArtworkRef  string `json:"artwork_ref,omitempty"`  // 推荐用于 ResolveLibraryArtwork 的首选封面引用
+	FileCount   int    `json:"file_count"`
+	SeasonCount int    `json:"season_count,omitempty"`
+	Seasons     []int  `json:"seasons,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
+// LibraryMediaPage 是 GET /host/v1/library/media 的分页响应。
+type LibraryMediaPage struct {
+	Items    []LibraryMediaItem `json:"items"`
+	Total    int                `json:"total"`
+	Page     int                `json:"page"`
+	PageSize int                `json:"page_size"`
+	HasMore  bool               `json:"has_more"`
+	Source   string             `json:"source"` // 标注数据来源于宿主既有记录（不触发扫盘）
+}
+
+// LibraryTargetQuery 描述查询单部作品授权文件目标的分页与季号筛选参数。
+type LibraryTargetQuery struct {
+	MediaID  string `json:"media_id"`
+	Season   *int   `json:"season,omitempty"`    // 可选按季筛选
+	Page     int    `json:"page,omitempty"`      // 默认 1
+	PageSize int    `json:"page_size,omitempty"` // 默认 100，上限 200
+}
+
+// LibraryTargetItem 表示单部作品下位于当前授权目录内的文件目标（可直接传给 HostClient.ReadStorageStream）。
+type LibraryTargetItem struct {
+	FileID     string `json:"file_id"`               // 确定性稳定文件标识
+	Storage    string `json:"storage"`               // local | u115 | u139 | ...
+	Path       string `json:"path"`                  // 仅限授权目录内路径
+	PickCode   string `json:"pick_code,omitempty"`   // 云盘句柄（绝不含 Cookie/Token/长期直链）
+	FileName   string `json:"file_name"`
+	Size       int64  `json:"size,omitempty"`
+	Season     *int   `json:"season,omitempty"`
+	Episode    *int   `json:"episode,omitempty"`
+	TransferID int64  `json:"transfer_id,omitempty"`
+	IsSTRM     bool   `json:"is_strm,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
+// LibraryTargetPage 是 GET /host/v1/library/media/{id}/targets 的分页响应。
+type LibraryTargetPage struct {
+	MediaID  string              `json:"media_id"`
+	Items    []LibraryTargetItem `json:"items"`
+	Total    int                 `json:"total"`
+	Page     int                 `json:"page"`
+	PageSize int                 `json:"page_size"`
+	HasMore  bool                `json:"has_more"`
+}
+
+// ResolveLibraryArtworkRequest 请求宿主将受控封面引用解析为沙箱 iframe 可直接 <img src> 加载的短时安全只读 URL。
+type ResolveLibraryArtworkRequest struct {
+	ArtworkRef string `json:"artwork_ref,omitempty"` // 首选封面引用（TMDB 图片路径或受控媒体服务器图片引用）
+	PosterURL  string `json:"poster_url,omitempty"`  // 兼容别名：未提供 artwork_ref 时回退读取
+	Kind       string `json:"kind,omitempty"`        // poster | backdrop（可选）
+	Width      int    `json:"width,omitempty"`       // 可选期望宽度（宿主按安全档位夹逼）
+}
+
+// ResolveLibraryArtworkResponse 返回短时安全封面只读 URL（无图或不支持来源时返回空 URL）。
+type ResolveLibraryArtworkResponse struct {
+	URL       string `json:"url"`
+	ExpiresAt int64  `json:"expires_at,omitempty"` // Unix 秒
 }

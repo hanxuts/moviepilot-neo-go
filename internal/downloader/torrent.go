@@ -115,6 +115,8 @@ func bencodeWrite(buf *bytes.Buffer, v any) error {
 	}
 }
 
+const maxBencodeDepth = 64
+
 type bencodeDecoder struct {
 	data         []byte
 	pos          int
@@ -156,6 +158,9 @@ func (d *bencodeDecoder) parseValue() (any, int, int, error) {
 		return s, start, d.pos, nil
 
 	case b == 'l':
+		if d.depth >= maxBencodeDepth {
+			return nil, 0, 0, fmt.Errorf("bencode: max nesting depth %d exceeded", maxBencodeDepth)
+		}
 		d.pos++
 		d.depth++
 		list := make([]any, 0)
@@ -176,6 +181,9 @@ func (d *bencodeDecoder) parseValue() (any, int, int, error) {
 		}
 
 	case b == 'd':
+		if d.depth >= maxBencodeDepth {
+			return nil, 0, 0, fmt.Errorf("bencode: max nesting depth %d exceeded", maxBencodeDepth)
+		}
 		currentDepth := d.depth
 		d.pos++
 		d.depth++

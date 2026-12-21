@@ -34,15 +34,20 @@ func (p *Proxy) handleVideoStream(w http.ResponseWriter, r *http.Request, itemID
 	)
 
 	// 极速通道 1：无状态 neo_sig 直通（0 次 Emby API 调用！）
+	// 若客户端显式携带了 neo_sig 但验签失败或 item_id/media_source_id 绑定不匹配，
+	// 严禁落入通道 2 内存缓存或通道 3 管理员代查，必须立即回源上游 Emby 鉴权。
 	var fallbackErr string
+	neoSigInvalid := false
 	if neoSig != "" {
 		if payload, err := VerifyNeoSig(p.cfg.SigningSecret, neoSig, time.Now()); err == nil {
 			payloadMSID := NormalizeMediaSourceID(payload.MediaSourceID)
 			switch {
 			case payload.ItemID == "" || payload.ItemID != itemID:
 				fallbackErr = fmt.Sprintf("neo_sig item_id mismatch: token=%q req=%q", payload.ItemID, itemID)
+				neoSigInvalid = true
 			case reqMSID != "" && payloadMSID != "" && payloadMSID != reqMSID:
 				fallbackErr = fmt.Sprintf("neo_sig media_source_id mismatch: token=%q req=%q", payloadMSID, reqMSID)
+				neoSigInvalid = true
 			default:
 				storageSlug = payload.StorageSlug
 				pickCode = payload.PickCode
@@ -57,11 +62,21 @@ func (p *Proxy) handleVideoStream(w http.ResponseWriter, r *http.Request, itemID
 			}
 		} else {
 			fallbackErr = err.Error()
+			neoSigInvalid = true
+		}
+	}
+
+	// 无 neo_sig 时仅允许已通过上游 Emby 鉴权的授权上下文使用通道 2（内存映射）与通道 3（服务端 MediaReader 代查）；
+	// 未携带 Emby token 或 token 未经上游验证的请求直接回源上游 Emby 鉴权，杜绝匿名/伪造凭据绕过权限直取 302 或 HEAD 文件大小。
+	authOK := false
+	if !resolved && !neoSigInvalid {
+		if reqTok := extractEmbyAuthToken(r); reqTok != "" && p.isVerifiedEmbyToken(reqTok) {
+			authOK = true
 		}
 	}
 
 	// 通道 2：命中内存 item/MediaSource 映射（依然 0 次 Emby API 调用）
-	if !resolved {
+	if !resolved && authOK {
 		if m, ok := p.lookupSourceMapping(itemID, reqMSID); ok && !m.IsLiveTV {
 			storageSlug = m.StorageSlug
 			pickCode = m.PickCode
@@ -76,7 +91,7 @@ func (p *Proxy) handleVideoStream(w http.ResponseWriter, r *http.Request, itemID
 	}
 
 	// 通道 3：极端兜底（第三方客户端跳过 PlaybackInfo 直接硬拼 stream URL），经 L0 MediaServerReader 查一次并缓存
-	if !resolved && p.cfg.MediaReader != nil {
+	if !resolved && authOK && p.cfg.MediaReader != nil {
 		meta, err := p.cfg.MediaReader.GetItemMeta(r.Context(), p.cfg.ServerName, itemID)
 		if err != nil {
 			if fallbackErr == "" {

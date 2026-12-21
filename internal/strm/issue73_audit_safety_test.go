@@ -432,4 +432,46 @@ func TestIssue73_SafeDeleteOrphanStrmGuardsConcurrentWriteAndReadError(t *testin
 			t.Fatalf("读库报错时文件必须保留: %v", statErr)
 		}
 	})
+
+	t.Run("orphan_delete_preserves_sibling_sidecars", func(t *testing.T) {
+		strmRoot := t.TempDir()
+		proj := domain.PathProjector{StrmRoot: strmRoot, CloudRoot: "/media"}
+		store := &issue73BatchStore{MemoryStore: NewMemoryStore()}
+		writer := NewWriter(WriterConfig{Projector: proj, Store: store})
+
+		dir := filepath.Join(strmRoot, "Drama", "OrphanShow (2025)", "Season 01")
+		target := filepath.Join(dir, "OrphanShow - S01E01.strm")
+		keepAss := filepath.Join(dir, "OrphanShow - S01E01.zh.ass")
+		keepNFO := filepath.Join(dir, "OrphanShow - S01E01.nfo")
+		keepThumb := filepath.Join(dir, "OrphanShow - S01E01-thumb.jpg")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for p, c := range map[string]string{
+			target:    "http://127.0.0.1/orphan\n",
+			keepAss:   "[Script Info]",
+			keepNFO:   "<episodedetails/>",
+			keepThumb: "thumb",
+		} {
+			if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted, derr := writer.SafeDeleteOrphanStrm(ctx, target, info)
+		if derr != nil || !deleted {
+			t.Fatalf("期望成功清理孤儿 .strm: deleted=%v err=%v", deleted, derr)
+		}
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Fatalf("孤儿 .strm 应已删除")
+		}
+		for _, keep := range []string{keepAss, keepNFO, keepThumb} {
+			if _, statErr := os.Stat(keep); statErr != nil {
+				t.Fatalf("SafeDeleteOrphanStrm 必须保持原有伴生保护契约(%s): %v", keep, statErr)
+			}
+		}
+	})
 }

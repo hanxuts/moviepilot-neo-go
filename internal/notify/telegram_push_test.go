@@ -350,8 +350,8 @@ func TestTelegramForcePlainAndSendPhotoWithOverflowAndFallback(t *testing.T) {
 		if photoFileName != "cover.webp" {
 			t.Fatalf("期望 multipart 文件名 cover.webp，实际=%q", photoFileName)
 		}
-		if len([]rune(photoCaption)) > 1024 {
-			t.Fatalf("sendPhoto caption 超出 1024 字符: %d", len([]rune(photoCaption)))
+		if telegramUTF16Len(photoCaption) > 1024 {
+			t.Fatalf("sendPhoto caption 超出 1024 UTF-16 码元: %d", telegramUTF16Len(photoCaption))
 		}
 	})
 

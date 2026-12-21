@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -59,10 +60,12 @@ var (
 )
 
 const (
-	maxSourceMappings   = 8192
-	sourceMappingTTL    = 24 * time.Hour
-	maxPrewarmSeen      = 4096
-	maxCachedImageBytes = 16 << 20
+	maxSourceMappings     = 8192
+	sourceMappingTTL      = 24 * time.Hour
+	maxPrewarmSeen        = 4096
+	maxCachedImageBytes   = 16 << 20
+	maxVerifiedAuthTokens = 4096
+	verifiedAuthTokenTTL  = 30 * time.Minute
 )
 
 // Proxy 是 Neo-Warp Emby/Jellyfin 极速起播 302 反代中间件（可直接挂入独立 http.Server 或子路由）。
@@ -84,6 +87,9 @@ type Proxy struct {
 	prewarmMu    sync.Mutex
 	prewarmSeen  map[string]time.Time
 	prewarmTimes []time.Time
+
+	authTokenMu    sync.RWMutex
+	verifiedTokens map[[32]byte]time.Time
 }
 
 // NewProxy 构建 Neo-Warp Emby/Jellyfin 302 反代引擎；若 ServerType=="plex" 立即拒绝。
@@ -131,9 +137,10 @@ func NewProxy(cfg Config) (*Proxy, error) {
 		imageCache:    NewEdgeCache(cfg.ImageCacheMaxBytes, cfg.ImageCacheTTL),
 		subtitleCache: NewEdgeCache(cfg.SubtitleCacheMaxBytes, cfg.SubtitleCacheTTL),
 		metrics:       metrics,
-		byItemMS:      make(map[string]itemSourceMapping),
-		byItemFirst:   make(map[string]itemSourceMapping),
-		prewarmSeen:   make(map[string]time.Time),
+		byItemMS:       make(map[string]itemSourceMapping),
+		byItemFirst:    make(map[string]itemSourceMapping),
+		prewarmSeen:    make(map[string]time.Time),
+		verifiedTokens: make(map[[32]byte]time.Time),
 	}, nil
 }
 
@@ -259,6 +266,59 @@ func (p *Proxy) lookupSourceMapping(itemID, mediaSourceID string) (itemSourceMap
 		return m, true
 	}
 	return itemSourceMapping{}, false
+}
+
+// recordVerifiedEmbyToken 记录已通过上游 Emby 鉴权接口（200 OK）的 Token 单向哈希（绝不明文驻留内存），
+// 供无 neo_sig 的通道 2/3 直链加速核验调用方授权上下文。
+func (p *Proxy) recordVerifiedEmbyToken(tok string) {
+	tok = strings.TrimSpace(tok)
+	if p == nil || tok == "" {
+		return
+	}
+	sum := sha256.Sum256([]byte(tok))
+	now := time.Now()
+	p.authTokenMu.Lock()
+	defer p.authTokenMu.Unlock()
+	if p.verifiedTokens == nil {
+		p.verifiedTokens = make(map[[32]byte]time.Time)
+	}
+	if len(p.verifiedTokens) >= maxVerifiedAuthTokens {
+		cutoff := now.Add(-verifiedAuthTokenTTL)
+		for k, ts := range p.verifiedTokens {
+			if ts.Before(cutoff) {
+				delete(p.verifiedTokens, k)
+			}
+		}
+		if len(p.verifiedTokens) >= maxVerifiedAuthTokens {
+			type tk struct {
+				k  [32]byte
+				ts time.Time
+			}
+			list := make([]tk, 0, len(p.verifiedTokens))
+			for k, ts := range p.verifiedTokens {
+				list = append(list, tk{k: k, ts: ts})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].ts.Before(list[j].ts) })
+			drop := len(p.verifiedTokens) - maxVerifiedAuthTokens*3/4
+			for i := 0; i < drop; i++ {
+				delete(p.verifiedTokens, list[i].k)
+			}
+		}
+	}
+	p.verifiedTokens[sum] = now
+}
+
+// isVerifiedEmbyToken 检查请求携带的 Emby Token 是否在有效期内已通过上游鉴权。
+func (p *Proxy) isVerifiedEmbyToken(tok string) bool {
+	tok = strings.TrimSpace(tok)
+	if p == nil || tok == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(tok))
+	p.authTokenMu.RLock()
+	ts, ok := p.verifiedTokens[sum]
+	p.authTokenMu.RUnlock()
+	return ok && time.Since(ts) <= verifiedAuthTokenTTL
 }
 
 func (p *Proxy) buildUpstreamURL(reqPath, rawQuery string) string {

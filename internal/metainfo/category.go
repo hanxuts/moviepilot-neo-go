@@ -161,8 +161,8 @@ func parseOrderedCategorySectionStrict(section string, node *yaml.Node) ([]Categ
 		}
 		rule := CategoryRule{Name: name}
 		switch {
-		case condNode == nil || (condNode.Kind == yaml.ScalarNode && condNode.Tag == "!!null" && strings.TrimSpace(condNode.Value) == ""):
-			// 空条件兜底分类（如 外语电影: / 欧美剧:）
+		case condNode == nil || (condNode.Kind == yaml.ScalarNode && condNode.Tag == "!!null"):
+			// 空条件兜底分类（如 外语电影: / 外语电影: null / 外语电影: ~）
 		case condNode.Kind == yaml.MappingNode:
 			if len(condNode.Content) > 0 {
 				rule.Conditions = make(map[string]string, len(condNode.Content)/2)

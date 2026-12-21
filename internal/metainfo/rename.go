@@ -83,11 +83,18 @@ func (denyAllLoader) Get(path string) (io.Reader, error) {
 
 func getRestrictedPongoSet() *pongo2.TemplateSet {
 	pongoSetOnce.Do(func() {
+		const maxPongoZfillWidth = 128
 		// 注册兼容 Jinja2 的基础安全过滤器
 		_ = pongo2.RegisterFilter("zfill", func(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2.Error) {
 			s := in.String()
 			width := param.Integer()
-			if width <= 0 || len(s) >= width {
+			if width <= 0 {
+				return pongo2.AsValue(s), nil
+			}
+			if width > maxPongoZfillWidth {
+				width = maxPongoZfillWidth
+			}
+			if len(s) >= width {
 				return pongo2.AsValue(s), nil
 			}
 			return pongo2.AsValue(strings.Repeat("0", width-len(s)) + s), nil
@@ -158,7 +165,7 @@ func BuildRenameContext(pm *domain.ParsedMedia, media *domain.MediaInfo, fileExt
 	ctx["title"] = title
 	ctx["en_title"] = enTitle
 	ctx["original_title"] = origTitle
-	ctx["original_name"] = origTitle
+	ctx["original_name"] = resolveOriginalFilename(pm)
 	ctx["year"] = year
 	if year != "" {
 		ctx["title_year"] = fmt.Sprintf("%s (%s)", title, year)
@@ -176,25 +183,54 @@ func BuildRenameContext(pm *domain.ParsedMedia, media *domain.MediaInfo, fileExt
 	}
 	ctx["fileExt"] = fileExt
 
+	resolvedType := domain.MediaTypeUnknown
+	if media != nil && media.Type != domain.MediaTypeUnknown && media.Type != "" {
+		resolvedType = domain.NormalizeMediaType(string(media.Type))
+	}
+	if resolvedType == domain.MediaTypeUnknown && pm != nil && pm.Type != domain.MediaTypeUnknown && pm.Type != "" {
+		resolvedType = domain.NormalizeMediaType(string(pm.Type))
+	}
+	hasTVSeasonEpSignal := (pm != nil && (pm.BeginSeason != nil || pm.BeginEpisode != nil || len(pm.EpisodeList) > 0)) ||
+		(media != nil && media.Season != nil)
+	isTVContext := resolvedType == domain.MediaTypeTV || (resolvedType == domain.MediaTypeUnknown && hasTVSeasonEpSignal)
+
+	if isTVContext {
+		var seasonStr, seasonFmt string
+		if pm != nil && pm.BeginSeason != nil {
+			seasonStr = formatSeasonValue(pm.BeginSeason, pm.EndSeason)
+			seasonFmt = FormatSeasonString(pm)
+			if seasonFmt == "" {
+				seasonFmt = formatSNum(*pm.BeginSeason)
+			}
+		} else if media != nil && media.Season != nil {
+			seasonStr = strconv.Itoa(*media.Season)
+			seasonFmt = formatSNum(*media.Season)
+		} else {
+			seasonStr = "1"
+			seasonFmt = "S01"
+		}
+		ctx["season"] = seasonStr
+		ctx["season_format"] = seasonFmt
+		ctx["season_fmt"] = seasonFmt
+
+		if pm != nil {
+			if epStr := formatEpisodeValue(pm); epStr != "" {
+				ctx["episode"] = epStr
+			}
+			epFmt := FormatEpisodeString(pm)
+			ctx["episode_format"] = epFmt
+			se := FormatSeasonEpisode(pm)
+			if pm.BeginSeason == nil && media != nil && media.Season != nil && epFmt != "" {
+				se = formatSNum(*media.Season) + epFmt
+			}
+			ctx["season_episode"] = se
+		}
+	}
+
 	if pm != nil {
 		ctx["name"] = pm.Title
 		ctx["en_name"] = pm.ENName
 		ctx["org_string"] = pm.OrgString
-		if pm.BeginSeason != nil {
-			ctx["season"] = *pm.BeginSeason
-			ctx["season_format"] = FormatSeasonString(pm)
-		} else if media != nil && media.Season != nil {
-			ctx["season"] = *media.Season
-			ctx["season_format"] = formatSNum(*media.Season)
-		} else {
-			ctx["season"] = 1
-			ctx["season_format"] = "S01"
-		}
-		if pm.BeginEpisode != nil {
-			ctx["episode"] = *pm.BeginEpisode
-		}
-		ctx["episode_format"] = FormatEpisodeString(pm)
-		ctx["season_episode"] = FormatSeasonEpisode(pm)
 
 		rewrittenRaw, rewrittenClean := resolveWordRewrittenText(pm)
 		videoFormat := pm.ResourcePix
@@ -269,6 +305,72 @@ func BuildRenameContext(pm *domain.ParsedMedia, media *domain.MediaInfo, fileExt
 		ctx["wordRewrittenName"] = rewrittenClean
 	}
 	return ctx
+}
+
+// resolveOriginalFilename 从 ParsedMedia.OrgString 提取清洗后的原始文件名（去路径、去安全媒体扩展名、去危险路径字符），
+// 供模板变量 {{original_name}} 使用（原语种片名由 {{original_title}} 独立承载）。
+func resolveOriginalFilename(pm *domain.ParsedMedia) string {
+	if pm == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(pm.OrgString)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "{@}") {
+		raw = unescapeTTGDotToken(raw)
+	}
+	seg := strings.TrimSpace(raw)
+	if idx := strings.LastIndexAny(seg, `/\`); idx >= 0 && idx+1 < len(seg) {
+		seg = seg[idx+1:]
+	}
+	if ext := ExtractSafeMediaExt(seg); ext != "" && len(seg) > len(ext) {
+		seg = seg[:len(seg)-len(ext)]
+	}
+	seg = pluginsdk.SanitizeSingleSegment(seg)
+	seg = strings.ReplaceAll(seg, "..", "")
+	seg = collapseSpaces(seg)
+	if seg == "" || rePureDots.MatchString(seg) {
+		return ""
+	}
+	return seg
+}
+
+// formatSeasonValue 将季号或季范围格式化为模板字符串（如 "0"、"1"、"1-2"），
+// 确保 S00 特别篇以非空字符串 "0" 传入 Jinja/Pongo2 时条件判断 {% if season %} 为真。
+func formatSeasonValue(beginSeason, endSeason *int) string {
+	if beginSeason == nil {
+		return ""
+	}
+	b := *beginSeason
+	if endSeason != nil && *endSeason > b {
+		return fmt.Sprintf("%d-%d", b, *endSeason)
+	}
+	return strconv.Itoa(b)
+}
+
+// formatEpisodeValue 将单集或多集范围格式化为模板字符串（如 "0"、"1"、"1-2"），
+// 与 episode_format / season_episode 完整对齐。
+func formatEpisodeValue(pm *domain.ParsedMedia) string {
+	if pm == nil {
+		return ""
+	}
+	if pm.BeginEpisode != nil {
+		b := *pm.BeginEpisode
+		if pm.EndEpisode != nil && *pm.EndEpisode > b {
+			return fmt.Sprintf("%d-%d", b, *pm.EndEpisode)
+		}
+		return strconv.Itoa(b)
+	}
+	if len(pm.EpisodeList) > 0 {
+		first := pm.EpisodeList[0]
+		last := pm.EpisodeList[len(pm.EpisodeList)-1]
+		if last > first {
+			return fmt.Sprintf("%d-%d", first, last)
+		}
+		return strconv.Itoa(first)
+	}
+	return ""
 }
 
 // resolveWordRewrittenText 还原 Stage 0 词表改写后的文本及其去路径/去扩展名清洗版（供模板 wordRewrittenName 使用）。
@@ -626,7 +728,13 @@ func normalizeRenderedSegment(seg string, isFile, _ bool) string {
 	if cleaned == "" || cleaned == ".." {
 		return cleaned
 	}
-	cleaned = sanitizeIllegalColon(cleaned)
+	cleaned = pluginsdk.SanitizeIllegalFilenameChars(cleaned)
+	if cleaned == "" {
+		if !isFile {
+			return "．"
+		}
+		return "media"
+	}
 	if rePureDots.MatchString(cleaned) {
 		return strings.Repeat("．", len(cleaned))
 	}

@@ -73,6 +73,9 @@ export function parseSSEBuffer(buffer: string): { events: SSEMessage[]; remainde
   return { events, remainder }
 }
 
+const STABLE_CONNECTION_RESET_MS = 5000
+const MIN_SERVER_RETRY_MS = 1000
+
 /**
  * 基于 fetch() + ReadableStream 的认证 SSE 客户端：
  * - 自动携带 Authorization: Bearer <token>，禁止通过 URL 拼接敏感凭据；
@@ -95,9 +98,17 @@ export function createFetchSSE(path: string, options: FetchSSEOptions): FetchSSE
   let closed = false
   let controller: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
+  let stabilityTimer: ReturnType<typeof setTimeout> | null = null
   let retryCount = 0
   let serverRetryMs: number | null = null
   let lastEventId: string | undefined = options.lastEventId
+
+  const clearStabilityTimer = () => {
+    if (stabilityTimer) {
+      clearTimeout(stabilityTimer)
+      stabilityTimer = null
+    }
+  }
 
   const connect = async () => {
     if (closed) return
@@ -142,39 +153,65 @@ export function createFetchSSE(path: string, options: FetchSSEOptions): FetchSSE
         throw new Error('响应流不支持 ReadableStream')
       }
 
-      retryCount = 0
       onOpen?.()
+      if (closed) return
+
+      // 仅在连接稳定存活超过阈值后才归零退避计数，避免服务端持续返回 200 空流
+      // 或下发首条事件后瞬断导致 retryCount 每次被重置进而击穿 maxRetries。
+      clearStabilityTimer()
+      stabilityTimer = setTimeout(() => {
+        stabilityTimer = null
+        if (!closed) {
+          retryCount = 0
+        }
+      }, STABLE_CONNECTION_RESET_MS)
 
       const reader = response.body.getReader()
       const decoder = new TextDecoder('utf-8')
       let buffer = ''
 
-      while (!closed) {
-        const { done, value } = await reader.read()
-        if (done || closed) break
-        buffer += decoder.decode(value, { stream: true })
-        const { events, remainder } = parseSSEBuffer(buffer)
-        buffer = remainder
+      try {
+        while (!closed) {
+          const { done, value } = await reader.read()
+          if (done || closed) break
+          buffer += decoder.decode(value, { stream: true })
+          const { events, remainder } = parseSSEBuffer(buffer)
+          buffer = remainder
 
-        for (const evt of events) {
-          if (evt.id !== undefined) lastEventId = evt.id
-          if (evt.retry !== undefined) serverRetryMs = evt.retry
-          onEvent(evt)
+          for (const evt of events) {
+            if (evt.id !== undefined) lastEventId = evt.id
+            if (evt.retry !== undefined) {
+              serverRetryMs = Math.max(MIN_SERVER_RETRY_MS, evt.retry)
+            }
+            onEvent(evt)
+          }
         }
+      } finally {
+        clearStabilityTimer()
       }
 
-      // 流正常结束（例如搜种 done 事件后后端关闭流）
+      // 流正常结束（例如搜种 done 事件后后端关闭流或 200 空流 EOF）
       if (!closed) {
         if (!reconnect) {
+          closed = true
           onClose?.()
           return
         }
-        scheduleReconnect(new Error('SSE 流已断开'))
+        const disconnectErr = new Error('SSE 流已断开')
+        if (retryCount >= maxRetries) {
+          closed = true
+          onError?.(disconnectErr)
+          onClose?.()
+          return
+        }
+        scheduleReconnect(disconnectErr)
       }
     } catch (err) {
+      clearStabilityTimer()
       if (closed || (err instanceof Error && err.name === 'AbortError')) return
       const error = err instanceof Error ? err : new Error(String(err))
       if (!reconnect || retryCount >= maxRetries) {
+        closed = true
         onError?.(error)
         onClose?.()
         return
@@ -185,7 +222,10 @@ export function createFetchSSE(path: string, options: FetchSSEOptions): FetchSSE
 
   const scheduleReconnect = (err: Error) => {
     retryCount += 1
-    const backoff = serverRetryMs ?? Math.min(initialRetryMs * 2 ** (retryCount - 1), maxRetryMs)
+    const backoff =
+      serverRetryMs !== null
+        ? Math.max(MIN_SERVER_RETRY_MS, serverRetryMs)
+        : Math.min(initialRetryMs * 2 ** (retryCount - 1), maxRetryMs)
     onError?.(err, backoff)
     timer = setTimeout(() => {
       if (!closed) void connect()
@@ -198,6 +238,7 @@ export function createFetchSSE(path: string, options: FetchSSEOptions): FetchSSE
     close: () => {
       closed = true
       if (timer) clearTimeout(timer)
+      clearStabilityTimer()
       controller?.abort()
     },
     getLastEventId: () => lastEventId,

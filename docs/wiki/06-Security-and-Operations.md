@@ -7,6 +7,7 @@
 | **`SECRET_KEY`** | 必须在环境变量固定为 32+ 字节随机值，防止重启后 JWT 失效及 `.strm` `/redirect` 签名全部 403 |
 | **`API_TOKEN` 与 Webhook** | `POST /api/v1/webhook` 为 **Fail-Closed**：未配置 `API_TOKEN` 或 token 不匹配直接返回 `401` 拒绝执行 |
 | **本地存储路径保护** | 自动封禁 `ConfigDir`（如 `/config`）、`.initial_admin_password`、SQLite 文件及系统目录，严禁通过存储 API 删除或重命名受保护目录及其祖先目录 |
+| **内置 OpenAPI 3.0.3 规范** | `GET /api/v1/openapi.json`（及别名 `GET /openapi.json`）实时输出与当前运行版本一致的 REST API 规范与 `x-auth-level` 鉴权边界，强制登录鉴权（支持用户/管理员 Bearer JWT 或 `X-API-KEY` / `?apikey=`，匿名访问返回 `401` JSON，严禁匿名暴露接口面） |
 | **SSRF / XSS / CORS** | 图片代理、`/api/v1/system/nettest`、插件 `/host/v1/net/fetch`、Telegram 封面抓取均强制每跳重定向 SSRF 校验；图片代理与站点图标拒绝 `image/svg+xml` 并附加 `CSP: sandbox` + `nosniff`；CORS 默认仅放行同源（跨域请显式配置 `CORS_ALLOW_ORIGINS`） |
 | **多因子登录与隐私模式** | 支持 Passkey（WebAuthn）与 TOTP 二步验证；顶栏一键开启隐私模糊（`mp-privacy`）隐藏片名、海报、路径、手机号、OTP 二维码与凭据 |
 

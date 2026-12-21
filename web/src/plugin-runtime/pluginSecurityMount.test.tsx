@@ -1131,4 +1131,123 @@ describe('阶段 D1: 插件 URL 安全隔离、Shadow DOM 挂载与 community if
       expect(warnSpy).toHaveBeenCalledTimes(2)
     })
   })
+
+  describe('独立插件仓零主程序耦合（非硬编码官方插件 + 自包含样式表）', () => {
+    it('未列入硬编码白名单的新官方插件凭借 trustLevel="official" 可自动解析默认 ESM 入口并直挂', async () => {
+      expect(OFFICIAL_BUILTIN_PLUGINS.has('FutureOfficialPlugin')).toBe(false)
+
+      const FuturePanel: React.FC<{ pluginId: string }> = ({ pluginId }) => (
+        <div data-testid="future-official-panel">Future {pluginId}</div>
+      )
+      const loader = vi.fn(async (): Promise<EsmModuleExports> => ({
+        default: FuturePanel,
+      }))
+
+      render(
+        <EsmPluginMount
+          pluginId="FutureOfficialPlugin"
+          trustLevel="official"
+          assetsVersion="1.0.0-abc12345"
+          moduleLoader={loader}
+        />,
+      )
+
+      expect(await screen.findByTestId('future-official-panel')).toHaveTextContent('Future FutureOfficialPlugin')
+      expect(loader).toHaveBeenCalledWith(
+        '/api/v1/plugin/assets/FutureOfficialPlugin/ui/dist/index.mjs?v=1.0.0-abc12345',
+      )
+    })
+
+    it('resolvePluginEsmUrl 对显式 community 等级强制 Fail-Closed（即使 ID 碰撞历史官方名单）', () => {
+      expect(resolvePluginEsmUrl('AutoSignIn', undefined, '1.0.0', 'community')).toBeUndefined()
+      expect(resolvePluginEsmUrl('AutoSignIn', 'ui/dist/index.mjs', '1.0.0', 'community')).toBeUndefined()
+      expect(resolvePluginEsmUrl('FutureOfficialPlugin', undefined, '1.0.0', 'official')).toBe(
+        '/api/v1/plugin/assets/FutureOfficialPlugin/ui/dist/index.mjs?v=1.0.0',
+      )
+    })
+
+    it('legacy_react 官方插件提供 esmCss 时按宿主样式去重并分层挂载，不覆盖主站 .hidden/xl:flex，卸载时彻底清理', async () => {
+      // 模拟主站已加载的 Tailwind v4 样式表（含 AppShell 依赖的 .hidden 与 xl:flex）
+      const hostStyle = document.createElement('style')
+      hostStyle.textContent = '@layer utilities{.hidden{display:none}.flex{display:flex}@media (width >= 80rem){.xl\\:flex{display:flex}}}'
+      document.head.appendChild(hostStyle)
+
+      // 模拟老版本兜底内联样式残留，确认新版正式挂载后会安全清理
+      const staleInline = document.createElement('style')
+      staleInline.setAttribute('data-mp-plugin-inline-css', 'FutureOfficialPlugin')
+      staleInline.textContent = '.stale{}'
+      document.head.appendChild(staleInline)
+
+      const pluginCssPayload =
+        '@layer utilities{.hidden{display:none}.w-\\[333px\\]{width:333px}@media (width >= 64rem){.lg\\:grid-cols-5{grid-template-columns:repeat(5,minmax(0,1fr))}}}'
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(pluginCssPayload, { status: 200, headers: { 'Content-Type': 'text/css' } }),
+      )
+
+      try {
+        const StyledPanel: React.FC<{ pluginId: string }> = ({ pluginId }) => (
+          <div data-testid="styled-legacy-panel">Styled {pluginId}</div>
+        )
+        const loader = vi.fn(async (): Promise<EsmModuleExports> => ({
+          default: StyledPanel,
+        }))
+
+        const { unmount, container } = render(
+          <EsmPluginMount
+            pluginId="FutureOfficialPlugin"
+            trustLevel="official"
+            esmUrl="ui/dist/index.mjs"
+            esmCss="ui/dist/style.css"
+            assetsVersion="1.2.0-deadbeef"
+            moduleLoader={loader}
+          />,
+        )
+
+        expect(await screen.findByTestId('styled-legacy-panel')).toBeInTheDocument()
+        expect(container.querySelector('[data-mp-plugin-scope="FutureOfficialPlugin"]')).not.toBeNull()
+
+        await waitFor(() => {
+          expect(
+            document.head.querySelector('style[data-mp-plugin-css="FutureOfficialPlugin"][data-mp-plugin-css-tier="base"]'),
+          ).not.toBeNull()
+        })
+
+        expect(fetchSpy).toHaveBeenCalledWith(
+          '/api/v1/plugin/assets/FutureOfficialPlugin/ui/dist/style.css?v=1.2.0-deadbeef',
+          expect.objectContaining({ credentials: 'same-origin' }),
+        )
+
+        const baseStyleEl = document.head.querySelector<HTMLStyleElement>(
+          'style[data-mp-plugin-css="FutureOfficialPlugin"][data-mp-plugin-css-tier="base"]',
+        )!
+        const respStyleEl = document.head.querySelector<HTMLStyleElement>(
+          'style[data-mp-plugin-css="FutureOfficialPlugin"][data-mp-plugin-css-tier="responsive"]',
+        )!
+
+        // 1) 主站已有的 .hidden 已被去重剔除，绝不污染 AppShell 响应式布局
+        expect(baseStyleEl.textContent).not.toContain('.hidden')
+        // 2) 插件独有基础类 .w-[333px] 保留并前插于主站样式表之前
+        expect(baseStyleEl.textContent).toContain('.w-\\[333px\\]')
+        expect(
+          Boolean(baseStyleEl.compareDocumentPosition(hostStyle) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true)
+        // 3) 插件独有响应式类 lg:grid-cols-5 追加于主站样式表之后
+        expect(respStyleEl).not.toBeNull()
+        expect(respStyleEl.textContent).toContain('.lg\\:grid-cols-5')
+        expect(
+          Boolean(hostStyle.compareDocumentPosition(respStyleEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true)
+        // 4) 残留老兜底内联样式已清理
+        expect(document.head.querySelector('style[data-mp-plugin-inline-css="FutureOfficialPlugin"]')).toBeNull()
+
+        unmount()
+        expect(document.head.querySelector('style[data-mp-plugin-css="FutureOfficialPlugin"]')).toBeNull()
+      } finally {
+        fetchSpy.mockRestore()
+        hostStyle.remove()
+        staleInline.remove()
+      }
+    })
+  })
 })

@@ -420,9 +420,9 @@ describe('Batch UI 3：SitesPage 单屏唯一主按钮、空态内联按钮与 S
     })
   })
 
-  it('SiteCard 分享率大号数值包含 tabular-nums', () => {
+  it('SiteCard 分享率大号数值包含 tabular-nums，标题为 h2 且站点名/域名链接补齐触控热区', () => {
     const noop = () => {}
-    render(
+    const { container } = render(
       <SiteCard
         site={SAFE_SITE}
         userData={{
@@ -445,5 +445,13 @@ describe('Batch UI 3：SitesPage 单屏唯一主按钮、空态内联按钮与 S
     )
     const ratioEl = screen.getByText('2.35')
     expect(ratioEl.className).toContain('tabular-nums')
+    expect(container.querySelector('h2')).not.toBeNull()
+    expect(container.querySelector('h3')).toBeNull()
+    const titleBtn = screen.getByRole('button', { name: `浏览 ${SAFE_SITE.name} 资源` })
+    expect(titleBtn.className).toContain('mp-touch-target')
+    expect(titleBtn.className).toContain('min-h-[24px]')
+    const hostLink = screen.getByRole('link', { name: SAFE_SITE.domain })
+    expect(hostLink.className).toContain('mp-touch-target')
+    expect(hostLink.className).toContain('min-h-[24px]')
   })
 })

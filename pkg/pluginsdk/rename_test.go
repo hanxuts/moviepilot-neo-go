@@ -45,6 +45,7 @@ func TestSanitizeRenameDict(t *testing.T) {
 			"title":             "Fate/stay night",
 			"en_title":          "Face/Off",
 			"original_title":    `Top Gun: Maverick\Special`,
+			"original_name":     `Series/S01\Demo: Episode 01`,
 			"org_string":        "Show.Name/Part.1\\1080p\x00\n",
 			"audioCodec":        "DTS:X 7.1",
 			"title_year":        "Fate/stay night (2014)",
@@ -55,6 +56,7 @@ func TestSanitizeRenameDict(t *testing.T) {
 			"title":             "Fate stay night",
 			"en_title":          "Face Off",
 			"original_title":    "Top Gun： Maverick Special",
+			"original_name":     "Series S01 Demo： Episode 01",
 			"org_string":        "Show.Name Part.1 1080p",
 			"audioCodec":        "DTS-X 7.1",
 			"title_year":        "Fate stay night (2014)",
@@ -124,8 +126,8 @@ func TestSanitizeSingleSegment(t *testing.T) {
 }
 
 func TestWhitelistHelpers(t *testing.T) {
-	if !IsSingleSegmentRenameField("title") || !IsSingleSegmentRenameField("org_string") {
-		t.Fatalf("title 与 org_string 应属于单段清洗白名单")
+	if !IsSingleSegmentRenameField("title") || !IsSingleSegmentRenameField("org_string") || !IsSingleSegmentRenameField("original_name") {
+		t.Fatalf("title、org_string 与 original_name 应属于单段清洗白名单")
 	}
 	if IsSingleSegmentRenameField("category") {
 		t.Fatalf("category 不应属于单段清洗白名单")
@@ -136,4 +138,50 @@ func TestWhitelistHelpers(t *testing.T) {
 	if IsStrictPathRenameField("title") {
 		t.Fatalf("title 不应属于严格路径白名单")
 	}
+}
+
+func TestHunt2_03_SanitizeIllegalFilenameChars(t *testing.T) {
+	t.Run("清洗全部6个非法字符并折叠空格", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+		}{
+			{"What If...?", "What If..."},
+			{"M*A*S*H", "M A S H"},
+			{`The "Good" <Bad> | Ugly`, "The Good Bad Ugly"},
+			{"DTS:X ?*<>|\" 7.1", "DTS-X 7.1"},
+			{`Show: Part 1? * <Director> | "Cut"`, "Show： Part 1 Director Cut"},
+		}
+		for _, tc := range cases {
+			if got := SanitizeIllegalFilenameChars(tc.in); got != tc.want {
+				t.Errorf("SanitizeIllegalFilenameChars(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got := SanitizeSingleSegment(tc.in); got != tc.want {
+				t.Errorf("SanitizeSingleSegment(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("SanitizeRenameField三类字段统一去除非法字符", func(t *testing.T) {
+		in := map[string]any{
+			"title":         `What If...? "2021"`,
+			"en_title":      "M*A*S*H",
+			"original_name": `The "Good" <Bad> | Ugly`,
+			"variant":       `../Cut*<2>|"Final"?`,
+			"category":      `Sci-Fi/What? <Alt>`,
+		}
+		got := SanitizeRenameDict(in)
+		want := map[string]string{
+			"title":         "What If... 2021",
+			"en_title":      "M A S H",
+			"original_name": "The Good Bad Ugly",
+			"variant":       "Cut 2 Final",
+			"category":      "Sci-Fi/What Alt",
+		}
+		for k, w := range want {
+			if got[k] != w {
+				t.Errorf("SanitizeRenameDict[%q] = %q, want %q", k, got[k], w)
+			}
+		}
+	})
 }

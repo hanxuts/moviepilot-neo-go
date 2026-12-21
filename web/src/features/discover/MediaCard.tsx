@@ -114,33 +114,25 @@ export function findMatchingSubscribe(
   return matched[0]
 }
 
-/* ==================== 全局视口入库状态并发节流查询队列 ==================== */
+/* ==================== 全局视口入库状态微批去重与可取消限流调度器 ==================== */
 const EXISTS_CACHE_TTL_MS = 5 * 60_000
-const EXISTS_MAX_CONCURRENCY = 4
+const EXISTS_MAX_CONCURRENCY = 2
+const EXISTS_COALESCE_DELAY_MS = 60
+
+interface PendingExistsEntry {
+  key: string
+  item: MediaItem
+  typeLabel: string
+  listeners: Set<(found: boolean) => void>
+  dispatched: boolean
+}
+
 const existsMemoryCache = new Map<string, { exists: boolean; ts: number }>()
 const existsInFlight = new Map<string, Promise<boolean>>()
-const existsWaitQueue: Array<() => void> = []
+const existsPendingEntries = new Map<string, PendingExistsEntry>()
+const existsReadyQueue: string[] = []
+let existsCoalesceTimer: ReturnType<typeof setTimeout> | null = null
 let existsActiveCount = 0
-
-function runWithExistsConcurrency<T>(task: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const start = () => {
-      existsActiveCount += 1
-      task()
-        .then(resolve, reject)
-        .finally(() => {
-          existsActiveCount -= 1
-          const next = existsWaitQueue.shift()
-          if (next) next()
-        })
-    }
-    if (existsActiveCount < EXISTS_MAX_CONCURRENCY) {
-      start()
-    } else {
-      existsWaitQueue.push(start)
-    }
-  })
-}
 
 function buildExistsCacheKey(item: MediaItem, typeLabel: string): string | null {
   const ids = resolveMediaExternalIds(item)
@@ -150,40 +142,137 @@ function buildExistsCacheKey(item: MediaItem, typeLabel: string): string | null 
   return `title:${title}:${item.year || ''}:${typeLabel}`
 }
 
-async function queryMediaExistsThrottled(item: MediaItem, typeLabel: string): Promise<boolean> {
+function drainExistsQueue() {
+  while (existsActiveCount < EXISTS_MAX_CONCURRENCY && existsReadyQueue.length > 0) {
+    const key = existsReadyQueue.shift()
+    if (!key) continue
+    const entry = existsPendingEntries.get(key)
+    if (!entry || entry.dispatched || entry.listeners.size === 0) {
+      existsPendingEntries.delete(key)
+      continue
+    }
+    entry.dispatched = true
+    existsActiveCount += 1
+
+    const ids = resolveMediaExternalIds(entry.item)
+    const promise = (async () => {
+      try {
+        const res = await api.get<{ item?: { id?: string | number } | null; exists?: boolean }>('mediaserver/exists', {
+          tmdbid: ids.tmdb_id || undefined,
+          title: entry.item.title || undefined,
+          year: entry.item.year || undefined,
+          mtype: entry.typeLabel === '其他' ? undefined : entry.typeLabel,
+        })
+        const found = Boolean(res?.item?.id || res?.exists)
+        existsMemoryCache.set(key, { exists: found, ts: Date.now() })
+        return found
+      } catch {
+        return false
+      } finally {
+        existsInFlight.delete(key)
+        existsActiveCount = Math.max(0, existsActiveCount - 1)
+        drainExistsQueue()
+      }
+    })()
+
+    existsInFlight.set(key, promise)
+    void promise.then(found => {
+      const current = existsPendingEntries.get(key)
+      existsPendingEntries.delete(key)
+      if (!current) return
+      for (const listener of current.listeners) {
+        listener(found)
+      }
+      current.listeners.clear()
+    })
+  }
+}
+
+function flushCoalescedExistsEntries() {
+  existsCoalesceTimer = null
+  for (const [key, entry] of existsPendingEntries.entries()) {
+    if (entry.listeners.size === 0) {
+      existsPendingEntries.delete(key)
+      continue
+    }
+    if (!entry.dispatched && !existsReadyQueue.includes(key)) {
+      existsReadyQueue.push(key)
+    }
+  }
+  drainExistsQueue()
+}
+
+/**
+ * 预约单张可见卡片的入库检测：
+ * - 命中 5 分钟缓存直接同步返回；
+ * - 60ms 短窗去重聚合跨轨重复影片；
+ * - 离开视口或卸载时调用返回的 cancel()，若尚未发出则直接从队列撤销，避免首屏与快速滚动风暴。
+ */
+function scheduleMediaExistsCheck(
+  item: MediaItem,
+  typeLabel: string,
+  onResult: (found: boolean) => void,
+): () => void {
   const key = buildExistsCacheKey(item, typeLabel)
-  if (!key) return false
+  if (!key) return () => {}
+
   const cached = existsMemoryCache.get(key)
   if (cached && Date.now() - cached.ts < EXISTS_CACHE_TTL_MS) {
-    return cached.exists
+    onResult(cached.exists)
+    return () => {}
   }
-  const pending = existsInFlight.get(key)
-  if (pending) return pending
 
-  const promise = runWithExistsConcurrency(async () => {
-    try {
-      const ids = resolveMediaExternalIds(item)
-      const res = await api.get<{ item?: { id?: string | number } | null; exists?: boolean }>('mediaserver/exists', {
-        tmdbid: ids.tmdb_id || undefined,
-        title: item.title || undefined,
-        year: item.year || undefined,
-        mtype: typeLabel === '其他' ? undefined : typeLabel,
-      })
-      const found = Boolean(res?.item?.id || res?.exists)
-      existsMemoryCache.set(key, { exists: found, ts: Date.now() })
-      return found
-    } catch {
-      return false
-    } finally {
-      existsInFlight.delete(key)
+  let cancelled = false
+  const listener = (found: boolean) => {
+    if (!cancelled) onResult(found)
+  }
+
+  const inFlight = existsInFlight.get(key)
+  if (inFlight) {
+    void inFlight.then(listener)
+    return () => {
+      cancelled = true
     }
-  })
-  existsInFlight.set(key, promise)
-  return promise
+  }
+
+  let entry = existsPendingEntries.get(key)
+  if (!entry) {
+    entry = {
+      key,
+      item,
+      typeLabel,
+      listeners: new Set(),
+      dispatched: false,
+    }
+    existsPendingEntries.set(key, entry)
+  }
+  entry.listeners.add(listener)
+
+  if (!entry.dispatched && existsCoalesceTimer === null) {
+    existsCoalesceTimer = setTimeout(flushCoalescedExistsEntries, EXISTS_COALESCE_DELAY_MS)
+  }
+
+  return () => {
+    cancelled = true
+    const current = existsPendingEntries.get(key)
+    if (!current) return
+    current.listeners.delete(listener)
+    if (current.listeners.size === 0 && !current.dispatched) {
+      existsPendingEntries.delete(key)
+      const qIdx = existsReadyQueue.indexOf(key)
+      if (qIdx >= 0) existsReadyQueue.splice(qIdx, 1)
+    }
+  }
 }
 
 export function clearMediaExistsCache() {
   existsMemoryCache.clear()
+  existsPendingEntries.clear()
+  existsReadyQueue.length = 0
+  if (existsCoalesceTimer !== null) {
+    clearTimeout(existsCoalesceTimer)
+    existsCoalesceTimer = null
+  }
 }
 
 function extractTagsText(item: ExtendedMediaItem): string {
@@ -307,7 +396,7 @@ export function MediaCard({
     }
   }, [posterUrl])
 
-  // IntersectionObserver 视口触发节流查询 mediaserver/exists 自动亮绿勾
+  // IntersectionObserver 严格视口触发（rootMargin: 0px）+ 短窗去重 + 离屏取消未发出排队检测
   useEffect(() => {
     setDetectedExists(false)
     if (exists) return
@@ -315,20 +404,34 @@ export function MediaCard({
     if (!el || typeof window === 'undefined' || typeof window.IntersectionObserver !== 'function') return
     if (!item.tmdb_id && !item.title) return
 
-    let cancelled = false
+    let settled = false
+    let cancelPending: (() => void) | null = null
+
     const observer = new window.IntersectionObserver(
       entries => {
-        if (!entries.some(entry => entry.isIntersecting)) return
-        observer.disconnect()
-        void queryMediaExistsThrottled(item, typeLabel).then(found => {
-          if (!cancelled && found) setDetectedExists(true)
-        })
+        if (settled) return
+        const visible = entries.some(entry => entry.isIntersecting)
+        if (visible) {
+          if (!cancelPending) {
+            cancelPending = scheduleMediaExistsCheck(item, typeLabel, found => {
+              settled = true
+              cancelPending = null
+              observer.disconnect()
+              if (found) setDetectedExists(true)
+            })
+          }
+        } else if (cancelPending) {
+          cancelPending()
+          cancelPending = null
+        }
       },
-      { rootMargin: '120px' },
+      { rootMargin: '0px' },
     )
     observer.observe(el)
     return () => {
-      cancelled = true
+      settled = true
+      cancelPending?.()
+      cancelPending = null
       observer.disconnect()
     }
   }, [exists, item.tmdb_id, item.title, item.year, typeLabel])

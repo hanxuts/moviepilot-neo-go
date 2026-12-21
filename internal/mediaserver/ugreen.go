@@ -1343,7 +1343,7 @@ func (c *UgreenClient) findMediaServicePresence(
 	for i := range matched {
 		eps, err := c.getMediaServiceSeriesEpisodes(ctx, matched[i].ItemID)
 		if err != nil {
-			continue
+			return MediaPresence{}, err
 		}
 		matched[i].SeasonInfo = eps
 		mergeSeasonEpisodesMap(res.SeasonEpisodes, eps)
@@ -1359,13 +1359,14 @@ func (c *UgreenClient) getMediaServiceSeriesEpisodes(ctx context.Context, series
 	}
 	q := url.Values{}
 	q.Set("IsMissing", "false")
-	q.Set("Fields", "Path")
+	q.Set("Fields", "Path,MediaSources")
 	var resp struct {
 		Items []struct {
-			ParentIndexNumber *int   `json:"ParentIndexNumber"`
-			IndexNumber       *int   `json:"IndexNumber"`
-			LocationType      string `json:"LocationType"`
-			Path              string `json:"Path"`
+			ParentIndexNumber *int                  `json:"ParentIndexNumber"`
+			IndexNumber       *int                  `json:"IndexNumber"`
+			LocationType      string                `json:"LocationType"`
+			Path              string                `json:"Path"`
+			MediaSources      []mediaSourcePathItem `json:"MediaSources"`
 		} `json:"Items"`
 	}
 	if _, err := c.doMediaServiceJSON(ctx, http.MethodGet, "emby/Shows/"+safeID+"/Episodes", q, nil, &resp); err != nil {
@@ -1379,7 +1380,7 @@ func (c *UgreenClient) getMediaServiceSeriesEpisodes(ctx context.Context, series
 		if ep.IndexNumber == nil || *ep.IndexNumber <= 0 {
 			continue
 		}
-		if isDerivativeVariantEpisodePath(ep.Path) {
+		if isEpisodeOnlyDerivativeVariant(ep.Path, ep.MediaSources) {
 			continue
 		}
 		s := 1
@@ -1461,7 +1462,7 @@ func (c *UgreenClient) findInternalPresence(
 	for i := range matched {
 		eps, err := c.getInternalSeriesEpisodes(ctx, matched[i].ItemID)
 		if err != nil {
-			continue
+			return MediaPresence{}, err
 		}
 		matched[i].SeasonInfo = eps
 		mergeSeasonEpisodesMap(res.SeasonEpisodes, eps)
@@ -1605,6 +1606,9 @@ func (c *UgreenClient) listAllMediaServiceItems(ctx context.Context, libs []Libr
 				return all, err
 			}
 			if len(resp.Items) == 0 {
+				if resp.TotalRecordCount > 0 && start < resp.TotalRecordCount {
+					return all, fmt.Errorf("ugreen 媒体服务分页返回空页（start=%d, total=%d），中止本次全量同步以防误删", start, resp.TotalRecordCount)
+				}
 				break
 			}
 			for _, it := range resp.Items {
@@ -1643,15 +1647,14 @@ func (c *UgreenClient) listAllMediaServiceItems(ctx context.Context, libs []Libr
 					Path:          it.Path,
 				})
 			}
-			if len(resp.Items) == 0 && resp.TotalRecordCount > 0 && start < resp.TotalRecordCount {
-				return all, fmt.Errorf("ugreen 媒体服务分页返回空页（start=%d, total=%d），中止本次全量同步以防误删", start, resp.TotalRecordCount)
-			}
 			if len(resp.Items) < pageSize || (resp.TotalRecordCount > 0 && start+len(resp.Items) >= resp.TotalRecordCount) {
 				break
 			}
 		}
 	}
-	c.fillSeriesSeasonsConcurrent(ctx, all, seriesIndices, c.getMediaServiceSeriesEpisodes)
+	if err := c.fillSeriesSeasonsConcurrent(ctx, all, seriesIndices, c.getMediaServiceSeriesEpisodes); err != nil {
+		return all, err
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1707,7 +1710,9 @@ func (c *UgreenClient) listAllInternalItems(ctx context.Context, libs []Library,
 			all = append(all, item)
 		}
 	}
-	c.fillSeriesSeasonsConcurrent(ctx, all, seriesIndices, c.getInternalSeriesEpisodes)
+	if err := c.fillSeriesSeasonsConcurrent(ctx, all, seriesIndices, c.getInternalSeriesEpisodes); err != nil {
+		return all, err
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1782,9 +1787,9 @@ func (c *UgreenClient) fillSeriesSeasonsConcurrent(
 	all []MediaItem,
 	indices []int,
 	fetch func(context.Context, string) (map[int][]int, error),
-) {
+) error {
 	if len(indices) == 0 {
-		return
+		return nil
 	}
 	workers := 8
 	if len(indices) < workers {
@@ -1795,22 +1800,38 @@ func (c *UgreenClient) fillSeriesSeasonsConcurrent(
 		ch <- idx
 	}
 	close(ch)
-	var wg sync.WaitGroup
+	var (
+		wg         sync.WaitGroup
+		errMu      sync.Mutex
+		seasonErrs []error
+	)
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for idx := range ch {
-				if ctx.Err() != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					errMu.Lock()
+					seasonErrs = append(seasonErrs, cerr)
+					errMu.Unlock()
 					return
 				}
-				if eps, err := fetch(ctx, all[idx].ItemID); err == nil {
-					all[idx].SeasonInfo = eps
+				eps, err := fetch(ctx, all[idx].ItemID)
+				if err != nil {
+					errMu.Lock()
+					seasonErrs = append(seasonErrs, fmt.Errorf("series %s(%s): %w", all[idx].Title, all[idx].ItemID, err))
+					errMu.Unlock()
+					continue
 				}
+				all[idx].SeasonInfo = eps
 			}
 		}()
 	}
 	wg.Wait()
+	if len(seasonErrs) > 0 {
+		return fmt.Errorf("ugreen: 拉取剧集季集信息失败(%d/%d): %w", len(seasonErrs), len(indices), errors.Join(seasonErrs...))
+	}
+	return nil
 }
 
 // GetLatestItems 查询绿联最近入库的电影与剧集（供首页最近入库与快照兜底）。

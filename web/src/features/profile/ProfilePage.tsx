@@ -11,6 +11,7 @@ import {
   EyeOff,
   Fingerprint,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   MessageSquare,
@@ -49,6 +50,10 @@ import {
   QueryErrorState,
   Skeleton,
   Surface,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
   UnsavedChangesBar,
   Well,
   cn,
@@ -769,15 +774,27 @@ export default function ProfilePage() {
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="上传新头像"
-                    aria-label="上传新头像"
-                    className="mp-touch-target absolute right-0 bottom-0 h-7 w-7 rounded-full bg-[var(--accent-primary)] text-white border-2 border-[var(--bg-surface)] inline-flex items-center justify-center hover:brightness-110 transition-[filter,background-color] cursor-pointer"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                  </button>
+                  <TooltipProvider delayDuration={200}>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={uploadAvatarMut.isPending}
+                          onClick={() => fileInputRef.current?.click()}
+                          title="更换头像"
+                          aria-label="更换头像"
+                          className="mp-touch-target absolute right-0 bottom-0 h-7 w-7 rounded-full bg-[var(--accent-primary)] text-white border-2 border-[var(--bg-surface)] inline-flex items-center justify-center hover:brightness-110 transition-[filter,background-color] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {uploadAvatarMut.isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Camera className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">更换头像</TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -801,18 +818,9 @@ export default function ProfilePage() {
                   )}
                 </div>
 
-                {/* 头像操作按钮组 */}
-                <div className="mt-4 flex items-center gap-2">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    className="mp-touch-target"
-                    loading={uploadAvatarMut.isPending}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    上传头像
-                  </Button>
-                  {activeUser?.avatar && (
+                {/* 已设置自定义头像时提供「恢复默认」入口；上传操作统一由头像右下角相机角标承载 */}
+                {activeUser?.avatar && (
+                  <div className="mt-3 flex items-center gap-2">
                     <Button
                       size="xs"
                       variant="ghost"
@@ -823,9 +831,9 @@ export default function ProfilePage() {
                       <RotateCcw className="h-3 w-3" />
                       恢复默认
                     </Button>
-                  )}
-                </div>
-                <p className="mt-2 text-xs text-[var(--fg-secondary)] tabular-nums">PNG / JPG / WebP · 最大 2MB</p>
+                  </div>
+                )}
+                <p className="mt-2.5 text-xs text-[var(--fg-secondary)] tabular-nums">PNG / JPG / WebP · 最大 2MB</p>
               </div>
 
               {/* 快捷外观与退出入口 */}

@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,12 @@ const (
 	tmdbCalendarCacheTTL = 3 * time.Hour
 	tmdbDetailCacheMax   = 2048
 	tmdbCalendarCacheMax = 4096
+
+	// defaultTMDBMaxConcurrency 限制单 TMDBClient 同时在途 HTTP 请求上限，防止大批量整理/订阅打爆 TMDB 限流。
+	defaultTMDBMaxConcurrency = 8
+	tmdb429MaxRetries         = 2
+	tmdb429DefaultBackoff     = 500 * time.Millisecond
+	tmdb429MaxRetryAfter      = 5 * time.Second
 )
 
 var reTMDBV3HexKey = regexp.MustCompile(`(?i)^[0-9a-f]{32}$`)
@@ -38,6 +46,7 @@ type TMDBConfig struct {
 	BackdropBaseURL string
 	Language        string
 	HTTPClient      *http.Client
+	MaxConcurrency  int
 }
 
 // TMDBEpisodeGroup 描述 TMDB 剧集分组（例如按播出顺序/DVD/分篇分组）。
@@ -62,15 +71,15 @@ type TMDBImageAsset struct {
 
 // TMDBActor 描述结构化演职员信息（含头像、角色与人物 ID，供媒体详情页跳转人物页）。
 type TMDBActor struct {
-	ID                 int    `json:"id"`
-	Name               string `json:"name"`
-	OriginalName       string `json:"original_name,omitempty"`
-	Character          string `json:"character,omitempty"`
-	Job                string `json:"job,omitempty"`
-	Department         string `json:"known_for_department,omitempty"`
-	ProfilePath        string `json:"profile_path,omitempty"`
-	Gender             int    `json:"gender,omitempty"`
-	Order              int    `json:"order,omitempty"`
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	OriginalName string `json:"original_name,omitempty"`
+	Character    string `json:"character,omitempty"`
+	Job          string `json:"job,omitempty"`
+	Department   string `json:"known_for_department,omitempty"`
+	ProfilePath  string `json:"profile_path,omitempty"`
+	Gender       int    `json:"gender,omitempty"`
+	Order        int    `json:"order,omitempty"`
 }
 
 // TMDBPersonDetail 描述 TMDB 演职员人物档案详情。
@@ -103,24 +112,30 @@ type TMDBDetailResult struct {
 	Certification   string             `json:"certification,omitempty"`
 	Posters         []TMDBImageAsset   `json:"posters,omitempty"`
 	Backdrops       []TMDBImageAsset   `json:"backdrops,omitempty"`
+	Logos           []TMDBImageAsset   `json:"logos,omitempty"`
+	LogoPath        string             `json:"logo_path,omitempty"`
+	ThumbPath       string             `json:"thumb_path,omitempty"`
 	EpisodeGroups   []TMDBEpisodeGroup `json:"episode_groups,omitempty"`
 	Calendar        []EpisodeAirInfo   `json:"calendar,omitempty"`
 	PartialErrors   map[string]string  `json:"partial_errors,omitempty"`
-	originalJSON json.RawMessage
+	originalJSON    json.RawMessage
 	metadataUpdated bool
 }
 
 // TMDBClient 实现 TMDB v3/v4 自动识别、6 路并发刮削与有界 LRU+singleflight 缓存客户端。
 type TMDBClient struct {
-	mu              sync.RWMutex
-	token           string
-	isV3            bool
-	baseURL         string
-	imageBaseURL    string
-	backdropBaseURL string
-	language        string
-	client          *http.Client
-	hooks domain.TMDBMetadataHookInvoker
+	mu                sync.RWMutex
+	token             string
+	isV3              bool
+	baseURL           string
+	imageBaseURL      string
+	backdropBaseURL   string
+	language          string
+	client            *http.Client
+	hooks             domain.TMDBMetadataHookInvoker
+	sem               chan struct{}
+	maxRetryAfter     time.Duration
+	default429Backoff time.Duration
 
 	detailCache    *ttlLRUCache[*TMDBDetailResult]
 	calendarCache  *ttlLRUCache[*SeasonAirCalendar]
@@ -151,25 +166,32 @@ func NewTMDBClient(cfg TMDBConfig) *TMDBClient {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
 	}
+	maxConc := cfg.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = defaultTMDBMaxConcurrency
+	}
 	return &TMDBClient{
-		token:           tok,
-		isV3:            IsTMDBV3APIKey(tok),
-		baseURL:         base,
-		imageBaseURL:    imgBase,
-		backdropBaseURL: bgBase,
-		language:        lang,
-		client:          hc,
-		detailCache:     newTTLLRUCache[*TMDBDetailResult](tmdbDetailCacheMax),
-		calendarCache:   newTTLLRUCache[*SeasonAirCalendar](tmdbCalendarCacheMax),
-		epGroupCache:    newTTLLRUCache[[]EpisodeAirInfo](1024),
-		altTitlesCache:  newTTLLRUCache[[]string](tmdbDetailCacheMax),
-		searchCache:     newTTLLRUCache[[]DiscoverItem](512),
-		detailSF:        newSingleflightGroup[*TMDBDetailResult](),
-		calendarSF:      newSingleflightGroup[*SeasonAirCalendar](),
-		epGroupSF:       newSingleflightGroup[[]EpisodeAirInfo](),
-		altTitlesSF:     newSingleflightGroup[[]string](),
-		findSF:          newSingleflightGroup[*DiscoverItem](),
-		searchSF:        newSingleflightGroup[[]DiscoverItem](),
+		token:             tok,
+		isV3:              IsTMDBV3APIKey(tok),
+		baseURL:           base,
+		imageBaseURL:      imgBase,
+		backdropBaseURL:   bgBase,
+		language:          lang,
+		client:            hc,
+		sem:               make(chan struct{}, maxConc),
+		maxRetryAfter:     tmdb429MaxRetryAfter,
+		default429Backoff: tmdb429DefaultBackoff,
+		detailCache:       newTTLLRUCache[*TMDBDetailResult](tmdbDetailCacheMax),
+		calendarCache:     newTTLLRUCache[*SeasonAirCalendar](tmdbCalendarCacheMax),
+		epGroupCache:      newTTLLRUCache[[]EpisodeAirInfo](1024),
+		altTitlesCache:    newTTLLRUCache[[]string](tmdbDetailCacheMax),
+		searchCache:       newTTLLRUCache[[]DiscoverItem](512),
+		detailSF:          newSingleflightGroup[*TMDBDetailResult](),
+		calendarSF:        newSingleflightGroup[*SeasonAirCalendar](),
+		epGroupSF:         newSingleflightGroup[[]EpisodeAirInfo](),
+		altTitlesSF:       newSingleflightGroup[[]string](),
+		findSF:            newSingleflightGroup[*DiscoverItem](),
+		searchSF:          newSingleflightGroup[[]DiscoverItem](),
 	}
 }
 
@@ -328,6 +350,79 @@ func safeTMDBNetErrReason(err error) string {
 	return ""
 }
 
+type tmdbRetryKind uint8
+
+const (
+	tmdbRetryNone tmdbRetryKind = iota
+	tmdbRetryTransient
+	tmdbRetryRateLimit
+)
+
+func parseTMDBRetryAfter(headerVal string, now time.Time, fallback, maxWait time.Duration) time.Duration {
+	if maxWait <= 0 {
+		maxWait = tmdb429MaxRetryAfter
+	}
+	if fallback < 0 {
+		fallback = 0
+	}
+	if fallback > maxWait {
+		fallback = maxWait
+	}
+	trimmed := strings.TrimSpace(headerVal)
+	if trimmed == "" {
+		return fallback
+	}
+	if secs, err := strconv.ParseFloat(trimmed, 64); err == nil {
+		if secs < 0 {
+			return fallback
+		}
+		d := time.Duration(secs * float64(time.Second))
+		if d > maxWait {
+			return maxWait
+		}
+		return d
+	}
+	if t, err := http.ParseTime(trimmed); err == nil {
+		d := t.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		if d > maxWait {
+			return maxWait
+		}
+		return d
+	}
+	return fallback
+}
+
+func (c *TMDBClient) acquireSem(ctx context.Context, reqPath string) error {
+	if c == nil || c.sem == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
+		}
+		return fmt.Errorf("TMDB 请求已取消或超时: %s (%w)", reqPath, err)
+	}
+	select {
+	case c.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
+		}
+		return fmt.Errorf("TMDB 请求已取消或超时: %s (%w)", reqPath, ctx.Err())
+	}
+}
+
+func (c *TMDBClient) releaseSem() {
+	if c == nil || c.sem == nil {
+		return
+	}
+	<-c.sem
+}
+
 func (c *TMDBClient) getJSON(ctx context.Context, reqPath string, params map[string]string, dest any) error {
 	tok, isV3, baseURL, hc := c.credentialsSnapshot()
 	if tok == "" {
@@ -350,14 +445,28 @@ func (c *TMDBClient) getJSON(ctx context.Context, reqPath string, params map[str
 	u.RawQuery = q.Encode()
 	reqURL := u.String()
 
-	const retryBackoff = 300 * time.Millisecond
-	doOnce := func() (bool, error) {
+	const transientBackoff = 300 * time.Millisecond
+	maxWait := c.maxRetryAfter
+	if maxWait <= 0 {
+		maxWait = tmdb429MaxRetryAfter
+	}
+	base429Backoff := c.default429Backoff
+	if base429Backoff <= 0 {
+		base429Backoff = tmdb429DefaultBackoff
+	}
+
+	doOnce := func() (tmdbRetryKind, string, error) {
+		if err := c.acquireSem(ctx, reqPath); err != nil {
+			return tmdbRetryNone, "", err
+		}
+		defer c.releaseSem()
+
 		if ctx.Err() != nil {
-			return false, fmt.Errorf("TMDB 请求已取消或超时: %s (%w)", reqPath, ctx.Err())
+			return tmdbRetryNone, "", fmt.Errorf("TMDB 请求已取消或超时: %s (%w)", reqPath, ctx.Err())
 		}
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if reqErr != nil {
-			return false, errors.New("TMDB 请求构造失败")
+			return tmdbRetryNone, "", errors.New("TMDB 请求构造失败")
 		}
 		req.Header.Set("Accept", "application/json")
 		if !isV3 {
@@ -367,47 +476,83 @@ func (c *TMDBClient) getJSON(ctx context.Context, reqPath string, params map[str
 		resp, doErr := hc.Do(req)
 		if doErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(doErr, context.Canceled) {
-				return false, fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
+				return tmdbRetryNone, "", fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
 			}
 			// 严禁直接返回 *url.Error，防止 ?api_key= 泄露
-			return ctx.Err() == nil, fmt.Errorf("TMDB 请求失败: %s%s", reqPath, safeTMDBNetErrReason(doErr))
+			if ctx.Err() == nil {
+				return tmdbRetryTransient, "", fmt.Errorf("TMDB 请求失败: %s%s", reqPath, safeTMDBNetErrReason(doErr))
+			}
+			return tmdbRetryNone, "", fmt.Errorf("TMDB 请求失败: %s%s", reqPath, safeTMDBNetErrReason(doErr))
 		}
 		defer resp.Body.Close()
 
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if readErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(readErr, context.Canceled) {
-				return false, fmt.Errorf("TMDB 读取响应已取消: %s (%w)", reqPath, context.Canceled)
+				return tmdbRetryNone, "", fmt.Errorf("TMDB 读取响应已取消: %s (%w)", reqPath, context.Canceled)
 			}
-			return ctx.Err() == nil, fmt.Errorf("TMDB 读取响应失败: %s%s", reqPath, safeTMDBNetErrReason(readErr))
+			if ctx.Err() == nil {
+				return tmdbRetryTransient, "", fmt.Errorf("TMDB 读取响应失败: %s%s", reqPath, safeTMDBNetErrReason(readErr))
+			}
+			return tmdbRetryNone, "", fmt.Errorf("TMDB 读取响应失败: %s%s", reqPath, safeTMDBNetErrReason(readErr))
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if ctx.Err() == nil {
+				return tmdbRetryRateLimit, resp.Header.Get("Retry-After"), fmt.Errorf("TMDB HTTP %d (%s)", resp.StatusCode, reqPath)
+			}
+			return tmdbRetryNone, "", fmt.Errorf("TMDB HTTP %d (%s)", resp.StatusCode, reqPath)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			// 4xx 与单测依赖的 500 不重试；502/503/504 网关临时故障可重试 1 次
-			canRetry := ctx.Err() == nil && (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout)
-			return canRetry, fmt.Errorf("TMDB HTTP %d (%s)", resp.StatusCode, reqPath)
+			// 非 429 的 4xx 与单测依赖的 500 不重试；502/503/504 网关临时故障可重试 1 次
+			if ctx.Err() == nil && (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) {
+				return tmdbRetryTransient, "", fmt.Errorf("TMDB HTTP %d (%s)", resp.StatusCode, reqPath)
+			}
+			return tmdbRetryNone, "", fmt.Errorf("TMDB HTTP %d (%s)", resp.StatusCode, reqPath)
 		}
 		if unmarshalErr := json.Unmarshal(body, dest); unmarshalErr != nil {
-			return false, fmt.Errorf("TMDB JSON 解析失败 (%s)", reqPath)
+			return tmdbRetryNone, "", fmt.Errorf("TMDB JSON 解析失败 (%s)", reqPath)
 		}
-		return false, nil
+		return tmdbRetryNone, "", nil
 	}
 
-	retryable, err := doOnce()
-	if err == nil || !retryable || ctx.Err() != nil {
-		return err
-	}
-	timer := time.NewTimer(retryBackoff)
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-		timer.Stop()
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
+	transientRetries := 0
+	rateLimitRetries := 0
+	for {
+		kind, retryAfterHdr, reqErr := doOnce()
+		if reqErr == nil || kind == tmdbRetryNone || ctx.Err() != nil {
+			return reqErr
 		}
-		return err
+		var wait time.Duration
+		switch kind {
+		case tmdbRetryRateLimit:
+			if rateLimitRetries >= tmdb429MaxRetries {
+				return reqErr
+			}
+			fallback := base429Backoff * time.Duration(1<<rateLimitRetries)
+			wait = parseTMDBRetryAfter(retryAfterHdr, time.Now(), fallback, maxWait)
+			rateLimitRetries++
+		case tmdbRetryTransient:
+			if transientRetries >= 1 {
+				return reqErr
+			}
+			wait = transientBackoff
+			transientRetries++
+		default:
+			return reqErr
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return fmt.Errorf("TMDB 请求已取消: %s (%w)", reqPath, context.Canceled)
+				}
+				return reqErr
+			}
+		}
 	}
-	_, retryErr := doOnce()
-	return retryErr
 }
 
 func (c *TMDBClient) fullImageURL(base, p string) string {
@@ -552,21 +697,18 @@ type tmdbReleaseDatesPayload struct {
 	} `json:"results"`
 }
 
+type tmdbImageItem struct {
+	FilePath    string  `json:"file_path"`
+	ISO639_1    string  `json:"iso_639_1"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	VoteAverage float64 `json:"vote_average"`
+}
+
 type tmdbImagesPayload struct {
-	Posters []struct {
-		FilePath    string  `json:"file_path"`
-		ISO639_1    string  `json:"iso_639_1"`
-		Width       int     `json:"width"`
-		Height      int     `json:"height"`
-		VoteAverage float64 `json:"vote_average"`
-	} `json:"posters"`
-	Backdrops []struct {
-		FilePath    string  `json:"file_path"`
-		ISO639_1    string  `json:"iso_639_1"`
-		Width       int     `json:"width"`
-		Height      int     `json:"height"`
-		VoteAverage float64 `json:"vote_average"`
-	} `json:"backdrops"`
+	Posters   []tmdbImageItem `json:"posters"`
+	Backdrops []tmdbImageItem `json:"backdrops"`
+	Logos     []tmdbImageItem `json:"logos"`
 }
 
 type tmdbEpisodeGroupsPayload struct {
@@ -733,7 +875,9 @@ func (c *TMDBClient) getDetailWithOptions(
 	}
 	trimmedGroup := strings.TrimSpace(episodeGroupID)
 	res.Media.EpisodeGroup = trimmedGroup
-	if kind == "tv" { c.applyTVMetadataHook(ctx, tmdbID, res) }
+	if kind == "tv" {
+		c.applyTVMetadataHook(ctx, tmdbID, res)
+	}
 
 	// TV 剧集按需拉取单季或剧集组播出日历（各自独立 3h LRU 缓存与 singleflight）
 	if kind == "tv" && includeCalendar {
@@ -750,7 +894,9 @@ func (c *TMDBClient) getDetailWithOptions(
 			if sc, err := c.getSeasonCalendar(ctx, tmdbID, season, forceRefresh); err == nil && sc != nil {
 				res.Calendar = cloneEpisodeAirInfos(sc.Episodes)
 				if sc.originalEpisodes != nil {
-					if res.Media.Extra == nil { res.Media.Extra = make(map[string]any) }
+					if res.Media.Extra == nil {
+						res.Media.Extra = make(map[string]any)
+					}
 					res.Media.Extra["original_episodes"] = sc.originalEpisodes
 				}
 			} else if err != nil {
@@ -810,7 +956,9 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 	if err := c.getJSON(ctx, basePath, reqParams, &originalJSON); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(originalJSON, &detail); err != nil { return nil, err }
+	if err := json.Unmarshal(originalJSON, &detail); err != nil {
+		return nil, err
+	}
 
 	// 检查 append_to_response 是否已返回内嵌数据；若未返回（如精简 mock 服务器）再按需并发补拉
 	if lite {
@@ -1042,7 +1190,7 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 			Extra:            extra,
 		}
 		res := &TMDBDetailResult{
-			Media: media,
+			Media:        media,
 			originalJSON: originalJSON,
 		}
 		if len(partialErrs) > 0 {
@@ -1141,6 +1289,20 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 			VoteAverage: b.VoteAverage,
 		})
 	}
+	logos := make([]TMDBImageAsset, 0, len(images.Logos))
+	for _, l := range images.Logos {
+		logos = append(logos, TMDBImageAsset{
+			FilePath:    l.FilePath,
+			FullURL:     c.fullBackdropURL(l.FilePath),
+			Language:    l.ISO639_1,
+			Width:       l.Width,
+			Height:      l.Height,
+			VoteAverage: l.VoteAverage,
+		})
+	}
+	backdropFullURL := c.fullBackdropURL(detail.BackdropPath)
+	logoPath := selectPreferredTMDBLogoURL(logos)
+	thumbPath := selectPreferredTMDBThumbURL(backdrops, backdropFullURL)
 
 	media := domain.MediaInfo{
 		Source:           SourceTMDB,
@@ -1155,7 +1317,7 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 		TVDBID:           tvdbStr,
 		Overview:         overview,
 		PosterPath:       c.fullPosterURL(detail.PosterPath),
-		BackdropPath:     c.fullBackdropURL(detail.BackdropPath),
+		BackdropPath:     backdropFullURL,
 		VoteAverage:      detail.VoteAverage,
 		VoteCount:        detail.VoteCount,
 		NumberOfSeasons:  detail.NumberOfSeasons,
@@ -1178,6 +1340,13 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 				"episode_groups":    epGroups.Results,
 				"names":             allNames,
 				"seasons_air_dates": seasonAirDates,
+				"detail_enriched":   true,
+			}
+			if logoPath != "" {
+				extra["logo_path"] = logoPath
+			}
+			if thumbPath != "" {
+				extra["thumb_path"] = thumbPath
 			}
 			if s := strings.TrimSpace(detail.Status); s != "" {
 				extra["status"] = s
@@ -1198,9 +1367,12 @@ func (c *TMDBClient) fetchDetailBase(ctx context.Context, kind string, tmdbID in
 		Actors:          actors,
 		Recommendations: recommendations,
 		Certification:   certification,
-		originalJSON: originalJSON,
+		originalJSON:    originalJSON,
 		Posters:         posters,
 		Backdrops:       backdrops,
+		Logos:           logos,
+		LogoPath:        logoPath,
+		ThumbPath:       thumbPath,
 		EpisodeGroups:   epGroups.Results,
 	}
 	if len(partialErrs) > 0 {
@@ -1282,6 +1454,7 @@ func (c *TMDBClient) getSeasonCalendarOriginal(ctx context.Context, tmdbID int, 
 			AirDate      string `json:"air_date"`
 			PosterPath   string `json:"poster_path"`
 			Episodes     []struct {
+				ID            int     `json:"id"`
 				SeasonNumber  int     `json:"season_number"`
 				EpisodeNumber int     `json:"episode_number"`
 				Name          string  `json:"name"`
@@ -1307,6 +1480,7 @@ func (c *TMDBClient) getSeasonCalendarOriginal(ctx context.Context, tmdbID int, 
 				sn = seasonNumber
 			}
 			eps = append(eps, EpisodeAirInfo{
+				TMDBID:      ep.ID,
 				Season:      sn,
 				Episode:     ep.EpisodeNumber,
 				Name:        strings.TrimSpace(ep.Name),
@@ -1369,33 +1543,44 @@ func (c *TMDBClient) getEpisodeGroupCalendar(ctx context.Context, groupID string
 		}
 	}
 	fetch := func(callCtx context.Context) ([]EpisodeAirInfo, error) {
+		type epGroupEpisode struct {
+			ID            int     `json:"id"`
+			Order         int     `json:"order"`
+			SeasonNumber  int     `json:"season_number"`
+			EpisodeNumber int     `json:"episode_number"`
+			Name          string  `json:"name"`
+			Overview      string  `json:"overview"`
+			AirDate       string  `json:"air_date"`
+			Runtime       int     `json:"runtime"`
+			StillPath     string  `json:"still_path"`
+			VoteAverage   float64 `json:"vote_average"`
+		}
+		type epGroupBucket struct {
+			Order    int              `json:"order"`
+			Name     string           `json:"name"`
+			Episodes []epGroupEpisode `json:"episodes"`
+		}
 		var raw struct {
-			Groups []struct {
-				Order    int    `json:"order"`
-				Name     string `json:"name"`
-				Episodes []struct {
-					Order         int     `json:"order"`
-					SeasonNumber  int     `json:"season_number"`
-					EpisodeNumber int     `json:"episode_number"`
-					Name          string  `json:"name"`
-					Overview      string  `json:"overview"`
-					AirDate       string  `json:"air_date"`
-					Runtime       int     `json:"runtime"`
-					StillPath     string  `json:"still_path"`
-					VoteAverage   float64 `json:"vote_average"`
-				} `json:"episodes"`
-			} `json:"groups"`
+			Groups []epGroupBucket `json:"groups"`
 		}
 		path := fmt.Sprintf("/tv/episode_group/%s", url.PathEscape(trimmedID))
 		if err := c.getJSON(callCtx, path, map[string]string{"language": lang}, &raw); err != nil {
 			return nil, err
 		}
+		// 严格按 TMDB episode_group 的 group.order 与 episode.order 稳定排序后再编号，避免响应乱序导致集号错位
+		slices.SortStableFunc(raw.Groups, func(a, b epGroupBucket) int {
+			return cmp.Compare(a.Order, b.Order)
+		})
 		var out []EpisodeAirInfo
 		absIdx := 0
 		for _, grp := range raw.Groups {
+			slices.SortStableFunc(grp.Episodes, func(a, b epGroupEpisode) int {
+				return cmp.Compare(a.Order, b.Order)
+			})
 			for epIdx, ep := range grp.Episodes {
 				absIdx++
 				out = append(out, EpisodeAirInfo{
+					TMDBID:        ep.ID,
 					Season:        grp.Order,
 					Episode:       epIdx + 1,
 					AbsoluteIndex: absIdx,
@@ -1479,20 +1664,20 @@ func (c *TMDBClient) FindByExternalID(ctx context.Context, externalID, externalS
 }
 
 type tmdbListItem struct {
-	ID               int     `json:"id"`
-	MediaType        string  `json:"media_type"`
-	Title            string  `json:"title"`
-	Name             string  `json:"name"`
-	OriginalTitle    string  `json:"original_title"`
-	OriginalName     string  `json:"original_name"`
-	ReleaseDate      string  `json:"release_date"`
-	FirstAirDate     string  `json:"first_air_date"`
-	Overview         string  `json:"overview"`
-	PosterPath       string  `json:"poster_path"`
-	BackdropPath     string  `json:"backdrop_path"`
-	VoteAverage      float64 `json:"vote_average"`
-	VoteCount        int     `json:"vote_count"`
-	GenreIDs         []int   `json:"genre_ids"`
+	ID            int     `json:"id"`
+	MediaType     string  `json:"media_type"`
+	Title         string  `json:"title"`
+	Name          string  `json:"name"`
+	OriginalTitle string  `json:"original_title"`
+	OriginalName  string  `json:"original_name"`
+	ReleaseDate   string  `json:"release_date"`
+	FirstAirDate  string  `json:"first_air_date"`
+	Overview      string  `json:"overview"`
+	PosterPath    string  `json:"poster_path"`
+	BackdropPath  string  `json:"backdrop_path"`
+	VoteAverage   float64 `json:"vote_average"`
+	VoteCount     int     `json:"vote_count"`
+	GenreIDs      []int   `json:"genre_ids"`
 }
 
 var tmdbGenreZHNames = map[int]string{
@@ -1909,13 +2094,13 @@ func (c *TMDBClient) SearchPersons(ctx context.Context, query string, page int) 
 	}
 	var raw struct {
 		Results []struct {
-			ID                 int      `json:"id"`
-			Name               string   `json:"name"`
-			OriginalName       string   `json:"original_name"`
-			KnownForDepartment string   `json:"known_for_department"`
-			ProfilePath        string   `json:"profile_path"`
-			Popularity         float64  `json:"popularity"`
-			Gender             int      `json:"gender"`
+			ID                 int     `json:"id"`
+			Name               string  `json:"name"`
+			OriginalName       string  `json:"original_name"`
+			KnownForDepartment string  `json:"known_for_department"`
+			ProfilePath        string  `json:"profile_path"`
+			Popularity         float64 `json:"popularity"`
+			Gender             int     `json:"gender"`
 		} `json:"results"`
 	}
 	if err := c.getJSON(ctx, "/search/person", map[string]string{
@@ -2029,4 +2214,115 @@ func pickPreferredTMDBTranslationOverview(trans tmdbTranslationsPayload) string 
 		}
 	}
 	return firstNonEmpty(zhCN, zhSG, zhTW, zhHK, zhOther, enFallback)
+}
+
+func tmdbImageLangRank(lang string) int {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	switch {
+	case l == "zh" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_"):
+		return 0
+	case l == "en" || strings.HasPrefix(l, "en-") || strings.HasPrefix(l, "en_"):
+		return 1
+	case l == "" || l == "null" || l == "xx":
+		return 2
+	default:
+		return 3
+	}
+}
+
+// selectPreferredTMDBLogoURL 按语言优先级（zh → en → null/无语言 → 其它）并在同语言内优先 .png 选出最佳 clearlogo URL。
+func selectPreferredTMDBLogoURL(logos []TMDBImageAsset) string {
+	var (
+		best    TMDBImageAsset
+		hasBest bool
+	)
+	for _, item := range logos {
+		if strings.TrimSpace(item.FullURL) == "" {
+			continue
+		}
+		if !hasBest {
+			best = item
+			hasBest = true
+			continue
+		}
+		rankCur := tmdbImageLangRank(item.Language)
+		rankBest := tmdbImageLangRank(best.Language)
+		if rankCur != rankBest {
+			if rankCur < rankBest {
+				best = item
+			}
+			continue
+		}
+		pngCur := strings.HasSuffix(strings.ToLower(strings.TrimSpace(item.FilePath)), ".png")
+		pngBest := strings.HasSuffix(strings.ToLower(strings.TrimSpace(best.FilePath)), ".png")
+		if pngCur != pngBest {
+			if pngCur {
+				best = item
+			}
+			continue
+		}
+		if item.VoteAverage != best.VoteAverage {
+			if item.VoteAverage > best.VoteAverage {
+				best = item
+			}
+			continue
+		}
+		if item.Width > best.Width {
+			best = item
+		}
+	}
+	if !hasBest {
+		return ""
+	}
+	return strings.TrimSpace(best.FullURL)
+}
+
+// selectPreferredTMDBThumbURL 优先选取带语言横版图（zh → en，用于 Emby/Kodi landscape.jpg），无带语言横版图时回退默认 BackdropPath。
+func selectPreferredTMDBThumbURL(backdrops []TMDBImageAsset, fallbackBackdrop string) string {
+	var (
+		best    TMDBImageAsset
+		hasBest bool
+	)
+	for _, item := range backdrops {
+		if strings.TrimSpace(item.FullURL) == "" {
+			continue
+		}
+		rank := tmdbImageLangRank(item.Language)
+		if rank > 1 {
+			continue
+		}
+		if !hasBest {
+			best = item
+			hasBest = true
+			continue
+		}
+		bestRank := tmdbImageLangRank(best.Language)
+		if rank != bestRank {
+			if rank < bestRank {
+				best = item
+			}
+			continue
+		}
+		if item.VoteAverage != best.VoteAverage {
+			if item.VoteAverage > best.VoteAverage {
+				best = item
+			}
+			continue
+		}
+		if item.Width > best.Width {
+			best = item
+		}
+	}
+	if hasBest {
+		return strings.TrimSpace(best.FullURL)
+	}
+	if fb := strings.TrimSpace(fallbackBackdrop); fb != "" {
+		return fb
+	}
+	for _, item := range backdrops {
+		if u := strings.TrimSpace(item.FullURL); u != "" {
+			return u
+		}
+	}
+	return ""
 }

@@ -229,6 +229,19 @@ type alreadyExistsQBDriver struct {
 	already bool
 }
 
+func (d *alreadyExistsQBDriver) ListTorrents(_ context.Context, _ downloader.ListFilter) ([]downloader.TorrentItem, error) {
+	if !d.already {
+		return nil, nil
+	}
+	return []downloader.TorrentItem{
+		{
+			Hash: "8cf852ad00000000000000000000000000000001",
+			Name: "[LoliHouse] Already Seeded Show - 10",
+			Tags: []string{"MOVIEPILOT"},
+		},
+	}, nil
+}
+
 func (d *alreadyExistsQBDriver) AddTorrent(_ context.Context, opts downloader.AddOptions) (*downloader.AddResult, error) {
 	d.opts = append(d.opts, opts)
 	return &downloader.AddResult{

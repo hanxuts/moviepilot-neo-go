@@ -591,9 +591,12 @@ func TestGroup3_PluginEcosystemAPI_AllBugs(t *testing.T) {
 	// BUG-210: 插件静态 ESM 资产必须拒绝匿名访问(401)，允许已登录 JWT / resource Cookie / API_TOKEN 访问(200)
 	plugDir := filepath.Join(env.tmpDir, "plugins", "AuthAssetPlugin")
 	_ = os.MkdirAll(filepath.Join(plugDir, "ui", "dist"), 0o755)
-	_ = os.WriteFile(filepath.Join(plugDir, "manifest.yaml"), []byte("api_version: 1\nruntime: binary\nid: AuthAssetPlugin\nname: AuthAssetPlugin\nversion: 1.0.0\nbinary: bin/p\nui:\n  mode: esm\n  esm_entry: ui/dist/index.mjs\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(plugDir, "manifest.yaml"), []byte("api_version: 1\nruntime: binary\nid: AuthAssetPlugin\nname: AuthAssetPlugin\nversion: 1.0.0\nbinary: bin/p\npermissions:\n  - ui:esm\nui:\n  mode: esm\n  esm_entry: ui/dist/index.mjs\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(plugDir, "ui", "dist", "index.mjs"), []byte("export const ok = 1;\n"), 0o644)
 	_, _ = env.pluginMgr.Discover(context.Background())
+	if _, err := env.pluginMgr.UpdatePluginGrants(context.Background(), "AuthAssetPlugin", []string{"ui:esm"}, "admin"); err != nil {
+		t.Fatalf("授予 AuthAssetPlugin ui:esm 权限失败: %v", err)
+	}
 
 	assetURL := "/api/v1/plugin/assets/AuthAssetPlugin/ui/dist/index.mjs"
 	// 匿名请求 -> 401

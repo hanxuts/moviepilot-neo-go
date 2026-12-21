@@ -134,31 +134,30 @@ func (e *UserDataEngine) FetchUnreadMessages(ctx context.Context, cli *http.Clie
 		strings.TrimSpace(site.Runtime.Token) == "" {
 		return &SiteMessageFetchResult{}, nil
 	}
-	if cli == nil {
-		cli = e.httpClient
-	}
-	if cli == nil {
-		cli = &http.Client{Timeout: 15 * time.Second}
-	}
+	cli = e.resolveClient(ctx, cli, site)
+	reqCtx, cancel := context.WithTimeout(ctx, SiteRequestTimeout(site))
+	defer cancel()
 
 	schema := strings.ToLower(strings.TrimSpace(firstNonEmpty(site.Def.Schema, "NexusPhp")))
 	switch schema {
 	case "mtorrent":
-		return e.fetchMTeamUnreadMessages(ctx, cli, site)
+		return e.fetchMTeamUnreadMessages(reqCtx, cli, site)
+	case "sunnypt":
+		return e.fetchSunnyPTUnreadMessages(reqCtx, cli, site)
 	case "gazelle":
-		return e.fetchGazelleUnreadMessages(ctx, cli, site)
+		return e.fetchGazelleUnreadMessages(reqCtx, cli, site)
 	case "unit3d":
-		return e.fetchUnit3DUnreadMessages(ctx, cli, site)
-	case "rousipro", "sunnypt", "hdarea", "piggo", "fluxtorrent", "colapt":
-		if res, ok, err := e.tryFetchJSONAPIUnreadMessages(ctx, cli, site); ok {
+		return e.fetchUnit3DUnreadMessages(reqCtx, cli, site)
+	case "rousipro", "hdarea", "piggo", "fluxtorrent", "colapt":
+		if res, ok, err := e.tryFetchJSONAPIUnreadMessages(reqCtx, cli, site); ok {
 			return res, err
 		}
 		if strings.TrimSpace(site.Runtime.Cookie) == "" {
 			return &SiteMessageFetchResult{}, nil
 		}
-		return e.fetchNexusPHPUnreadMessages(ctx, cli, site)
+		return e.fetchNexusPHPUnreadMessages(reqCtx, cli, site)
 	default:
-		return e.fetchNexusPHPUnreadMessages(ctx, cli, site)
+		return e.fetchNexusPHPUnreadMessages(reqCtx, cli, site)
 	}
 }
 
@@ -170,12 +169,9 @@ func (e *UserDataEngine) FetchMessageDetail(ctx context.Context, cli *http.Clien
 	if site == nil || strings.TrimSpace(msg.URL) == "" {
 		return "", nil
 	}
-	if cli == nil {
-		cli = e.httpClient
-	}
-	if cli == nil {
-		cli = &http.Client{Timeout: 15 * time.Second}
-	}
+	cli = e.resolveClient(ctx, cli, site)
+	reqCtx, cancel := context.WithTimeout(ctx, SiteRequestTimeout(site))
+	defer cancel()
 
 	dom := firstNonEmpty(site.Def.Domain, site.Runtime.Domain)
 	base := normalizeSiteBaseURL(firstNonEmpty(site.Runtime.URL, site.Def.URL), dom)
@@ -183,13 +179,13 @@ func (e *UserDataEngine) FetchMessageDetail(ctx context.Context, cli *http.Clien
 
 	if schema == "gazelle" && strings.TrimSpace(msg.ID) != "" && base != "" {
 		convURL := base + "/ajax.php?action=inbox&type=viewconv&id=" + url.QueryEscape(strings.TrimSpace(msg.ID))
-		return e.fetchGazelleConvDetail(ctx, cli, site, convURL)
+		return e.fetchGazelleConvDetail(reqCtx, cli, site, convURL)
 	}
 
 	if !isSameSiteMessageURL(base, dom, msg.URL) {
 		return "", fmt.Errorf("站内信详情链接与站点域名不匹配，已拒绝访问")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, msg.URL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, msg.URL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -203,6 +199,7 @@ func (e *UserDataEngine) FetchMessageDetail(ctx context.Context, cli *http.Clien
 	if rerr != nil {
 		return "", rerr
 	}
+	body = decodeHTMLBytesToUTF8(body, resp.Header.Get("Content-Type"), site.Def.Encoding)
 	if resp.StatusCode != http.StatusOK ||
 		(resp.Request != nil && IsLoginRedirectURL(resp.Request.URL)) ||
 		looksLikeLoginRedirect(string(body)) {
@@ -217,7 +214,7 @@ func (e *UserDataEngine) FetchMessageDetail(ctx context.Context, cli *http.Clien
 			return "", nil
 		}
 	}
-	return ExtractNexusPHPMessageDetail(body), nil
+	return extractNexusPHPMessageDetailDecoded(body), nil
 }
 
 func (e *UserDataEngine) fetchMTeamUnreadMessages(ctx context.Context, cli *http.Client, site *ResolvedSite) (*SiteMessageFetchResult, error) {
@@ -260,6 +257,7 @@ func (e *UserDataEngine) fetchMTeamUnreadMessages(ctx context.Context, cli *http
 		if rerr != nil {
 			return nil, rerr
 		}
+		body = decodeHTMLBytesToUTF8(body, resp.Header.Get("Content-Type"), site.Def.Encoding)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if e.verifyMTeamAPIKeyHealthy(ctx, cli, site, apiBase, apiKey) {
 				return &SiteMessageFetchResult{
@@ -548,6 +546,56 @@ func (e *UserDataEngine) fetchUnit3DUnreadMessages(ctx context.Context, cli *htt
 	return &SiteMessageFetchResult{InboxURL: inboxURL}, nil
 }
 
+func (e *UserDataEngine) fetchSunnyPTUnreadMessages(ctx context.Context, cli *http.Client, site *ResolvedSite) (*SiteMessageFetchResult, error) {
+	dom := firstNonEmpty(site.Def.Domain, site.Runtime.Domain)
+	siteName := firstNonEmpty(site.Runtime.Name, site.Def.Name, dom)
+	base := normalizeSiteBaseURL(firstNonEmpty(site.Runtime.URL, site.Def.URL), dom)
+	apiKey := strings.TrimSpace(site.Runtime.APIKey)
+	if apiKey == "" {
+		return &SiteMessageFetchResult{InboxURL: base}, nil
+	}
+	sunnyBase := resolveSunnyPTAPIBase(site)
+	if sunnyBase == "" {
+		return &SiteMessageFetchResult{InboxURL: base}, fmt.Errorf("SunnyPT 站点缺少有效 API 地址")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sunnyBase+"/messages?unread_only=true&page=1&page_size=100", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", firstNonEmpty(site.Runtime.UA, "MoviePilot-Neo-Go/2.0"))
+	req.Header.Set("X-API-Key", apiKey)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	_ = resp.Body.Close()
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return &SiteMessageFetchResult{AuthFailed: true, InboxURL: base}, fmt.Errorf("站点鉴权失效（HTTP %d）", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &SiteMessageFetchResult{InboxURL: base}, fmt.Errorf("SunnyPT 消息接口返回异常（HTTP %d）", resp.StatusCode)
+	}
+	if authFailed, envErr := checkSunnyPTEnvelope(body); envErr != nil {
+		return &SiteMessageFetchResult{AuthFailed: authFailed, InboxURL: base}, envErr
+	}
+	msgs := parseGenericJSONMessages(body, dom, siteName, base)
+	totalUnread := len(msgs)
+	var envelope struct {
+		Data struct {
+			UnreadCount int `json:"unread_count"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &envelope) == nil && envelope.Data.UnreadCount > totalUnread {
+		totalUnread = envelope.Data.UnreadCount
+	}
+	return &SiteMessageFetchResult{Messages: msgs, TotalUnread: totalUnread, InboxURL: base}, nil
+}
+
 func (e *UserDataEngine) tryFetchJSONAPIUnreadMessages(ctx context.Context, cli *http.Client, site *ResolvedSite) (*SiteMessageFetchResult, bool, error) {
 	tok := strings.TrimSpace(firstNonEmpty(site.Runtime.Token, site.Runtime.APIKey))
 	if tok == "" {
@@ -712,6 +760,7 @@ func (e *UserDataEngine) fetchNexusPHPUnreadMessages(ctx context.Context, cli *h
 		if rerr != nil {
 			return nil, rerr
 		}
+		body = decodeHTMLBytesToUTF8(body, resp.Header.Get("Content-Type"), site.Def.Encoding)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return &SiteMessageFetchResult{AuthFailed: true, InboxURL: inboxURL}, fmt.Errorf("站点鉴权失效（HTTP %d）", resp.StatusCode)
 		}
@@ -732,7 +781,7 @@ func (e *UserDataEngine) fetchNexusPHPUnreadMessages(ctx context.Context, cli *h
 		if IsLoginRedirectURL(finalURL) || looksLikeLoginRedirect(string(body)) {
 			return &SiteMessageFetchResult{AuthFailed: true, InboxURL: inboxURL}, fmt.Errorf("站点返回登录页，Cookie 可能已失效")
 		}
-		msgs := ParseNexusPHPUnreadMessagesHTML(body, base, dom, siteName, cand.strictOnlyMark)
+		msgs := parseNexusPHPUnreadMessagesHTMLDecoded(body, base, dom, siteName, cand.strictOnlyMark)
 		if len(msgs) > 0 || idx == len(candidates)-1 || reNoUnreadMessagesHint.Match(body) || strings.Contains(strings.ToLower(string(body)), "viewmailbox") {
 			return &SiteMessageFetchResult{
 				Messages:    msgs,
@@ -750,6 +799,14 @@ func (e *UserDataEngine) fetchNexusPHPUnreadMessages(ctx context.Context, cli *h
 // ParseNexusPHPUnreadMessagesHTML 解析 NexusPHP/TTG/U2 等收件箱 HTML，提取未读站内信列表。
 // 当页面混杂已读标记（站点忽略 unread=yes 参数）或 strictOnlyMark=true 时，严格仅保留带未读标记的行，避免误推历史已读消息。
 func ParseNexusPHPUnreadMessagesHTML(body []byte, baseURL, dom, siteName string, strictOnlyMark bool) []SiteMessage {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	decoded := decodeHTMLBytesToUTF8(body, "", "")
+	return parseNexusPHPUnreadMessagesHTMLDecoded(decoded, baseURL, dom, siteName, strictOnlyMark)
+}
+
+func parseNexusPHPUnreadMessagesHTMLDecoded(body []byte, baseURL, dom, siteName string, strictOnlyMark bool) []SiteMessage {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
@@ -943,6 +1000,13 @@ func parseNexusPHPMessageRow(tr *xhtml.Node, cells []*xhtml.Node, baseURL, dom, 
 // 使用 DOM 树按优先级定位正文容器并严格屏蔽顶部导航栏（含经典 <td id="nav_block" class="text">）、
 // 页眉/页脚/用户信息栏/登录与回复表单，绝不回退抓整页 <body> 文本。
 func ExtractNexusPHPMessageDetail(body []byte) string {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return ""
+	}
+	return extractNexusPHPMessageDetailDecoded(decodeHTMLBytesToUTF8(body, "", ""))
+}
+
+func extractNexusPHPMessageDetailDecoded(body []byte) string {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return ""

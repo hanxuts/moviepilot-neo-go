@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
@@ -15,6 +17,9 @@ const (
 	cloud115CredsConfigKey      = "Cloud115Credentials"
 	cloud115GuardStateConfigKey = "Cloud115GuardState"
 )
+
+// cloud115CredsMu 串行化对 systemconfig["Cloud115Credentials"] 与 Storages(u115) 凭据的读改写，避免并发互相覆盖。
+var cloud115CredsMu sync.Mutex
 
 type persistedCloud115Credentials struct {
 	OpenAPI cloud115.OpenAPICredential `json:"openapi"`
@@ -344,6 +349,9 @@ func PersistCloud115CookieToDB(database *db.DB, app cloud115.CookieChannelApp, c
 	if isMaskedCloudSecret(cookie) {
 		return
 	}
+	cloud115CredsMu.Lock()
+	defer cloud115CredsMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -361,10 +369,120 @@ func PersistCloud115CookieToDB(database *db.DB, app cloud115.CookieChannelApp, c
 	_ = database.SetConfig(ctx, cloud115CredsConfigKey, stored)
 
 	// 同步回填至 Storages 中已有 u115 实例的 config.cookie，保证编辑存储时可见已配置状态
-	syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
+	_ = syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
 		cfg["cookie"] = cookie
 		cfg["cookie_app"] = string(normApp)
+		delete(cfg, "cookies")
 	})
+}
+
+// DeleteCloud115CookiesFromDB 显式删除数据库中指定终端槽位（或全部：app 为空或 "all"）的 115 Cookie 凭证，
+// 同时清理 Cloud115Credentials.cookies 与 Storages(u115).config.cookie/cookies/cookie_app，保留 OpenAPI 凭证完好。
+func DeleteCloud115CookiesFromDB(ctx context.Context, database *db.DB, app cloud115.CookieChannelApp) (removedApps []string, remainingApps []string, err error) {
+	if database == nil {
+		return nil, nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	rawApp := strings.ToLower(strings.TrimSpace(string(app)))
+	clearAll := rawApp == "" || rawApp == "all"
+	var targetApp cloud115.CookieChannelApp
+	if !clearAll {
+		switch rawApp {
+		case string(cloud115.AppWeb):
+			targetApp = cloud115.AppWeb
+		case string(cloud115.AppAndroid):
+			targetApp = cloud115.AppAndroid
+		case string(cloud115.AppTV):
+			targetApp = cloud115.AppTV
+		case string(cloud115.AppAlipayMini):
+			targetApp = cloud115.AppAlipayMini
+		default:
+			return nil, nil, fmt.Errorf("不支持的 115 Cookie 终端类型: %s", rawApp)
+		}
+	}
+
+	cloud115CredsMu.Lock()
+	defer cloud115CredsMu.Unlock()
+
+	var stored persistedCloud115Credentials
+	if raw, ok, gerr := database.GetConfig(ctx, cloud115CredsConfigKey); gerr != nil {
+		return nil, nil, gerr
+	} else if ok && raw != nil {
+		if b, merr := json.Marshal(raw); merr == nil {
+			_ = json.Unmarshal(b, &stored)
+		}
+	}
+
+	removedSet := make(map[cloud115.CookieChannelApp]struct{})
+	nextCookies := make(map[string]string)
+	for k, v := range stored.Cookies {
+		if isMaskedCloudSecret(v) {
+			continue
+		}
+		norm := normalizeCookieApp(k)
+		if clearAll || norm == targetApp {
+			removedSet[norm] = struct{}{}
+			continue
+		}
+		nextCookies[string(norm)] = strings.TrimSpace(v)
+	}
+	if len(nextCookies) == 0 {
+		stored.Cookies = nil
+	} else {
+		stored.Cookies = nextCookies
+	}
+	if serr := database.SetConfig(ctx, cloud115CredsConfigKey, stored); serr != nil {
+		return nil, nil, serr
+	}
+
+	appOrder := []cloud115.CookieChannelApp{
+		cloud115.AppWeb,
+		cloud115.AppAndroid,
+		cloud115.AppTV,
+		cloud115.AppAlipayMini,
+	}
+	var fallbackApp, fallbackCookie string
+	for _, a := range appOrder {
+		if ck, ok := nextCookies[string(a)]; ok && ck != "" {
+			remainingApps = append(remainingApps, string(a))
+			if fallbackCookie == "" {
+				fallbackApp = string(a)
+				fallbackCookie = ck
+			}
+		}
+	}
+
+	// 同步清理 Storages 中已有 u115 实例的 cookie/cookies/cookie_app，杜绝双源残留复活
+	if serr := syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
+		existingCookie := firstNonEmptyCloudStr(cloudStrVal(cfg["cookie"]), cloudStrVal(cfg["cookies"]))
+		existingApp := normalizeCookieApp(cloudStrVal(cfg["cookie_app"]))
+		if existingCookie != "" && (clearAll || existingApp == targetApp) {
+			removedSet[existingApp] = struct{}{}
+		}
+		if fallbackCookie == "" {
+			delete(cfg, "cookie")
+			delete(cfg, "cookies")
+			delete(cfg, "cookie_app")
+			return
+		}
+		if clearAll || existingApp == targetApp || existingCookie == "" {
+			cfg["cookie"] = fallbackCookie
+			cfg["cookie_app"] = fallbackApp
+			delete(cfg, "cookies")
+		}
+	}); serr != nil {
+		return nil, nil, serr
+	}
+
+	for _, a := range appOrder {
+		if _, ok := removedSet[a]; ok {
+			removedApps = append(removedApps, string(a))
+		}
+	}
+	return removedApps, remainingApps, nil
 }
 
 // PersistCloud115OpenAPIToDB 将 PKCE 换取或刷新的 OpenAPI 令牌持久化写入数据库，并回填至已有 u115 存储配置。
@@ -375,6 +493,9 @@ func PersistCloud115OpenAPIToDB(database *db.DB, cred cloud115.OpenAPICredential
 	if isMaskedCloudSecret(cred.AccessToken) && isMaskedCloudSecret(cred.RefreshToken) {
 		return
 	}
+	cloud115CredsMu.Lock()
+	defer cloud115CredsMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -387,7 +508,7 @@ func PersistCloud115OpenAPIToDB(database *db.DB, cred cloud115.OpenAPICredential
 	stored.OpenAPI = cred
 	_ = database.SetConfig(ctx, cloud115CredsConfigKey, stored)
 
-	syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
+	_ = syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
 		if !isMaskedCloudSecret(cred.AccessToken) {
 			cfg["access_token"] = strings.TrimSpace(cred.AccessToken)
 		}
@@ -406,6 +527,9 @@ func BackfillCloud115CredentialsToStorages(ctx context.Context, database *db.DB)
 	if database == nil {
 		return
 	}
+	cloud115CredsMu.Lock()
+	defer cloud115CredsMu.Unlock()
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -436,7 +560,7 @@ func BackfillCloud115CredentialsToStorages(ctx context.Context, database *db.DB)
 		}
 	}
 
-	syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
+	_ = syncCredentialToU115Storage(ctx, database, func(cfg map[string]any) {
 		if isMaskedCloudSecret(cloudStrVal(cfg["access_token"])) && !isMaskedCloudSecret(stored.OpenAPI.AccessToken) {
 			cfg["access_token"] = strings.TrimSpace(stored.OpenAPI.AccessToken)
 		}
@@ -455,18 +579,21 @@ func BackfillCloud115CredentialsToStorages(ctx context.Context, database *db.DB)
 	})
 }
 
-func syncCredentialToU115Storage(ctx context.Context, database *db.DB, mutate func(cfg map[string]any)) {
+func syncCredentialToU115Storage(ctx context.Context, database *db.DB, mutate func(cfg map[string]any)) error {
 	rawStorages, ok, err := database.GetConfig(ctx, "Storages")
-	if err != nil || !ok || rawStorages == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if !ok || rawStorages == nil {
+		return nil
 	}
 	b, err := json.Marshal(rawStorages)
 	if err != nil {
-		return
+		return err
 	}
 	var list []map[string]any
-	if json.Unmarshal(b, &list) != nil || len(list) == 0 {
-		return
+	if err := json.Unmarshal(b, &list); err != nil || len(list) == 0 {
+		return nil
 	}
 	updated := false
 	for i := range list {
@@ -482,8 +609,9 @@ func syncCredentialToU115Storage(ctx context.Context, database *db.DB, mutate fu
 		updated = true
 	}
 	if updated {
-		_ = database.SetConfig(ctx, "Storages", list)
+		return database.SetConfig(ctx, "Storages", list)
 	}
+	return nil
 }
 
 func normalizeCookieApp(raw string) cloud115.CookieChannelApp {

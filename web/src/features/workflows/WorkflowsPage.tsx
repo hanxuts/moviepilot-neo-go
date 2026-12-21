@@ -2596,7 +2596,7 @@ export default function WorkflowsPage() {
             title={workflows.length === 0 ? '暂无工作流' : '无匹配工作流'}
             description={
               workflows.length === 0
-                ? '可在右上角点击「新建工作流」或使用「模板」快速编排自动化流程'
+                ? '可点击「新建工作流」或从模板快速编排自动化流程'
                 : '可尝试清空关键词或切换触发状态筛选'
             }
           />

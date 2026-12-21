@@ -46,6 +46,7 @@ import {
   useSearchShortcut,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
+import { invalidateSiteQueries } from '@/lib/api/queryInvalidation'
 import type {
   SearchResultContext,
   SiteItem,
@@ -343,7 +344,7 @@ export default function SitesPage() {
       } else {
         toast.success(msg)
       }
-      void qc.invalidateQueries({ queryKey: ['sites'] })
+      void invalidateSiteQueries(qc)
     },
     onError: err => toast.error(err instanceof Error ? err.message : 'CookieCloud 同步失败'),
   })
@@ -356,7 +357,7 @@ export default function SitesPage() {
     },
     onSuccess: () => {
       toast.success('站点流量数据已刷新')
-      void qc.invalidateQueries({ queryKey: ['sites', 'userdata'] })
+      void invalidateSiteQueries(qc, 'userdata')
     },
     onError: err => toast.error(err instanceof Error ? err.message : '刷新站点流量数据失败，请稍后重试'),
   })
@@ -370,7 +371,7 @@ export default function SitesPage() {
     },
     onSuccess: (_, vars) => {
       toast.success(`已解除 ${vars.label || vars.domain} 熔断`)
-      void qc.invalidateQueries({ queryKey: ['sites', 'statistic'] })
+      void invalidateSiteQueries(qc, 'statistic')
     },
     onError: err => toast.error(err instanceof Error ? err.message : '解除站点熔断失败，请稍后重试'),
     onSettled: () => setResettingCircuitDomain(null),
@@ -385,7 +386,7 @@ export default function SitesPage() {
       } else {
         toast.success(`${site.name} 连通正常`)
       }
-      void qc.invalidateQueries({ queryKey: ['sites', 'statistic'] })
+      void invalidateSiteQueries(qc, 'statistic')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : `${site.name} 测试失败`)
     } finally {
@@ -449,7 +450,7 @@ export default function SitesPage() {
       if (savedSite?.id && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('mp:site-icon-cache-cleared', { detail: { siteId: savedSite.id } }))
       }
-      void qc.invalidateQueries({ queryKey: ['sites'] })
+      void invalidateSiteQueries(qc)
       if (testAfterSave && savedSite?.id) {
         void testSite(savedSite)
       }
@@ -467,7 +468,7 @@ export default function SitesPage() {
     onSuccess: () => {
       toast.success('已删除站点')
       setDeleteTarget(null)
-      void qc.invalidateQueries({ queryKey: ['sites'] })
+      void invalidateSiteQueries(qc)
     },
     onError: err => toast.error(err instanceof Error ? err.message : '删除站点失败，请稍后重试'),
   })
@@ -482,7 +483,7 @@ export default function SitesPage() {
     onSuccess: () => {
       toast.success('站点优先级已保存')
       setOptimisticOrder(null)
-      void qc.invalidateQueries({ queryKey: ['sites'] })
+      void invalidateSiteQueries(qc)
     },
     onError: err => {
       toast.error(err instanceof Error ? err.message : '保存优先级失败')
@@ -501,7 +502,7 @@ export default function SitesPage() {
       } else {
         toast.success(`${site.name} 数据已刷新`)
       }
-      void qc.invalidateQueries({ queryKey: ['sites', 'userdata'] })
+      void invalidateSiteQueries(qc, 'userdata')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : `刷新 ${site.name} 流量数据失败，请稍后重试`)
     } finally {
@@ -545,7 +546,7 @@ export default function SitesPage() {
       } else {
         toast.success(`批量测活完成：全部 ${ok} 个站点正常`)
       }
-      void qc.invalidateQueries({ queryKey: ['sites', 'statistic'] })
+      void invalidateSiteQueries(qc, 'statistic')
     } finally {
       setBatchTesting(false)
       setBatchTestProgress(null)
@@ -1203,7 +1204,7 @@ export default function SitesPage() {
         open={importDialogOpen}
         existingSites={sites}
         onOpenChange={setImportDialogOpen}
-        onImported={() => void qc.invalidateQueries({ queryKey: ['sites'] })}
+        onImported={() => void invalidateSiteQueries(qc)}
       />
 
       {/* 推送下载确认弹窗 */}

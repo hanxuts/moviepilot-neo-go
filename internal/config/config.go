@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,6 +48,7 @@ type BootstrapConfig struct {
 
 	SecretKey                        string
 	ResourceSecretKey                string
+	SecretKeyPersistWarning          string
 	APIToken                         string
 	Superuser                        string
 	SuperuserPassword                string
@@ -258,8 +261,9 @@ func LoadBootstrap(explicitConfigDir string) (*BootstrapConfig, error) {
 	logDir := lookup("LOG_DIR", filepath.Join(cfgDir, "logs"))
 	sqlitePath := lookup("DB_SQLITE_PATH", filepath.Join(cfgDir, "user.db"))
 	secretKey := lookup("SECRET_KEY", "")
+	var secretPersistWarn string
 	if secretKey == "" {
-		secretKey = randomURLSafeToken(32)
+		secretKey, secretPersistWarn = loadOrCreatePersistedSecretKey(cfgDir)
 	}
 	resourceSecretKey := lookup("RESOURCE_SECRET_KEY", "")
 	if resourceSecretKey == "" {
@@ -289,6 +293,7 @@ func LoadBootstrap(explicitConfigDir string) (*BootstrapConfig, error) {
 		DBPoolRecycle:                    lookupInt("DB_POSTGRESQL_POOL_RECYCLE", 1800),
 		SecretKey:                        secretKey,
 		ResourceSecretKey:                resourceSecretKey,
+		SecretKeyPersistWarning:          secretPersistWarn,
 		APIToken:                         lookup("API_TOKEN", ""),
 		Superuser:                        lookup("SUPERUSER", "admin"),
 		SuperuserPassword:                lookup("SUPERUSER_PASSWORD", ""),
@@ -361,4 +366,96 @@ func randomURLSafeToken(numBytes int) string {
 	b := make([]byte, numBytes)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func isValidPersistedSecretKey(val string) bool {
+	if len(val) < 16 || len(val) > 512 {
+		return false
+	}
+	for _, r := range val {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// loadOrCreatePersistedSecretKey 在未显式配置 SECRET_KEY 时，优先读取 <ConfigDir>/.secret_key；
+// 不存在或内容无效时生成一次随机密钥并以 0600 权限原子落盘（并发无覆盖竞态，只读目录清晰告警且绝不泄露明文）。
+func loadOrCreatePersistedSecretKey(cfgDir string) (string, string) {
+	keyPath := filepath.Join(cfgDir, ".secret_key")
+	if existing, ok := readPersistedSecretKey(keyPath); ok {
+		return existing, ""
+	}
+
+	generated := randomURLSafeToken(32)
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		return generated, fmt.Sprintf("创建配置目录失败(%s): %v", cfgDir, err)
+	}
+
+	tmpFile, err := os.CreateTemp(cfgDir, ".secret_key.tmp.*")
+	if err != nil {
+		return generated, fmt.Sprintf("创建临时密钥文件失败(%s): %v", keyPath, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return generated, fmt.Sprintf("设置临时密钥文件权限失败(%s): %v", keyPath, err)
+	}
+	if _, err := tmpFile.WriteString(generated + "\n"); err != nil {
+		_ = tmpFile.Close()
+		return generated, fmt.Sprintf("写入临时密钥文件失败(%s): %v", keyPath, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return generated, fmt.Sprintf("刷盘临时密钥文件失败(%s): %v", keyPath, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return generated, fmt.Sprintf("关闭临时密钥文件失败(%s): %v", keyPath, err)
+	}
+
+	// 优先使用硬链接原子无覆盖落盘，避免并发启动时互相覆盖已生成的 .secret_key
+	if linkErr := os.Link(tmpPath, keyPath); linkErr == nil {
+		_ = os.Remove(tmpPath)
+		cleanupTmp = false
+		_ = os.Chmod(keyPath, 0o600)
+		return generated, ""
+	} else if errors.Is(linkErr, os.ErrExist) {
+		if existing, ok := readPersistedSecretKey(keyPath); ok {
+			return existing, ""
+		}
+	}
+
+	// 目标文件损坏/为空或当前文件系统不支持硬链接时，回退原子 os.Rename
+	if renErr := os.Rename(tmpPath, keyPath); renErr != nil {
+		if existing, ok := readPersistedSecretKey(keyPath); ok {
+			return existing, ""
+		}
+		return generated, fmt.Sprintf("持久化密钥文件失败(%s): %v", keyPath, renErr)
+	}
+	cleanupTmp = false
+	_ = os.Chmod(keyPath, 0o600)
+	return generated, ""
+}
+
+func readPersistedSecretKey(keyPath string) (string, bool) {
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if !isValidPersistedSecretKey(trimmed) {
+		return "", false
+	}
+	if info, statErr := os.Stat(keyPath); statErr == nil && info.Mode().Perm() != 0o600 {
+		_ = os.Chmod(keyPath, 0o600)
+	}
+	return trimmed, true
 }

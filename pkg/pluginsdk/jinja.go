@@ -9,7 +9,10 @@ import (
 	"unicode"
 )
 
-const maxJinjaASTCacheSize = 4096
+const (
+	maxJinjaASTCacheSize = 4096
+	maxZfillWidth        = 128
+)
 
 type compiledJinjaAST struct {
 	nodes      []jinjaNode
@@ -1162,13 +1165,7 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 		}
 		return "", nil
 	case "zfill":
-		width := 0
-		if len(args) > 0 {
-			if f, ok := jinjaToFloat(args[0]); ok {
-				width = int(f)
-			}
-		}
-		return applyZfill(jinjaToString(val), width), nil
+		return applyZfill(jinjaToString(val), parseZfillWidth(args)), nil
 	case "replace":
 		s := jinjaToString(val)
 		if len(args) >= 2 {
@@ -1249,13 +1246,7 @@ func (e jMethodExpr) eval(env map[string]any) (any, error) {
 	s := jinjaToString(val)
 	switch e.name {
 	case "zfill":
-		width := 0
-		if len(args) > 0 {
-			if f, ok := jinjaToFloat(args[0]); ok {
-				width = int(f)
-			}
-		}
-		return applyZfill(s, width), nil
+		return applyZfill(s, parseZfillWidth(args)), nil
 	case "isdigit":
 		return isAllASCIIDigits(s), nil
 	case "lower":
@@ -1349,8 +1340,28 @@ func (e jIndexExpr) eval(env map[string]any) (any, error) {
 	return nil, nil
 }
 
+func parseZfillWidth(args []any) int {
+	if len(args) == 0 {
+		return 0
+	}
+	f, ok := jinjaToFloat(args[0])
+	if !ok || math.IsNaN(f) || f <= 0 {
+		return 0
+	}
+	if math.IsInf(f, 1) || f >= float64(maxZfillWidth) {
+		return maxZfillWidth
+	}
+	return int(f)
+}
+
 func applyZfill(s string, width int) string {
-	if width <= 0 || len(s) >= width {
+	if width <= 0 {
+		return s
+	}
+	if width > maxZfillWidth {
+		width = maxZfillWidth
+	}
+	if len(s) >= width {
 		return s
 	}
 	return strings.Repeat("0", width-len(s)) + s

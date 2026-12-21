@@ -74,22 +74,298 @@ func NormalizeSyncDeleteMode(mode string) string {
 	}
 }
 
+const (
+	defaultDeleteExecTimeout         = 10 * time.Minute
+	defaultStatusUpdateTimeout       = 10 * time.Second
+	defaultNotifyTimeout             = 15 * time.Second
+	defaultStaleExecutingThreshold   = 15 * time.Minute
+	defaultAsyncAutoDeleteWaitWindow = 1500 * time.Millisecond
+)
+
 // WebhookProcessor 统一解析 Emby / Jellyfin / Plex Webhook（支持 POST JSON、POST Form 与 GET 未编码 +/& 兼容），
 // 并按 SyncDeletePolicy 驱动 Emby 同步删除（待确认审批 / 自动仅删 STRM / 自动同步删云端）。
 type WebhookProcessor struct {
-	mu                   sync.RWMutex
-	claimMu              sync.Mutex
-	inFlight             map[int64]bool
-	policy               SyncDeletePolicy
-	policyConfigured     bool
-	DeleteConfirmEnabled bool // 兼容旧字段；调用 SetSyncDeletePolicy 后以 policy 为准
-	ConfirmStore         DeleteConfirmStore
-	StrmStore            domain.StrmMetaStore
-	FindStrmsByPrefix    func(ctx context.Context, pathPrefix string) ([]domain.StrmRecord, error)
-	Notifier             domain.NotificationSender
-	Publisher            domain.EventPublisher
-	OnExecuteDelete      DeleteActionCallback
-	Logger               *slog.Logger
+	mu                      sync.RWMutex
+	claimMu                 sync.Mutex
+	inFlight                map[int64]string // confirmID -> targetKey
+	inFlightTargets         map[string]int64 // targetKey -> confirmID
+	persistFailedIDs        map[int64]bool   // 已完成删片但 executed 落库失败的记录（按 BUG-242 保留 executing 防重入）
+	lifecycleMu             sync.Mutex
+	baseCtx                 context.Context
+	shutdownCtx             context.Context
+	shutdownCancel          context.CancelFunc
+	bgWG                    sync.WaitGroup
+	policy                  SyncDeletePolicy
+	policyConfigured        bool
+	DeleteConfirmEnabled    bool          // 兼容旧字段；调用 SetSyncDeletePolicy 后以 policy 为准
+	ExecTimeout             time.Duration // 单次同步删除最大执行超时（默认 10 分钟，避免整季删除被短请求掐断）
+	StatusUpdateTimeout     time.Duration // 状态落库与失败回滚的独立超时上下文（默认 10 秒）
+	StaleExecutingThreshold time.Duration // 运行时僵尸 executing 超期自愈阈值（默认 15 分钟）
+	AsyncAutoDelete         bool          // true 时自动同步删除在后台受控 goroutine 中执行，快速响应 Webhook 防止客户端 20s 断连重发
+	AsyncAutoDeleteWait     time.Duration // AsyncAutoDelete 模式下短同步等待窗口（<=0 时默认 1.5s，单集快删可当次返回结果）
+	AsyncApproveWait        time.Duration // 手动审批等待窗口（>0 时长耗时整季删除超时后先返回 executing，后台继续完成）
+	ConfirmStore            DeleteConfirmStore
+	StrmStore               domain.StrmMetaStore
+	FindStrmsByPrefix       func(ctx context.Context, pathPrefix string) ([]domain.StrmRecord, error)
+	SelfDeleteSuppressor    *SelfDeleteSuppressor
+	Notifier                domain.NotificationSender
+	Publisher               domain.EventPublisher
+	OnExecuteDelete         DeleteActionCallback
+	Logger                  *slog.Logger
+}
+
+// SetBaseContext 绑定应用生命周期上下文；应用退出时会自动取消在途删除任务并触发干净回滚。
+func (p *WebhookProcessor) SetBaseContext(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	p.lifecycleMu.Lock()
+	p.baseCtx = ctx
+	p.lifecycleMu.Unlock()
+}
+
+func (p *WebhookProcessor) ensureLifecycleContexts() (context.Context, context.Context) {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+	if p.shutdownCtx == nil {
+		p.shutdownCtx, p.shutdownCancel = context.WithCancel(context.Background())
+	}
+	return p.baseCtx, p.shutdownCtx
+}
+
+func (p *WebhookProcessor) deleteExecTimeout() time.Duration {
+	if p != nil && p.ExecTimeout > 0 {
+		return p.ExecTimeout
+	}
+	return defaultDeleteExecTimeout
+}
+
+func (p *WebhookProcessor) statusUpdateTimeout() time.Duration {
+	if p != nil && p.StatusUpdateTimeout > 0 {
+		return p.StatusUpdateTimeout
+	}
+	return defaultStatusUpdateTimeout
+}
+
+func (p *WebhookProcessor) staleExecutingThreshold() time.Duration {
+	if p != nil && p.StaleExecutingThreshold > 0 {
+		return p.StaleExecutingThreshold
+	}
+	return defaultStaleExecutingThreshold
+}
+
+func (p *WebhookProcessor) asyncAutoDeleteWait() time.Duration {
+	if p != nil && p.AsyncAutoDeleteWait > 0 {
+		return p.AsyncAutoDeleteWait
+	}
+	return defaultAsyncAutoDeleteWaitWindow
+}
+
+// newDeleteExecContext 构造脱离 HTTP 请求取消、保留日志 trace 值且受应用生命周期与充裕超时管控的删除执行上下文。
+func (p *WebhookProcessor) newDeleteExecContext(reqCtx context.Context) (context.Context, context.CancelFunc) {
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	detached := context.WithoutCancel(reqCtx)
+	execCtx, cancel := context.WithTimeout(detached, p.deleteExecTimeout())
+	baseCtx, shutdownCtx := p.ensureLifecycleContexts()
+
+	var stopBase, stopShutdown func() bool
+	if baseCtx != nil && baseCtx.Done() != nil {
+		stopBase = context.AfterFunc(baseCtx, cancel)
+	}
+	if shutdownCtx != nil && shutdownCtx.Done() != nil {
+		stopShutdown = context.AfterFunc(shutdownCtx, cancel)
+	}
+	return execCtx, func() {
+		if stopBase != nil {
+			stopBase()
+		}
+		if stopShutdown != nil {
+			stopShutdown()
+		}
+		cancel()
+	}
+}
+
+// newStatusPersistContext 构造独立于已取消业务上下文的状态持久化/回滚上下文（默认 10s 超时）。
+func (p *WebhookProcessor) newStatusPersistContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), p.statusUpdateTimeout())
+}
+
+// newNotifyContext 构造独立的异步通知发送上下文（默认 15s 超时）。
+func (p *WebhookProcessor) newNotifyContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), defaultNotifyTimeout)
+}
+
+// WaitBackground 等待全部后台同步删除 goroutine 执行完毕（受 ctx 超时管控）。
+func (p *WebhookProcessor) WaitBackground(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		p.bgWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown 优雅停机：通知在途后台删除任务安全取消并等待其完成独立上下文回滚。
+func (p *WebhookProcessor) Shutdown(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	p.lifecycleMu.Lock()
+	cancel := p.shutdownCancel
+	p.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return p.WaitBackground(ctx)
+}
+
+// InFlightIDs 返回当前进程内正在执行的同步删除确认单 ID 列表。
+func (p *WebhookProcessor) InFlightIDs() []int64 {
+	if p == nil {
+		return nil
+	}
+	p.claimMu.Lock()
+	defer p.claimMu.Unlock()
+	if len(p.inFlight) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(p.inFlight))
+	for id := range p.inFlight {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// IsInFlight 判断指定确认单是否仍在当前进程内存中活跃执行。
+func (p *WebhookProcessor) IsInFlight(id int64) bool {
+	if p == nil || id <= 0 {
+		return false
+	}
+	p.claimMu.Lock()
+	_, ok := p.inFlight[id]
+	p.claimMu.Unlock()
+	return ok
+}
+
+func (p *WebhookProcessor) excludedRecoveryIDs(allowInFlightID int64) []int64 {
+	p.claimMu.Lock()
+	defer p.claimMu.Unlock()
+	seen := make(map[int64]bool, len(p.inFlight)+len(p.persistFailedIDs))
+	ids := make([]int64, 0, len(p.inFlight)+len(p.persistFailedIDs))
+	for id := range p.inFlight {
+		if allowInFlightID > 0 && id == allowInFlightID {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	// persistFailedIDs 严格无条件排除（含 allowInFlightID），防止 BUG-242 已删片但落库失败的记录被恢复重入
+	for id := range p.persistFailedIDs {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (p *WebhookProcessor) markPersistFailed(id int64) {
+	p.claimMu.Lock()
+	if p.persistFailedIDs == nil {
+		p.persistFailedIDs = make(map[int64]bool)
+	}
+	p.persistFailedIDs[id] = true
+	p.claimMu.Unlock()
+}
+
+// RecoverExecutingOnStartup 服务启动自愈：将旧进程崩溃或异常遗留的全部 executing 状态记录复位为 pending。
+func (p *WebhookProcessor) RecoverExecutingOnStartup(ctx context.Context) (int64, error) {
+	if p == nil || p.ConfirmStore == nil {
+		return 0, nil
+	}
+	recoveryStore, ok := p.ConfirmStore.(DeleteConfirmRecoveryStore)
+	if !ok {
+		return 0, nil
+	}
+	rCtx, cancel := p.newStatusPersistContext(ctx)
+	defer cancel()
+	n, err := recoveryStore.ResetAllExecuting(rCtx)
+	if err != nil {
+		if p.Logger != nil {
+			p.Logger.WarnContext(rCtx, "启动自愈残留 executing 同步删除记录失败", "error", err.Error())
+		}
+		return 0, err
+	}
+	if n > 0 && p.Logger != nil {
+		p.Logger.InfoContext(rCtx, fmt.Sprintf("服务启动自愈：已将 %d 条残留 executing 状态的 Emby 同步删除记录重置为待确认", n),
+			"recovered_count", n)
+	}
+	return n, nil
+}
+
+// RecoverStaleExecuting 运行时超期僵尸自愈：将超期且不在活跃执行集合中的 executing 记录安全复位为 pending。
+func (p *WebhookProcessor) RecoverStaleExecuting(ctx context.Context) (int64, error) {
+	return p.recoverStaleExecuting(ctx, 0)
+}
+
+func (p *WebhookProcessor) recoverStaleExecuting(ctx context.Context, allowInFlightID int64) (int64, error) {
+	if p == nil || p.ConfirmStore == nil {
+		return 0, nil
+	}
+	recoveryStore, ok := p.ConfirmStore.(DeleteConfirmRecoveryStore)
+	if !ok {
+		return 0, nil
+	}
+	olderThan := time.Now().UTC().Add(-p.staleExecutingThreshold())
+	exclude := p.excludedRecoveryIDs(allowInFlightID)
+	rCtx, cancel := p.newStatusPersistContext(ctx)
+	defer cancel()
+	n, err := recoveryStore.ResetStaleExecuting(rCtx, olderThan, exclude)
+	if err != nil {
+		if p.Logger != nil {
+			p.Logger.WarnContext(rCtx, "运行时自愈超期 executing 同步删除记录失败", "error", err.Error())
+		}
+		return 0, err
+	}
+	if n > 0 && p.Logger != nil {
+		p.Logger.WarnContext(rCtx, fmt.Sprintf("运行时僵尸自愈：已将 %d 条超期卡死的 executing 同步删除记录重置为待确认", n),
+			"recovered_count", n, "threshold_sec", int(p.staleExecutingThreshold().Seconds()))
+	}
+	return n, nil
+}
+
+func deleteTargetDedupKey(rec *DeleteConfirmRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if sp := strings.TrimSpace(rec.StrmPath); sp != "" {
+		return "strm:" + filepath.Clean(sp)
+	}
+	if iid := strings.TrimSpace(rec.ItemID); iid != "" {
+		return "item:" + strings.TrimSpace(rec.ServerName) + "|" + iid
+	}
+	return ""
 }
 
 // SetSyncDeletePolicy 线程安全地热更新同步删除策略。
@@ -110,6 +386,11 @@ func (p *WebhookProcessor) SetSyncDeletePolicy(pol SyncDeletePolicy) {
 		pol.AllowedStrmRoots = cleanedRoots
 	}
 	p.mu.Lock()
+	// B-13：当配置刷新未显式传入 AllowedStrmRoots 且 LocalStrmRoot 未变更时，原子保留现有多目录白名单，
+	// 避免刷新窗口期瞬态丢失 AllowedStrmRoots 导致合法多映射目录被误判越界拦截。
+	if pol.AllowedStrmRoots == nil && p.policyConfigured && len(p.policy.AllowedStrmRoots) > 0 && pol.LocalStrmRoot == p.policy.LocalStrmRoot {
+		pol.AllowedStrmRoots = append([]string(nil), p.policy.AllowedStrmRoots...)
+	}
 	p.policy = pol
 	p.policyConfigured = true
 	p.DeleteConfirmEnabled = pol.Enabled
@@ -625,6 +906,7 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 	mappedPath := mapEmbyPathToLocal(ev.ItemPath, pol.EmbyPathPrefix, pol.LocalStrmRoot)
 	allowedRoots := pol.effectiveAllowedStrmRoots()
 	var cloudPath, strmPath string
+	var resolvedTargetStrms []string
 	if mappedPath != "" {
 		if domain.HasDotDotSegment(mappedPath) {
 			if p.Logger != nil {
@@ -655,26 +937,40 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 				}
 			}
 			strmPath = mappedPath
+			if strmPath != "" {
+				resolvedTargetStrms = append(resolvedTargetStrms, strmPath)
+			}
 		}
 		if p.StrmStore != nil {
 			if rec, _ := p.StrmStore.GetStrmByPath(ctx, mappedPath); rec != nil {
 				cloudPath = rec.CloudPath
 				strmPath = rec.StrmPath
+				if strmPath != "" && len(resolvedTargetStrms) == 0 {
+					resolvedTargetStrms = append(resolvedTargetStrms, strmPath)
+				}
 			} else if ev.ItemPath != "" && ev.ItemPath != mappedPath {
 				if rec, _ := p.StrmStore.GetStrmByPath(ctx, ev.ItemPath); rec != nil {
 					cloudPath = rec.CloudPath
 					strmPath = rec.StrmPath
+					if strmPath != "" && len(resolvedTargetStrms) == 0 {
+						resolvedTargetStrms = append(resolvedTargetStrms, strmPath)
+					}
 				}
 			}
 		}
-		// 若为整剧/整季/电影目录，按路径前缀检索首个关联 STRM，填充摘要以便日志与云端联动
+		// 若为整剧/整季/电影目录，按路径前缀检索关联 STRM，填充摘要以便日志与云端联动
 		if strmPath == "" && p.FindStrmsByPrefix != nil {
 			if matches, _ := p.FindStrmsByPrefix(ctx, mappedPath); len(matches) > 0 {
 				strmPath = mappedPath
 				cloudPath = matches[0].CloudPath
 				if len(matches) > 1 {
-					// 多文件目录场景：取共同父目录作为云端目录展示
+					// 多文件目录场景：取共同父目录作为云端目录展示（执行器严禁在 targets 为空时直接按该目录删云端）
 					cloudPath = filepath.ToSlash(filepath.Dir(matches[0].CloudPath))
+				}
+				for _, m := range matches {
+					if sp := strings.TrimSpace(m.StrmPath); sp != "" {
+						resolvedTargetStrms = append(resolvedTargetStrms, sp)
+					}
 				}
 			}
 		}
@@ -697,6 +993,26 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 		}
 	}
 
+	// Issue #182/#184 防线 2：拦截 MP 内部主动清理 .strm 引发的 Emby media_del 自删回环，
+	// 绝不创建 emby_delete_confirm、绝不执行同步删云端、绝不刷屏通知。
+	if p.SelfDeleteSuppressor != nil {
+		if suppressed, matchReason := p.SelfDeleteSuppressor.MatchWebhookTarget(mappedPath, strmPath, cloudPath, resolvedTargetStrms); suppressed {
+			if p.Logger != nil {
+				p.Logger.InfoContext(ctx, fmt.Sprintf("忽略 MP 内部自删触发的 Emby 删片回环事件：%s", firstNonEmpty(ev.ItemName, filepath.Base(strmPath), filepath.Base(mappedPath))),
+					"reason", "suppressed_self_delete",
+					"match_reason", matchReason,
+					"server", ev.ServerName,
+					"title", ev.ItemName,
+					"item_path", ev.ItemPath,
+					"mapped_path", mappedPath,
+					"strm_path", strmPath,
+					"cloud_path", cloudPath,
+				)
+			}
+			return nil, nil
+		}
+	}
+
 	rawJSON, _ := json.Marshal(ev.Raw)
 	rec := &DeleteConfirmRecord{
 		ServerName: ev.ServerName,
@@ -709,6 +1025,40 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 		Status:     "pending",
 		CreatedAt:  time.Now(),
 	}
+
+	// 并发与幂等去重（B-13）：
+	// 1) 无论自动模式还是 confirm 模式，若相同删片目标已在活跃执行中，直接复用活跃记录，防止并发冲撞；
+	// 2) confirm 模式下若已存在同 targetKey 的 pending 确认单，直接幂等复用已有待审批记录，不重复建单或重发通知。
+	targetKey := deleteTargetDedupKey(rec)
+	if targetKey != "" {
+		if activeID, exists := p.findInFlightByTarget(targetKey); exists {
+			if p.Logger != nil {
+				p.Logger.InfoContext(ctx, fmt.Sprintf("相同 Emby 同步删除目标正在执行中，已忽略重复触发：%s", rec.ItemName),
+					"server", rec.ServerName, "title", rec.ItemName, "active_confirm_id", activeID, "strm_path", rec.StrmPath)
+			}
+			if existing, gerr := p.ConfirmStore.GetByID(ctx, activeID); gerr == nil && existing != nil {
+				return existing, nil
+			}
+			rec.ID = activeID
+			rec.Status = "executing"
+			return rec, nil
+		}
+		if pol.Mode == SyncDeleteModeConfirm {
+			if pendings, lerr := p.ConfirmStore.ListPending(ctx); lerr == nil {
+				for i := range pendings {
+					if deleteTargetDedupKey(&pendings[i]) == targetKey {
+						if p.Logger != nil {
+							p.Logger.InfoContext(ctx, fmt.Sprintf("相同 Emby 删片确认单已存在，已按幂等去重复用：%s", rec.ItemName),
+								"server", rec.ServerName, "title", rec.ItemName, "existing_confirm_id", pendings[i].ID, "strm_path", rec.StrmPath)
+						}
+						existing := pendings[i]
+						return &existing, nil
+					}
+				}
+			}
+		}
+	}
+
 	id, err := p.ConfirmStore.Create(ctx, rec)
 	if err != nil {
 		if p.Logger != nil {
@@ -719,9 +1069,10 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 	}
 	rec.ID = id
 
-	// 自动同步删除模式（auto_strm / auto_both）：先原子 claim(pending -> executing) 防止重入，再执行删除并严格校验 executed 落库
+	// 自动同步删除模式（auto_strm / auto_both）：先原子 claim(pending -> executing) 防止重入，
+	// 随后在脱离 HTTP 请求取消的受控 goroutine 中执行删除，并使用独立超时上下文落库/回滚。
 	if pol.Mode == SyncDeleteModeAutoStrm || pol.Mode == SyncDeleteModeAutoBoth {
-		if !p.acquireDeleteSlot(id) {
+		if !p.acquireDeleteSlot(id, targetKey) {
 			return rec, ErrDeleteNotPending
 		}
 		claimed, claimErr := p.claimPendingConfirm(ctx, id, "executing")
@@ -739,68 +1090,215 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 		rec.Status = "executing"
 
 		deleteCloud := pol.Mode == SyncDeleteModeAutoBoth
-		execErr := error(nil)
-		if p.OnExecuteDelete != nil {
-			execErr = p.OnExecuteDelete(ctx, rec, deleteCloud)
+		recSnapshot := *rec
+		type autoExecResult struct {
+			rec            DeleteConfirmRecord
+			err            error
+			fallbackToPend bool
 		}
-		if execErr == nil {
-			if uerr := p.ConfirmStore.UpdateStatus(ctx, id, "executed", ""); uerr != nil {
-				p.releaseDeleteSlot(id)
-				// BUG-242：删除已真实执行但 executed 持久化失败时，绝不恢复为 pending（防止 ApproveDelete 重入重复删片），也不发完成通知
+		doneCh := make(chan autoExecResult, 1)
+		p.bgWG.Add(1)
+		go func(reqCtx context.Context, taskRec DeleteConfirmRecord, policyCopy SyncDeletePolicy) {
+			defer p.bgWG.Done()
+			execCtx, cancelExec := p.newDeleteExecContext(reqCtx)
+			defer cancelExec()
+
+			res := p.runAutoDelete(execCtx, taskRec, policyCopy, deleteCloud)
+			if res.fallbackToPend {
+				p.notifyPendingConfirm(execCtx, &res.rec, ev, policyCopy)
+			}
+			doneCh <- autoExecResult{
+				rec:            res.rec,
+				err:            res.err,
+				fallbackToPend: res.fallbackToPend,
+			}
+		}(ctx, recSnapshot, pol)
+
+		if p.AsyncAutoDelete {
+			wait := p.asyncAutoDeleteWait()
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			select {
+			case res := <-doneCh:
+				out := res.rec
+				return &out, res.err
+			case <-timer.C:
 				if p.Logger != nil {
-					p.Logger.ErrorContext(ctx, fmt.Sprintf("Emby 自动同步删除已执行但状态落库失败（保留 executing 防止重复执行）：%s", rec.ItemName),
+					p.Logger.InfoContext(ctx, fmt.Sprintf("Emby 自动同步删除已转入后台继续执行：%s", rec.ItemName),
 						"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
-						"strm_path", rec.StrmPath, "cloud_path", rec.CloudPath, "delete_cloud", deleteCloud, "error", uerr.Error())
+						"strm_path", rec.StrmPath, "cloud_path", rec.CloudPath, "delete_cloud", deleteCloud)
 				}
-				return rec, fmt.Errorf("mediaserver: 自动删除已执行但状态持久化失败(confirm_id=%d): %w", id, uerr)
+				executingCopy := recSnapshot
+				executingCopy.Status = "executing"
+				return &executingCopy, nil
+			case <-ctx.Done():
+				executingCopy := recSnapshot
+				executingCopy.Status = "executing"
+				return &executingCopy, nil
 			}
-			p.releaseDeleteSlot(id)
-			rec.Status = "executed"
-			modeLabel := "自动仅删本地 STRM"
-			if deleteCloud {
-				modeLabel = "自动同步删 STRM + 115 云端"
-			}
-			if p.Logger != nil {
-				p.Logger.InfoContext(ctx, fmt.Sprintf("Emby 同步删除已自动执行：%s（%s）", rec.ItemName, modeLabel),
-					"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
-					"strm_path", rec.StrmPath, "cloud_path", rec.CloudPath, "delete_cloud", deleteCloud)
-			}
-			if pol.NotifyTelegram && p.Notifier != nil {
-				_, _ = p.Notifier.Send(ctx, domain.NotificationMessage{
-					Channel: "telegram",
-					MType:   "媒体库通知",
-					Title:   "Emby 同步删除已完成",
-					Text:    fmt.Sprintf("模式：%s\n服务器：%s\n条目：%s\n路径：%s\n云端：%s", modeLabel, rec.ServerName, rec.ItemName, rec.ItemPath, rec.CloudPath),
-				})
-			}
-			return rec, nil
 		}
-		// 自动执行回调失败时回滚为 pending 状态供人工兜底，不静默丢失
-		rollbackErr := p.ConfirmStore.UpdateStatus(ctx, id, "pending", "")
-		p.releaseDeleteSlot(id)
-		if rollbackErr != nil {
-			if p.Logger != nil {
-				p.Logger.ErrorContext(ctx, fmt.Sprintf("Emby 自动同步删除失败且回滚 pending 失败：%s", rec.ItemName),
-					"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
-					"exec_error", execErr.Error(), "rollback_error", rollbackErr.Error())
-			}
-			return rec, fmt.Errorf("mediaserver: 自动删除失败且状态回滚失败(confirm_id=%d): %w", id, rollbackErr)
-		}
-		rec.Status = "pending"
-		if p.Logger != nil {
-			p.Logger.WarnContext(ctx, fmt.Sprintf("Emby 自动同步删除失败，已转为待确认：%s", rec.ItemName),
-				"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id, "error", execErr.Error())
-		}
+
+		res := <-doneCh
+		out := res.rec
+		return &out, res.err
 	}
 
+	p.notifyPendingConfirm(ctx, rec, ev, pol)
+	return rec, nil
+}
+
+type autoDeleteOutcome struct {
+	rec            DeleteConfirmRecord
+	err            error
+	fallbackToPend bool
+}
+
+func (p *WebhookProcessor) invokeExecuteDeleteSafe(execCtx context.Context, rec *DeleteConfirmRecord, deleteCloud bool) (execErr error) {
+	if p.OnExecuteDelete == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			execErr = fmt.Errorf("mediaserver: 同步删除执行触发 panic: %v", r)
+		}
+	}()
+	return p.OnExecuteDelete(execCtx, rec, deleteCloud)
+}
+
+func sanitizeDeleteLastError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", " "), "\n", " "))
+	if len(msg) > 480 {
+		msg = msg[:480] + "..."
+	}
+	return msg
+}
+
+func (p *WebhookProcessor) persistExecutedStatus(execCtx context.Context, id int64) error {
+	backoffs := []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond}
+	var lastErr error
+	for _, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		okCtx, okCancel := p.newStatusPersistContext(execCtx)
+		lastErr = p.ConfirmStore.UpdateStatus(okCtx, id, "executed", "")
+		okCancel()
+		if lastErr == nil {
+			return nil
+		}
+	}
+	return lastErr
+}
+
+func (p *WebhookProcessor) persistLastError(execCtx context.Context, id int64, msg string) {
+	if p == nil || p.ConfirmStore == nil || id <= 0 {
+		return
+	}
+	errStore, ok := p.ConfirmStore.(DeleteConfirmErrorStore)
+	if !ok {
+		return
+	}
+	eCtx, eCancel := p.newStatusPersistContext(execCtx)
+	_ = errStore.UpdateLastError(eCtx, id, msg)
+	eCancel()
+}
+
+func (p *WebhookProcessor) runAutoDelete(execCtx context.Context, rec DeleteConfirmRecord, pol SyncDeletePolicy, deleteCloud bool) autoDeleteOutcome {
+	id := rec.ID
+	execErr := p.invokeExecuteDeleteSafe(execCtx, &rec, deleteCloud)
+	if execErr == nil {
+		uerr := p.persistExecutedStatus(execCtx, id)
+		if uerr != nil {
+			// BUG-242：删除已真实执行但 executed 持久化失败时，绝不恢复为 pending，
+			// 同时落盘 [persist_failed] 保护标记防服务重启后复活二次误删，也不发完成通知
+			p.markPersistFailed(id)
+			p.persistLastError(execCtx, id, PersistFailedErrorPrefix+" "+sanitizeDeleteLastError(uerr))
+			p.releaseDeleteSlot(id)
+			if p.Logger != nil {
+				p.Logger.ErrorContext(execCtx, fmt.Sprintf("Emby 自动同步删除已执行但状态落库失败（保留 executing 防止重复执行）：%s", rec.ItemName),
+					"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
+					"strm_path", rec.StrmPath, "cloud_path", rec.CloudPath, "delete_cloud", deleteCloud, "error", uerr.Error())
+			}
+			return autoDeleteOutcome{
+				rec: rec,
+				err: fmt.Errorf("mediaserver: 自动删除已执行但状态持久化失败(confirm_id=%d): %w", id, uerr),
+			}
+		}
+		p.releaseDeleteSlot(id)
+		rec.Status = "executed"
+		rec.LastError = ""
+		modeLabel := "自动仅删本地 STRM"
+		if deleteCloud {
+			modeLabel = "自动同步删 STRM + 115 云端"
+		}
+		if p.Logger != nil {
+			p.Logger.InfoContext(execCtx, fmt.Sprintf("Emby 同步删除已自动执行：%s（%s）", rec.ItemName, modeLabel),
+				"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
+				"strm_path", rec.StrmPath, "cloud_path", rec.CloudPath, "delete_cloud", deleteCloud)
+		}
+		if pol.NotifyTelegram && p.Notifier != nil {
+			nCtx, nCancel := p.newNotifyContext(execCtx)
+			_, _ = p.Notifier.Send(nCtx, domain.NotificationMessage{
+				Channel: "telegram",
+				MType:   "媒体库通知",
+				Title:   "Emby 同步删除已完成",
+				Text:    fmt.Sprintf("模式：%s\n服务器：%s\n条目：%s\n路径：%s\n云端：%s", modeLabel, rec.ServerName, rec.ItemName, rec.ItemPath, rec.CloudPath),
+			})
+			nCancel()
+		}
+		return autoDeleteOutcome{rec: rec}
+	}
+
+	// 自动执行回调失败/超时/panic 时，必须使用独立的超时上下文回滚为 pending 并落盘脱敏错误摘要，严禁复用已取消的业务 ctx
+	lastErrSummary := sanitizeDeleteLastError(execErr)
+	rbCtx, rbCancel := p.newStatusPersistContext(execCtx)
+	rollbackErr := p.ConfirmStore.UpdateStatus(rbCtx, id, "pending", "")
+	rbCancel()
+	if rollbackErr == nil {
+		p.persistLastError(execCtx, id, lastErrSummary)
+	}
+	p.releaseDeleteSlot(id)
+	if rollbackErr != nil {
+		if p.Logger != nil {
+			p.Logger.ErrorContext(execCtx, fmt.Sprintf("Emby 自动同步删除失败且回滚 pending 失败：%s", rec.ItemName),
+				"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id,
+				"exec_error", execErr.Error(), "rollback_error", rollbackErr.Error())
+		}
+		return autoDeleteOutcome{
+			rec: rec,
+			err: fmt.Errorf("mediaserver: 自动删除失败且状态回滚失败(confirm_id=%d): %w", id, rollbackErr),
+		}
+	}
+	rec.Status = "pending"
+	rec.LastError = lastErrSummary
+	if p.Logger != nil {
+		p.Logger.WarnContext(execCtx, fmt.Sprintf("Emby 自动同步删除失败，已转为待确认：%s", rec.ItemName),
+			"server", rec.ServerName, "title", rec.ItemName, "confirm_id", id, "error", execErr.Error())
+	}
+	return autoDeleteOutcome{rec: rec, fallbackToPend: true}
+}
+
+func (p *WebhookProcessor) notifyPendingConfirm(ctx context.Context, rec *DeleteConfirmRecord, ev *WebhookEvent, pol SyncDeletePolicy) {
+	if rec == nil {
+		return
+	}
+	id := rec.ID
+	eventName := ""
+	if ev != nil {
+		eventName = ev.Event
+	}
 	if p.Logger != nil {
 		p.Logger.InfoContext(ctx, fmt.Sprintf("收到媒体服删片事件，已进入同步删除待确认：%s", rec.ItemName),
-			"server", rec.ServerName, "event", ev.Event, "title", rec.ItemName,
+			"server", rec.ServerName, "event", eventName, "title", rec.ItemName,
 			"confirm_id", id, "strm_path", rec.StrmPath, "cloud_path", rec.CloudPath)
 	}
 
 	if pol.NotifyTelegram && p.Notifier != nil {
-		msgID, sendErr := p.Notifier.Send(ctx, domain.NotificationMessage{
+		nCtx, nCancel := p.newNotifyContext(ctx)
+		msgID, sendErr := p.Notifier.Send(nCtx, domain.NotificationMessage{
 			Channel: "telegram",
 			MType:   "媒体库通知",
 			Title:   "Emby 同步删除确认",
@@ -813,6 +1311,7 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 				},
 			},
 		})
+		nCancel()
 		if sendErr != nil {
 			if p.Logger != nil {
 				p.Logger.WarnContext(ctx, "发送同步删除确认通知失败",
@@ -820,32 +1319,57 @@ func (p *WebhookProcessor) HandleWebhook(ctx context.Context, ev *WebhookEvent) 
 			}
 		} else if msgID != "" {
 			rec.TGMsgID = msgID
-			_ = p.ConfirmStore.UpdateStatus(ctx, id, "pending", msgID)
+			uCtx, uCancel := p.newStatusPersistContext(ctx)
+			_ = p.ConfirmStore.UpdateStatus(uCtx, id, "pending", msgID)
+			uCancel()
 		}
 	}
 
 	if p.Publisher != nil {
 		p.Publisher.Publish(ctx, domain.EventEmbyDeletePending, rec)
 	}
-	return rec, nil
 }
 
-func (p *WebhookProcessor) acquireDeleteSlot(id int64) bool {
+func (p *WebhookProcessor) findInFlightByTarget(targetKey string) (int64, bool) {
+	if targetKey == "" {
+		return 0, false
+	}
+	p.claimMu.Lock()
+	defer p.claimMu.Unlock()
+	id, ok := p.inFlightTargets[targetKey]
+	return id, ok && id > 0
+}
+
+func (p *WebhookProcessor) acquireDeleteSlot(id int64, targetKey string) bool {
 	p.claimMu.Lock()
 	defer p.claimMu.Unlock()
 	if p.inFlight == nil {
-		p.inFlight = make(map[int64]bool)
+		p.inFlight = make(map[int64]string)
 	}
-	if p.inFlight[id] {
+	if p.inFlightTargets == nil {
+		p.inFlightTargets = make(map[string]int64)
+	}
+	if _, exists := p.inFlight[id]; exists {
 		return false
 	}
-	p.inFlight[id] = true
+	if targetKey != "" {
+		if _, exists := p.inFlightTargets[targetKey]; exists {
+			return false
+		}
+		p.inFlightTargets[targetKey] = id
+	}
+	p.inFlight[id] = targetKey
 	return true
 }
 
 func (p *WebhookProcessor) releaseDeleteSlot(id int64) {
 	p.claimMu.Lock()
-	delete(p.inFlight, id)
+	if targetKey, ok := p.inFlight[id]; ok {
+		delete(p.inFlight, id)
+		if targetKey != "" && p.inFlightTargets[targetKey] == id {
+			delete(p.inFlightTargets, targetKey)
+		}
+	}
 	p.claimMu.Unlock()
 }
 
@@ -865,47 +1389,125 @@ func (p *WebhookProcessor) claimPendingConfirm(ctx context.Context, id int64, to
 }
 
 // ApproveDelete 执行已审批通过的 Emby 删片记录（原子状态流转：pending -> executing -> executed，杜绝并发重复执行）。
+// 执行阶段脱离短 HTTP 请求 ctx，避免前端超时或切页断连导致整季删除半途中断；失败或 panic 时使用独立超时上下文回滚为 pending。
 func (p *WebhookProcessor) ApproveDelete(ctx context.Context, id int64, deleteCloud bool) (*DeleteConfirmRecord, error) {
 	startAt := time.Now()
 	if p.ConfirmStore == nil {
 		return nil, ErrDeleteNotPending
 	}
-	if !p.acquireDeleteSlot(id) {
+	// B-13：审批占位前先查询记录计算有效 targetKey，防止同目标多条确认单或与自动删除并发冲撞
+	preRec, preErr := p.ConfirmStore.GetByID(ctx, id)
+	if preErr != nil || preRec == nil {
 		return nil, ErrDeleteNotPending
 	}
-	defer p.releaseDeleteSlot(id)
+	targetKey := deleteTargetDedupKey(preRec)
+	if !p.acquireDeleteSlot(id, targetKey) {
+		return nil, ErrDeleteNotPending
+	}
 
 	rec, err := p.claimPendingConfirm(ctx, id, "executing")
 	if err != nil || rec == nil {
+		// 若遇到非活跃超期僵尸 executing 记录，豁免本次刚占位的 id 尝试自愈一次后再原子抢占
+		// （仍严格保护其他活跃 inFlight 任务与所有 BUG-242 persistFailed 记录）
+		if recovered, rerr := p.recoverStaleExecuting(ctx, id); rerr == nil && recovered > 0 {
+			rec, err = p.claimPendingConfirm(ctx, id, "executing")
+		}
+	}
+	if err != nil || rec == nil {
+		p.releaseDeleteSlot(id)
 		return nil, ErrDeleteNotPending
 	}
-	if p.OnExecuteDelete != nil {
-		if err := p.OnExecuteDelete(ctx, rec, deleteCloud); err != nil {
-			// 执行回调失败时将状态回滚为 pending，允许用户修正环境后重新审批
-			_ = p.ConfirmStore.UpdateStatus(ctx, id, "pending", "")
-			if p.Logger != nil {
-				p.Logger.ErrorContext(ctx, fmt.Sprintf("执行删片二次审批失败：%s", rec.ItemName),
-					"action", "approve_delete", "confirm_id", id, "server", rec.ServerName,
-					"title", rec.ItemName, "delete_cloud", deleteCloud,
-					"span_ms", time.Since(startAt).Milliseconds(), "error", err.Error())
+
+	recSnapshot := *rec
+	recSnapshot.Status = "executing"
+	type approveResult struct {
+		rec *DeleteConfirmRecord
+		err error
+	}
+	doneCh := make(chan approveResult, 1)
+	p.bgWG.Add(1)
+	go func(reqCtx context.Context, taskRec DeleteConfirmRecord) {
+		defer p.bgWG.Done()
+		execCtx, cancelExec := p.newDeleteExecContext(reqCtx)
+		defer cancelExec()
+
+		if execErr := p.invokeExecuteDeleteSafe(execCtx, &taskRec, deleteCloud); execErr != nil {
+			// 执行回调失败/超时/panic 时，必须使用独立的超时上下文将状态回滚为 pending 并持久化脱敏错误摘要，允许用户重试
+			lastErrSummary := sanitizeDeleteLastError(execErr)
+			rbCtx, rbCancel := p.newStatusPersistContext(execCtx)
+			rbErr := p.ConfirmStore.UpdateStatus(rbCtx, id, "pending", "")
+			rbCancel()
+			if rbErr == nil {
+				p.persistLastError(execCtx, id, lastErrSummary)
 			}
-			return nil, err
+			p.releaseDeleteSlot(id)
+			if p.Logger != nil {
+				attrs := []any{
+					"action", "approve_delete", "confirm_id", id, "server", taskRec.ServerName,
+					"title", taskRec.ItemName, "delete_cloud", deleteCloud,
+					"span_ms", time.Since(startAt).Milliseconds(), "error", execErr.Error(),
+				}
+				if rbErr != nil {
+					attrs = append(attrs, "rollback_error", rbErr.Error())
+				}
+				p.Logger.ErrorContext(execCtx, fmt.Sprintf("执行删片二次审批失败：%s", taskRec.ItemName), attrs...)
+			}
+			doneCh <- approveResult{err: execErr}
+			return
+		}
+
+		uerr := p.persistExecutedStatus(execCtx, id)
+		if uerr != nil {
+			p.markPersistFailed(id)
+			p.persistLastError(execCtx, id, PersistFailedErrorPrefix+" "+sanitizeDeleteLastError(uerr))
+			p.releaseDeleteSlot(id)
+			if p.Logger != nil {
+				p.Logger.ErrorContext(execCtx, fmt.Sprintf("删片二次审批已执行但状态落库失败（保留 executing 防止重复执行）：%s", taskRec.ItemName),
+					"action", "approve_delete", "confirm_id", id, "server", taskRec.ServerName,
+					"title", taskRec.ItemName, "delete_cloud", deleteCloud,
+					"span_ms", time.Since(startAt).Milliseconds(), "error", uerr.Error())
+			}
+			doneCh <- approveResult{err: uerr}
+			return
+		}
+		p.releaseDeleteSlot(id)
+		taskRec.Status = "executed"
+		taskRec.LastError = ""
+		if p.Logger != nil {
+			mode := "仅删 STRM"
+			if deleteCloud {
+				mode = "同步删除 STRM 与云端文件"
+			}
+			p.Logger.InfoContext(execCtx, fmt.Sprintf("删片二次审批已执行：%s（%s）", taskRec.ItemName, mode),
+				"action", "approve_delete", "confirm_id", id, "server", taskRec.ServerName,
+				"title", taskRec.ItemName, "delete_cloud", deleteCloud, "span_ms", time.Since(startAt).Milliseconds())
+		}
+		cp := taskRec
+		doneCh <- approveResult{rec: &cp}
+	}(ctx, recSnapshot)
+
+	if p.AsyncApproveWait > 0 {
+		timer := time.NewTimer(p.AsyncApproveWait)
+		defer timer.Stop()
+		select {
+		case res := <-doneCh:
+			return res.rec, res.err
+		case <-timer.C:
+			if p.Logger != nil {
+				p.Logger.InfoContext(ctx, fmt.Sprintf("删片二次审批耗时较长，已转入后台继续执行：%s", recSnapshot.ItemName),
+					"action", "approve_delete", "confirm_id", id, "server", recSnapshot.ServerName,
+					"title", recSnapshot.ItemName, "delete_cloud", deleteCloud)
+			}
+			executingCopy := recSnapshot
+			return &executingCopy, nil
+		case <-ctx.Done():
+			executingCopy := recSnapshot
+			return &executingCopy, nil
 		}
 	}
-	if err := p.ConfirmStore.UpdateStatus(ctx, id, "executed", ""); err != nil {
-		return nil, err
-	}
-	rec.Status = "executed"
-	if p.Logger != nil {
-		mode := "仅删 STRM"
-		if deleteCloud {
-			mode = "同步删除 STRM 与云端文件"
-		}
-		p.Logger.InfoContext(ctx, fmt.Sprintf("删片二次审批已执行：%s（%s）", rec.ItemName, mode),
-			"action", "approve_delete", "confirm_id", id, "server", rec.ServerName,
-			"title", rec.ItemName, "delete_cloud", deleteCloud, "span_ms", time.Since(startAt).Milliseconds())
-	}
-	return rec, nil
+
+	res := <-doneCh
+	return res.rec, res.err
 }
 
 // RejectDelete 拒绝并归档 Emby 删片确认记录（原子 pending -> rejected）。
@@ -913,7 +1515,13 @@ func (p *WebhookProcessor) RejectDelete(ctx context.Context, id int64) (*DeleteC
 	if p.ConfirmStore == nil {
 		return nil, ErrDeleteNotPending
 	}
-	if !p.acquireDeleteSlot(id) {
+	// B-13：审批占位前先查询记录计算有效 targetKey，防止同目标多条确认单或与自动删除并发冲撞
+	preRec, preErr := p.ConfirmStore.GetByID(ctx, id)
+	if preErr != nil || preRec == nil {
+		return nil, ErrDeleteNotPending
+	}
+	targetKey := deleteTargetDedupKey(preRec)
+	if !p.acquireDeleteSlot(id, targetKey) {
 		return nil, ErrDeleteNotPending
 	}
 	defer p.releaseDeleteSlot(id)

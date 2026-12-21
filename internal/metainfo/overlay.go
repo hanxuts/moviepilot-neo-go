@@ -2,6 +2,7 @@ package metainfo
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"regexp/syntax"
 	"strconv"
@@ -868,11 +869,27 @@ func (n offsetBinNode) Eval(ep int) (int, error) {
 	}
 	switch n.op {
 	case "+":
+		if (r > 0 && l > math.MaxInt-r) || (r < 0 && l < math.MinInt-r) {
+			return 0, fmt.Errorf("集号偏移加法溢出")
+		}
 		return l + r, nil
 	case "-":
+		if (r < 0 && l > math.MaxInt+r) || (r > 0 && l < math.MinInt+r) {
+			return 0, fmt.Errorf("集号偏移减法溢出")
+		}
 		return l - r, nil
 	case "*":
-		return l * r, nil
+		if l != 0 && r != 0 {
+			if (l == -1 && r == math.MinInt) || (r == -1 && l == math.MinInt) {
+				return 0, fmt.Errorf("集号偏移乘法溢出")
+			}
+			prod := l * r
+			if prod/l != r {
+				return 0, fmt.Errorf("集号偏移乘法溢出")
+			}
+			return prod, nil
+		}
+		return 0, nil
 	case "/", "//":
 		if r == 0 {
 			return 0, fmt.Errorf("除数为零")
@@ -1840,12 +1857,16 @@ func applyEpisodeFormatRulesWithBundle(text string, epRules []compiledEpisodeFor
 		e := getInt(cr.rule.EndGrp)
 		s := getInt(cr.rule.SeasonGrp)
 		if cr.ast != nil {
-			if nv, err := cr.ast.Eval(*b); err == nil && nv > 0 {
-				b = &nv
-			}
-			if e != nil {
-				if nv, err := cr.ast.Eval(*e); err == nil && nv > 0 {
-					e = &nv
+			nb, berr := cr.ast.Eval(*b)
+			if berr == nil && nb > 0 && nb <= maxEpisodeOffsetResult {
+				if e != nil {
+					ne, eerr := cr.ast.Eval(*e)
+					if eerr == nil && ne > 0 && ne <= maxEpisodeOffsetResult {
+						b = &nb
+						e = &ne
+					}
+				} else {
+					b = &nb
 				}
 			}
 		}

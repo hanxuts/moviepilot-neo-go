@@ -107,6 +107,7 @@ type dbAndMediaServerLibraryChecker struct {
 
 	liveMu      sync.RWMutex
 	liveCache   map[string]livePresenceCacheEntry
+	liveKeyGen  map[string]uint64
 	liveGen     uint64
 	flightMu    sync.Mutex
 	liveFlights map[string]*livePresenceFlight
@@ -123,6 +124,7 @@ func (c *dbAndMediaServerLibraryChecker) InvalidatePresenceCache() {
 	c.liveMu.Lock()
 	c.liveGen++
 	clear(c.liveCache)
+	clear(c.liveKeyGen)
 	c.liveMu.Unlock()
 	c.flightMu.Unlock()
 }
@@ -137,6 +139,9 @@ func cloneLiveMediaPresence(src mediaserver.MediaPresence) mediaserver.MediaPres
 		if len(eps) > 0 {
 			cp.SeasonEpisodes[s] = append([]int(nil), eps...)
 		}
+	}
+	if len(src.FailedServers) > 0 {
+		cp.FailedServers = append([]string(nil), src.FailedServers...)
 	}
 	return cp
 }
@@ -170,35 +175,60 @@ func (c *dbAndMediaServerLibraryChecker) queryLiveMediaPresenceCached(ctx contex
 	subYear := sub.Year
 	key := livePresenceCacheKey(sub)
 	now := time.Now()
+	fresh := chain.IsFreshLibraryCheck(ctx)
 
-	c.liveMu.RLock()
-	if ent, ok := c.liveCache[key]; ok && now.Before(ent.expiresAt) {
-		cp := cloneLiveMediaPresence(ent.presence)
+	if !fresh {
+		c.liveMu.RLock()
+		if ent, ok := c.liveCache[key]; ok && now.Before(ent.expiresAt) {
+			cp := cloneLiveMediaPresence(ent.presence)
+			c.liveMu.RUnlock()
+			return cp
+		}
 		c.liveMu.RUnlock()
-		return cp
 	}
-	c.liveMu.RUnlock()
 
 	c.flightMu.Lock()
-	c.liveMu.RLock()
-	if ent, ok := c.liveCache[key]; ok && time.Now().Before(ent.expiresAt) {
-		cp := cloneLiveMediaPresence(ent.presence)
+	var (
+		startGen    uint64
+		startKeyGen uint64
+	)
+	if fresh {
+		c.liveMu.Lock()
+		if c.liveKeyGen == nil {
+			c.liveKeyGen = make(map[string]uint64)
+		}
+		if len(c.liveKeyGen) >= maxLivePresenceCacheEntries*2 {
+			clear(c.liveKeyGen)
+		}
+		c.liveKeyGen[key]++
+		startGen = c.liveGen
+		startKeyGen = c.liveKeyGen[key]
+		delete(c.liveCache, key)
+		c.liveMu.Unlock()
+	} else {
+		c.liveMu.RLock()
+		if ent, ok := c.liveCache[key]; ok && time.Now().Before(ent.expiresAt) {
+			cp := cloneLiveMediaPresence(ent.presence)
+			c.liveMu.RUnlock()
+			c.flightMu.Unlock()
+			return cp
+		}
+		startGen = c.liveGen
+		startKeyGen = c.liveKeyGen[key]
 		c.liveMu.RUnlock()
-		c.flightMu.Unlock()
-		return cp
 	}
-	startGen := c.liveGen
-	c.liveMu.RUnlock()
 	if c.liveFlights == nil {
 		c.liveFlights = make(map[string]*livePresenceFlight)
 	}
-	if fl, ok := c.liveFlights[key]; ok {
-		c.flightMu.Unlock()
-		select {
-		case <-fl.done:
-			return cloneLiveMediaPresence(fl.presence)
-		case <-ctx.Done():
-			return mediaserver.MediaPresence{}
+	if !fresh {
+		if fl, ok := c.liveFlights[key]; ok {
+			c.flightMu.Unlock()
+			select {
+			case <-fl.done:
+				return cloneLiveMediaPresence(fl.presence)
+			case <-ctx.Done():
+				return mediaserver.MediaPresence{}
+			}
 		}
 	}
 	fl := &livePresenceFlight{done: make(chan struct{})}
@@ -227,10 +257,10 @@ func (c *dbAndMediaServerLibraryChecker) queryLiveMediaPresenceCached(ctx contex
 		if !live.QueriedAny {
 			return
 		}
-		// 仅在代际号仍新鲜时回写 mediaserveritem，避免在途旧请求在全量清理后复活已删片快照
+		// 仅在全局与单键代际号均仍新鲜时回写 mediaserveritem 与短缓存，防止较早启动的旧请求在新鲜核验/全量清理后倒灌脏快照
 		if c.database != nil && len(live.MatchedItems) > 0 {
 			c.liveMu.RLock()
-			stillFresh := c.liveGen == startGen
+			stillFresh := c.liveGen == startGen && c.liveKeyGen[key] == startKeyGen
 			c.liveMu.RUnlock()
 			if stillFresh {
 				rows := convertMediaItemsToDBRows(live.MatchedItems)
@@ -239,7 +269,7 @@ func (c *dbAndMediaServerLibraryChecker) queryLiveMediaPresenceCached(ctx contex
 		}
 		cachedVal := cloneLiveMediaPresence(live)
 		c.liveMu.Lock()
-		if c.liveGen == startGen {
+		if c.liveGen == startGen && c.liveKeyGen[key] == startKeyGen {
 			if c.liveCache == nil {
 				c.liveCache = make(map[string]livePresenceCacheEntry)
 			}
@@ -294,12 +324,16 @@ func (c *dbAndMediaServerLibraryChecker) CheckLibraryPresence(ctx context.Contex
 	}
 	syncMediaServerVariantPathMatcher(ctx, c.database)
 
-	// 1. 优先实时查询已启用的媒体服务器（Emby/Jellyfin），精准反映最新入库与删片结果；
-	//    若调用方刚刚全量同步完 mediaserveritem（如 JobSubscribeTMDB），则直接命中本地新鲜快照省去 N 次实时 HTTP。
+	// 1. 优先实时查询已启用的媒体服务器（Emby/Jellyfin/Plex/绿联），精准反映最新入库与删片结果；
+	//    若调用方刚刚全量同步完 mediaserveritem（如 JobSubscribeTMDB），则直接命中本地新鲜快照省去 N 次实时 HTTP；
+	//    若调用方显式要求新鲜核验（如手动重算进度），强制绕过短缓存穿透查询实时媒体服务器。
+	fresh := chain.IsFreshLibraryCheck(ctx)
 	liveQueried := false
-	localOnly := isLocalLibrarySnapshotOnly(ctx) && c.database != nil
+	var failedServers []string
+	localOnly := !fresh && isLocalLibrarySnapshotOnly(ctx) && c.database != nil
 	if !localOnly && c.msMgr != nil {
 		live := c.queryLiveMediaPresenceCached(ctx, sub)
+		failedServers = live.FailedServers
 		if live.QueriedAny {
 			liveQueried = true
 			out.LiveQueried = true
@@ -310,19 +344,29 @@ func (c *dbAndMediaServerLibraryChecker) CheckLibraryPresence(ctx context.Contex
 		}
 	}
 
-	// 2. 若未配置实时媒体服务器、全部实时查询不可达或刚同步过全库，查询本地 mediaserveritem 快照（不误漏库里已有资源）
-	if !liveQueried && c.database != nil {
-		if dbPres, err := c.database.QueryMediaServerPresence(ctx, sub.Type, sub.TMDBID, sub.IMDBID, sub.Name, sub.Year); err == nil {
-			if dbPres.MovieExists {
-				out.MovieExists = true
+	// 2. 若未配置实时媒体服务器、全部实时查询不可达或刚同步过全库，查询本地 mediaserveritem 全量快照；
+	//    若多媒体服场景仅部分实例离线，则仅对离线实例范围回退本地快照，既避免误判漏剧重下，也不污染在线实例的删片结果。
+	if c.database != nil {
+		if !liveQueried {
+			if dbPres, err := c.database.QueryMediaServerPresence(ctx, sub.Type, sub.TMDBID, sub.IMDBID, sub.Name, sub.Year); err == nil {
+				if dbPres.MovieExists {
+					out.MovieExists = true
+				}
+				mergeSeasonMapInto(out.SeasonEpisodes, dbPres.SeasonEpisodes)
 			}
-			mergeSeasonMapInto(out.SeasonEpisodes, dbPres.SeasonEpisodes)
+		} else if len(failedServers) > 0 {
+			if dbPres, err := c.database.QueryMediaServerPresence(ctx, sub.Type, sub.TMDBID, sub.IMDBID, sub.Name, sub.Year, failedServers...); err == nil {
+				if dbPres.MovieExists {
+					out.MovieExists = true
+				}
+				mergeSeasonMapInto(out.SeasonEpisodes, dbPres.SeasonEpisodes)
+			}
 		}
 	}
 
-	// 3. 叠加近期刚成功整理入库的缓冲窗口（防止刚上传/生成 STRM 尚未被 Emby 扫入库就被下轮 RSS/补搜重复下单）：
-	//    实时媒体服务器可达或刚同步完快照时仅看最近 2 小时（避免多年前删片的历史记录挡住重下）；离线时放宽至 48 小时。
-	if c.database != nil && sub.TMDBID > 0 {
+	// 3. 叠加近期刚成功整理入库的缓冲窗口（防止刚上传/生成 STRM 尚未被 Emby 扫入库就被下轮 RSS/补搜重复下单）；
+	//    手动新鲜核验（fresh）时跳过未校验磁盘的近期窗口，避免 2h/48h 内刚删除的云盘或本地文件在「清空→重算」时被复活。
+	if !fresh && c.database != nil && sub.TMDBID > 0 {
 		window := 48 * time.Hour
 		if liveQueried || localOnly {
 			window = 2 * time.Hour

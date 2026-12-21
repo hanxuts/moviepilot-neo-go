@@ -55,38 +55,64 @@ func (s *Service) ensureRevokedTokensLoaded(ctx context.Context) error {
 
 	var diskEntries map[string]int64
 	if s.db != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("读取吊销令牌列表失败: %w", ctx.Err())
+		}
 		raw, found, err := s.db.GetConfig(ctx, RevokedTokensConfigKey)
 		if err != nil {
 			return fmt.Errorf("读取吊销令牌列表失败: %w", err)
 		}
 		if found && raw != nil {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				return fmt.Errorf("吊销令牌配置格式无效: %T", raw)
-			}
 			nowUnix := s.nowUTC().Unix()
-			diskEntries = make(map[string]int64, len(m))
-			for k, v := range m {
-				key := strings.TrimSpace(k)
-				if key == "" {
-					return fmt.Errorf("吊销令牌配置包含空键")
+			switch m := raw.(type) {
+			case map[string]any:
+				diskEntries = make(map[string]int64, len(m))
+				for k, v := range m {
+					key := strings.TrimSpace(k)
+					if key == "" {
+						return fmt.Errorf("吊销令牌配置包含空键")
+					}
+					exp, ok := toInt64(v)
+					if !ok {
+						return fmt.Errorf("吊销令牌配置 %q 过期时间无效", key)
+					}
+					if exp > nowUnix {
+						diskEntries[key] = exp
+					}
 				}
-				exp, ok := toInt64(v)
-				if !ok {
-					return fmt.Errorf("吊销令牌配置 %q 过期时间无效", key)
+			case map[string]int64:
+				diskEntries = make(map[string]int64, len(m))
+				for k, exp := range m {
+					key := strings.TrimSpace(k)
+					if key == "" {
+						return fmt.Errorf("吊销令牌配置包含空键")
+					}
+					if exp > nowUnix {
+						diskEntries[key] = exp
+					}
 				}
-				if exp > nowUnix {
-					diskEntries[key] = exp
-				}
+			default:
+				return fmt.Errorf("吊销令牌配置格式无效: %T", raw)
 			}
 		}
 	}
 
 	nowUnix := s.nowUTC().Unix()
+	needSyncPending := false
 	s.tokenRevokeMu.Lock()
 	if !s.revokedTokensLoaded {
 		if s.revokedTokens == nil {
 			s.revokedTokens = make(map[string]int64, len(diskEntries))
+		}
+		// 若首次加载失败期间内存中已有新吊销项，合并后需同步持久化以防新登出项未落盘
+		for k, exp := range s.revokedTokens {
+			if exp <= nowUnix {
+				continue
+			}
+			if diskExp, exists := diskEntries[k]; !exists || exp > diskExp {
+				needSyncPending = true
+				break
+			}
 		}
 		for k, exp := range diskEntries {
 			if exp <= nowUnix {
@@ -100,6 +126,12 @@ func (s *Service) ensureRevokedTokensLoaded(ctx context.Context) error {
 		s.revokedTokensLoaded = true
 	}
 	s.tokenRevokeMu.Unlock()
+
+	if needSyncPending && s.db != nil {
+		if err := s.persistRevokedTokensSnapshot(ctx); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -127,6 +159,12 @@ func (s *Service) persistRevokedTokensSnapshot(ctx context.Context) error {
 
 	nowUnix := s.nowUTC().Unix()
 	s.tokenRevokeMu.RLock()
+	loaded := s.revokedTokensLoaded
+	if !loaded {
+		s.tokenRevokeMu.RUnlock()
+		// 历史吊销表尚未成功加载，严禁盲覆盖 DB，防止抹除重启前已登出 JWT 记录
+		return fmt.Errorf("吊销令牌列表尚未加载，拒绝覆盖持久化数据")
+	}
 	snap := make(map[string]int64, len(s.revokedTokens))
 	for k, exp := range s.revokedTokens {
 		if exp > nowUnix {
@@ -175,9 +213,7 @@ func (s *Service) RevokeToken(ctx context.Context, tokenStr string, purpose stri
 		return false, nil
 	}
 
-	if err := s.ensureRevokedTokensLoaded(ctx); err != nil {
-		return false, err
-	}
+	loadErr := s.ensureRevokedTokensLoaded(ctx)
 
 	s.tokenRevokeMu.Lock()
 	if s.revokedTokens == nil {
@@ -187,6 +223,9 @@ func (s *Service) RevokeToken(ctx context.Context, tokenStr string, purpose stri
 	s.revokedTokens[key] = exp
 	s.tokenRevokeMu.Unlock()
 
+	if loadErr != nil {
+		return true, loadErr
+	}
 	if err := s.persistRevokedTokensSnapshot(ctx); err != nil {
 		return true, err
 	}
@@ -199,15 +238,19 @@ func (s *Service) IsTokenRevoked(ctx context.Context, tokenStr string, payload *
 	if s == nil {
 		return false, nil
 	}
-	if err := s.ensureRevokedTokensLoaded(ctx); err != nil {
-		return false, err
-	}
+	loadErr := s.ensureRevokedTokensLoaded(ctx)
 
 	key := tokenRevocationKey(tokenStr, payload)
 	if key == "" {
-		return false, nil
+		return false, loadErr
 	}
 	nowUnix := s.nowUTC().Unix()
+	if loadErr != nil {
+		s.tokenRevokeMu.RLock()
+		exp, exists := s.revokedTokens[key]
+		s.tokenRevokeMu.RUnlock()
+		return exists && exp > nowUnix, loadErr
+	}
 
 	s.tokenRevokeMu.RLock()
 	exp, exists := s.revokedTokens[key]

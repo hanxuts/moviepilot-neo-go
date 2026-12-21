@@ -5,6 +5,11 @@
  * 并自动附加 ?v=<version>-<sha8> 防止浏览器 HTTP 缓存命中旧版 ESM/CSS/HTML。
  */
 
+/**
+ * @deprecated 已冻结：仅用于兼容 v1.0.4 及更早历史版本缺少后端 trust_level 字段时的兜底回退。
+ * 新增官方插件统一由独立插件仓经 ed25519 验签后由后端返回 trust_level="official"，
+ * 严禁再往此列表追加硬编码插件 ID。
+ */
 export const OFFICIAL_BUILTIN_PLUGINS = new Set([
   'SeedCleaner',
   'EmbyUserManager',
@@ -186,15 +191,25 @@ export function resolvePluginAssetUrl(
 /**
  * 解析插件 ESM 入口地址。
  * 彻底移除远程 https:// 加载分支；仅允许 /api/v1/plugin/assets/<id>/...。
+ * 当 rawEntry 缺省时，任意 official / verified 级插件均可回退约定入口 ui/dist/index.mjs，不再依赖硬编码插件白名单。
  */
 export function resolvePluginEsmUrl(
   pluginId: string,
   rawEntry?: string | null,
   versionInput?: PluginAssetVersionInput,
+  trustLevel?: 'official' | 'verified' | 'community',
 ): string | undefined {
+  // Fail-Closed：显式 community 等级绝不解析同源 ESM 入口（即使 ID 与历史内置官方列表碰撞）
+  if (trustLevel === 'community') {
+    return undefined
+  }
   const trimmed = (rawEntry || '').trim()
   if (!trimmed) {
-    if (OFFICIAL_BUILTIN_PLUGINS.has(pluginId)) {
+    if (
+      trustLevel === 'official' ||
+      trustLevel === 'verified' ||
+      (trustLevel === undefined && OFFICIAL_BUILTIN_PLUGINS.has(pluginId))
+    ) {
       return resolvePluginAssetUrl(pluginId, 'ui/dist/index.mjs', versionInput)
     }
     return undefined
