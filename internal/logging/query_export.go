@@ -271,10 +271,18 @@ func (m *Manager) ScopesStatus() []domain.LogScopeStatus {
 	var extras []string
 	for sc := range m.rings {
 		if !seen[sc] {
+			seen[sc] = true
 			extras = append(extras, sc)
 		}
 	}
 	m.ringsMu.RUnlock()
+	// 合并仅存在于磁盘的历史插件板块（重启后尚未产生新内存日志前仍可在侧栏展示）
+	for sc, sz := range perScopeBytes {
+		if sz > 0 && !seen[sc] {
+			seen[sc] = true
+			extras = append(extras, sc)
+		}
+	}
 	sort.Strings(extras)
 	ordered = append(ordered, extras...)
 
@@ -286,7 +294,14 @@ func (m *Manager) ScopesStatus() []domain.LogScopeStatus {
 		warnCnt, errCnt, total := ring.counts1h(nowMs, ack.seq, ack.ms)
 		label := scopeLabels[sc]
 		if label == "" {
-			label = sc
+			if strings.HasPrefix(sc, "plugin:") {
+				label = strings.TrimSpace(strings.TrimPrefix(sc, "plugin:"))
+				if label == "" {
+					label = scopeLabels[domain.ScopePlugin]
+				}
+			} else {
+				label = sc
+			}
 		}
 		out = append(out, domain.LogScopeStatus{
 			Scope:          sc,

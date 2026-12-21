@@ -24,19 +24,21 @@ interface ParsedCssNode {
   raw: string
 }
 
+export const TAILWIND_V4_LAYER_ORDER = '@layer properties, theme, base, components, utilities;'
+
 function stripCssComments(css: string): string {
   let out = ''
   let i = 0
   let quote: string | null = null
   while (i < css.length) {
     const ch = css[i]
+    if (ch === '\\' && i + 1 < css.length) {
+      out += ch + css[i + 1]
+      i += 2
+      continue
+    }
     if (quote) {
       out += ch
-      if (ch === '\\' && i + 1 < css.length) {
-        out += css[i + 1]
-        i += 2
-        continue
-      }
       if (ch === quote) quote = null
       i += 1
       continue
@@ -76,11 +78,11 @@ function parseTopLevelCssNodes(css: string): ParsedCssNode[] {
 
     while (i < n) {
       const ch = clean[i]
+      if (ch === '\\' && i + 1 < n) {
+        i += 2
+        continue
+      }
       if (quote) {
-        if (ch === '\\' && i + 1 < n) {
-          i += 2
-          continue
-        }
         if (ch === quote) quote = null
         i += 1
         continue
@@ -120,11 +122,11 @@ function parseTopLevelCssNodes(css: string): ParsedCssNode[] {
     i = braceStart
     while (i < n) {
       const ch = clean[i]
+      if (ch === '\\' && i + 1 < n) {
+        i += 2
+        continue
+      }
       if (quote) {
-        if (ch === '\\' && i + 1 < n) {
-          i += 2
-          continue
-        }
         if (ch === quote) quote = null
         i += 1
         continue
@@ -154,10 +156,58 @@ function parseTopLevelCssNodes(css: string): ParsedCssNode[] {
 }
 
 export function normalizeSelectorKey(selector: string): string {
-  return selector
-    .replace(/\s+/g, ' ')
-    .replace(/\s*,\s*/g, ',')
-    .trim()
+  const s = selector.replace(/\s+/g, ' ').trim()
+  let out = ''
+  let quote: string | null = null
+  let bracketDepth = 0
+
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (ch === '\\' && i + 1 < s.length) {
+      out += ch + s[i + 1]
+      i += 1
+      continue
+    }
+    if (quote) {
+      out += ch
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === '[') {
+      bracketDepth += 1
+      out += ch
+      continue
+    }
+    if (ch === ']') {
+      if (bracketDepth > 0) bracketDepth -= 1
+      out += ch
+      continue
+    }
+    if (bracketDepth === 0 && (ch === ',' || ch === '>' || ch === '+' || ch === '~')) {
+      if (out.endsWith(' ')) out = out.slice(0, -1)
+      out += ch
+      while (i + 1 < s.length && s[i + 1] === ' ') i += 1
+      continue
+    }
+    if (bracketDepth === 0 && ch === ':' && s[i - 1] !== ':') {
+      const rest = s.slice(i)
+      const pseudoMatch = /^:(before|after|first-line|first-letter)(?![a-z0-9_-])/i.exec(rest)
+      if (pseudoMatch) {
+        out += `::${pseudoMatch[1].toLowerCase()}`
+        i += pseudoMatch[0].length - 1
+        continue
+      }
+    }
+    out += ch
+  }
+
+  // 对未转义的简单属性选择器 [attr=val] 统一补齐双引号，对齐浏览器 CSSOM selectorText 序列化
+  return out.replace(/(^|[^\\])\[([A-Za-z0-9_-]+)=([^"'\s\]]+)\]/g, '$1[$2="$3"]')
 }
 
 export function normalizeMediaKey(condition: string): string {
@@ -167,6 +217,15 @@ export function normalizeMediaKey(condition: string): string {
     .replace(/\s*([():,>=<])\s*/g, '$1')
     .trim()
     .toLowerCase()
+    .replace(/\((width|height)>=([^()]+)\)/g, '(min-$1:$2)')
+    .replace(/\((width|height)<=([^()]+)\)/g, '(max-$1:$2)')
+    .replace(/\(([^()]+)<=(width|height)\)/g, '(min-$2:$1)')
+    .replace(/\(([^()]+)>=(width|height)\)/g, '(max-$2:$1)')
+}
+
+export function isViewportMediaCondition(condition: string): boolean {
+  const norm = normalizeMediaKey(condition)
+  return /\b(?:min-|max-)?(?:width|height|aspect-ratio)\b|\borientation\b/.test(norm)
 }
 
 function collectSelectorsFromCssText(cssText: string, out: Set<string>, mediaKey = ''): void {
@@ -240,6 +299,7 @@ function isPluginOwnedStyleNode(node: Element | ProcessingInstruction | null): b
  */
 export function collectHostCssSelectors(doc: Document = document): Set<string> {
   const selectors = new Set<string>()
+  const parsedStyleNodes = new Set<Element>()
   const sheets = doc.styleSheets
   for (let i = 0; i < sheets.length; i += 1) {
     const sheet = sheets[i]
@@ -258,21 +318,77 @@ export function collectHostCssSelectors(doc: Document = document): Set<string> {
       sheet.ownerNode &&
       'tagName' in sheet.ownerNode &&
       sheet.ownerNode.tagName === 'STYLE' &&
-      sheet.ownerNode.textContent &&
-      (!collectedFromCssom || sheet.ownerNode.textContent.includes('@layer'))
+      sheet.ownerNode.textContent
     ) {
-      collectSelectorsFromCssText(sheet.ownerNode.textContent, selectors)
+      parsedStyleNodes.add(sheet.ownerNode as Element)
+      if (!collectedFromCssom || sheet.ownerNode.textContent.includes('@layer')) {
+        collectSelectorsFromCssText(sheet.ownerNode.textContent, selectors)
+      }
     }
   }
+  const inlineStyles = doc.querySelectorAll('style')
+  inlineStyles.forEach(styleEl => {
+    if (parsedStyleNodes.has(styleEl) || isPluginOwnedStyleNode(styleEl)) return
+    if (styleEl.textContent) {
+      collectSelectorsFromCssText(styleEl.textContent, selectors)
+    }
+  })
   return selectors
+}
+
+function filterRuleNodesForContext(
+  nodes: ParsedCssNode[],
+  hostSelectors: Set<string>,
+  mediaKey: string,
+): string[] {
+  const kept: string[] = []
+  for (const child of nodes) {
+    if (child.body === null) continue
+    const cp = child.prelude
+    const cpLower = cp.toLowerCase()
+    if (!cp.startsWith('@')) {
+      const key = `${mediaKey ? `media:${mediaKey}` : 'base'}||${normalizeSelectorKey(cp)}`
+      if (!hostSelectors.has(key)) {
+        kept.push(child.raw)
+      }
+      continue
+    }
+    if (cpLower.startsWith('@supports')) {
+      const innerKept = filterRuleNodesForContext(parseTopLevelCssNodes(child.body), hostSelectors, mediaKey)
+      if (innerKept.length > 0) {
+        kept.push(`${cp}{${innerKept.join('')}}`)
+      }
+      continue
+    }
+    if (cpLower.startsWith('@media')) {
+      const mKey = normalizeMediaKey(cp)
+      const combined = mediaKey ? `${mediaKey}&&${mKey}` : mKey
+      const innerKept = filterRuleNodesForContext(parseTopLevelCssNodes(child.body), hostSelectors, combined)
+      if (innerKept.length > 0) {
+        kept.push(`${cp}{${innerKept.join('')}}`)
+      }
+      continue
+    }
+    if (cpLower.startsWith('@keyframes') || cpLower.startsWith('@property')) {
+      const key = `at||${cp.replace(/\s+/g, ' ').trim()}`
+      if (!hostSelectors.has(key)) {
+        kept.push(child.raw)
+      }
+      continue
+    }
+    kept.push(child.raw)
+  }
+  return kept
 }
 
 /**
  * 将插件 CSS 按主站已有选择器去重，并拆分为：
- * - `baseCss`（应插入主站样式表之前，永不覆盖主站响应式类）；
- * - `responsiveCss`（插件独有 `@media` 响应式规则，追加到 `<head>` 末尾以覆盖基础类）。
+ * - `baseCss`（含 `@layer properties, theme, base, components, utilities;` 层序声明与插件独有基础/交互规则，
+ *   插入主站样式表之前，永不反转全局层优先级、永不覆盖主站响应式类）；
+ * - `responsiveCss`（插件独有视口断点 `@media` 响应式规则，追加到 `<head>` 末尾以覆盖基础类）。
  */
 export function splitAndDeduplicatePluginCss(cssText: string, hostSelectors: Set<string>): SplitPluginCssResult {
+  const propertiesChunks: string[] = []
   const baseChunks: string[] = []
   const responsiveChunks: string[] = []
 
@@ -292,7 +408,7 @@ export function splitAndDeduplicatePluginCss(cssText: string, hostSelectors: Set
       if (lower.startsWith('@layer')) {
         const layerName = p.slice('@layer'.length).trim()
         if (layerName === 'properties') {
-          localBase.push(node.raw)
+          propertiesChunks.push(node.raw)
           continue
         }
         processNodes(parseTopLevelCssNodes(node.body), layerName || null, mediaChain)
@@ -301,34 +417,31 @@ export function splitAndDeduplicatePluginCss(cssText: string, hostSelectors: Set
 
       if (lower.startsWith('@media')) {
         const nextChain = [...mediaChain, p]
-        const inner = parseTopLevelCssNodes(node.body)
-        const keptInner: string[] = []
         const mKey = nextChain.map(normalizeMediaKey).join('&&')
-        for (const child of inner) {
-          if (child.body === null) continue
-          const cp = child.prelude
-          if (!cp.startsWith('@')) {
-            const key = `media:${mKey}||${normalizeSelectorKey(cp)}`
-            if (!hostSelectors.has(key)) {
-              keptInner.push(child.raw)
-            }
-          } else {
-            // 嵌套 @supports / @media 等保守保留（仅在确实未命中宿主时常见）
-            keptInner.push(child.raw)
-          }
-        }
+        const keptInner = filterRuleNodesForContext(parseTopLevelCssNodes(node.body), hostSelectors, mKey)
         if (keptInner.length > 0) {
           const mediaBlock = `${p}{${keptInner.join('')}}`
-          localResp.push(mediaBlock)
+          if (nextChain.some(isViewportMediaCondition)) {
+            localResp.push(mediaBlock)
+          } else {
+            // 非视口断点媒体查询（如 @media(hover:hover) / prefers-reduced-motion）留在 base 层，
+            // 避免被提升到 <head> 末尾后覆盖宿主 disabled:/focus-visible:/断点规则。
+            localBase.push(mediaBlock)
+          }
         }
         continue
       }
 
       if (lower.startsWith('@supports')) {
-        if (mediaChain.length > 0) {
-          localResp.push(node.raw)
-        } else {
-          localBase.push(node.raw)
+        const mKey = mediaChain.map(normalizeMediaKey).join('&&')
+        const keptInner = filterRuleNodesForContext(parseTopLevelCssNodes(node.body), hostSelectors, mKey)
+        if (keptInner.length > 0) {
+          const supportsBlock = `${p}{${keptInner.join('')}}`
+          if (mediaChain.some(isViewportMediaCondition)) {
+            localResp.push(supportsBlock)
+          } else {
+            localBase.push(supportsBlock)
+          }
         }
         continue
       }
@@ -360,8 +473,9 @@ export function splitAndDeduplicatePluginCss(cssText: string, hostSelectors: Set
   }
 
   processNodes(parseTopLevelCssNodes(cssText), null, [])
+  const orderedBase = [...propertiesChunks, ...baseChunks]
   return {
-    baseCss: baseChunks.join('\n'),
+    baseCss: orderedBase.length > 0 ? [TAILWIND_V4_LAYER_ORDER, ...orderedBase].join('\n') : '',
     responsiveCss: responsiveChunks.join('\n'),
   }
 }

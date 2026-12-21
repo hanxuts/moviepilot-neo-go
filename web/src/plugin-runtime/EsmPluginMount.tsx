@@ -177,10 +177,14 @@ function extractLegacyReactComponent(mod: EsmModuleExports): React.ComponentType
 function normalizeCssUrls(pluginId: string, esmCss?: string | string[], assetsVersion?: PluginAssetVersionInput): string[] {
   if (!esmCss) return []
   const rawList = Array.isArray(esmCss) ? esmCss : [esmCss]
+  const seen = new Set<string>()
   const resolved: string[] = []
   for (const item of rawList) {
     const safeUrl = resolvePluginCssUrl(pluginId, item, assetsVersion)
-    if (safeUrl) resolved.push(safeUrl)
+    if (safeUrl && !seen.has(safeUrl)) {
+      seen.add(safeUrl)
+      resolved.push(safeUrl)
+    }
   }
   return resolved
 }
@@ -305,11 +309,17 @@ function LegacyOfficialPluginContainer({
         .then(cssText => {
           if (disposed) return
           const again = legacyPluginCssRegistry.get(href)
-          if (again && isLegacyCssEntryConnected(again)) {
-            again.count += 1
-            acquired.push({ href, entry: again })
-            removeInlinePluginStyles(pluginId)
-            return
+          if (again) {
+            if (isLegacyCssEntryConnected(again)) {
+              again.count += 1
+              acquired.push({ href, entry: again })
+              removeInlinePluginStyles(pluginId)
+              return
+            }
+            // 清理半残留节点（仅一侧被外部移除时避免遗留孤立 <style>）
+            again.baseEl?.remove()
+            again.respEl?.remove()
+            legacyPluginCssRegistry.delete(href)
           }
           const mounted = mountDeduplicatedLegacyCss(pluginId, href, cssText)
           legacyPluginCssRegistry.set(href, mounted)
@@ -337,8 +347,8 @@ function LegacyOfficialPluginContainer({
 
 function buildShadowBaseStyleText(theme: string): string {
   return [
-    `:host { display: block; color: var(--fg-primary); color-scheme: ${theme}; }`,
-    `*, *::before, *::after { box-sizing: border-box; border-color: var(--border-hairline); }`,
+    '@layer properties, theme, base, components, utilities;',
+    `@layer base { :host { display: block; color: var(--fg-primary); color-scheme: ${theme}; } *, *::before, *::after { box-sizing: border-box; border-color: var(--border-hairline); } }`,
   ].join('\n')
 }
 

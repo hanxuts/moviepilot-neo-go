@@ -1,6 +1,16 @@
 import { useNavigate } from 'react-router-dom'
-import { ExternalLink, FileText } from 'lucide-react'
-import { Badge, Button, Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/design-system'
+import { ExternalLink, FileText, X } from 'lucide-react'
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/design-system'
 import { useUIStore } from '@/stores/uiStore'
 import { LogConsolePanel, STANDARD_LOG_SCOPES } from './LogConsolePanel'
 
@@ -33,12 +43,16 @@ export function LogModal() {
     <Dialog open={logModal.open} onOpenChange={open => (!open ? closeLogModal() : undefined)}>
       <DialogContent
         size="full"
-        className="max-w-[90rem] w-[calc(100vw-24px)] h-[min(86dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px))] p-0 overflow-hidden"
+        hideClose
+        className="max-w-[90rem] h-[min(86dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px))] p-0 overflow-hidden"
       >
-        <DialogHeader className="px-4 py-3 pr-14 flex flex-row items-center justify-between gap-3">
+        <DialogHeader className="px-4 py-3 pr-3 flex flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <FileText className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
             <DialogTitle className="text-base truncate">实时日志</DialogTitle>
+            <DialogDescription className="sr-only">
+              查看当前板块的实时运行日志、筛选级别与展开详情
+            </DialogDescription>
             <Badge tone="accent" className="shrink-0">
               {resolveModalScopeLabel(logModal.scope)}
             </Badge>
@@ -48,12 +62,20 @@ export function LogModal() {
               </Badge>
             )}
           </div>
-          <Button size="xs" variant="secondary" onClick={openFullPage} className="shrink-0">
-            <ExternalLink className="h-3 w-3" />
-            进入日志页
-          </Button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button size="sm" variant="secondary" onClick={openFullPage} className="shrink-0">
+              <ExternalLink className="h-3.5 w-3.5" />
+              进入日志页
+            </Button>
+            <DialogClose
+              aria-label="关闭"
+              className="mp-touch-target shrink-0 h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] active:scale-95 transition-[background-color,color,transform] duration-150 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </DialogClose>
+          </div>
         </DialogHeader>
-        <DialogBody className="p-0 overflow-hidden flex flex-col">
+        <DialogBody className="p-0 min-h-0 overflow-hidden flex flex-col">
           {logModal.open && (
             <LogConsolePanel
               initialScope={logModal.scope}
