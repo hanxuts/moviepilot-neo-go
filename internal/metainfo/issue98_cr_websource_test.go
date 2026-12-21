@@ -10,12 +10,12 @@ func TestIssue98CRWebSourceMatrix(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
-		name         string
-		title        string
-		dirChain     []string
-		isFile       bool
-		wantWeb      string
-		wantResType  string
+		name        string
+		title       string
+		dirChain    []string
+		isFile      bool
+		wantWeb     string
+		wantResType string
 	}{
 		{
 			name:        "uppercase CR before WEB-DL",

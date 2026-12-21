@@ -21,11 +21,11 @@ type FlareSolverrClient struct {
 
 // FlareSolverrResult 返回外置网关解析后的页面 HTML、Cookie 与 User-Agent。
 type FlareSolverrResult struct {
-	Status     int
-	HTML       string
-	Cookie     string
-	UserAgent  string
-	FinalURL   string
+	Status    int
+	HTML      string
+	Cookie    string
+	UserAgent string
+	FinalURL  string
 }
 
 // NewFlareSolverrClient 创建可选 FlareSolverr 网关客户端（endpoint 为空表示未启用）。

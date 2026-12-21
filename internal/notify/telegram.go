@@ -59,12 +59,10 @@ type TelegramBotCommand struct {
 	Description string `json:"description"`
 }
 
-// IngestLink 表示从用户 Telegram 消息中自动识别出的磁力 / ed2k / 115 分享链接。
+// IngestLink 表示从用户 Telegram 消息中自动识别出的磁力 / ed2k 链接。
 type IngestLink struct {
-	Kind        string `json:"kind"` // magnet | ed2k | share115
-	RawURL      string `json:"raw_url"`
-	ShareCode   string `json:"share_code,omitempty"`
-	ReceiveCode string `json:"receive_code,omitempty"` // 115 访问码
+	Kind   string `json:"kind"` // magnet | ed2k
+	RawURL string `json:"raw_url"`
 }
 
 // IngestEvent 表示用户发送可入库链接时触发的回调事件。
@@ -75,16 +73,6 @@ type IngestEvent struct {
 	MessageID string       `json:"message_id"`
 	Text      string       `json:"text"`
 	Links     []IngestLink `json:"links"`
-}
-
-// DeleteConfirmEvent 表示删片二次确认 inline callback 事件。
-type DeleteConfirmEvent struct {
-	ChatID    string `json:"chat_id"`
-	UserID    string `json:"user_id"`
-	Username  string `json:"username,omitempty"`
-	MessageID string `json:"message_id"`
-	ItemID    string `json:"item_id"`
-	Confirmed bool   `json:"confirmed"` // true=确认删除, false=取消删除
 }
 
 // RequestApprovalEvent 表示求片审批 inline callback 事件。
@@ -111,7 +99,6 @@ type CallbackResponse struct {
 // TelegramInteractionHandler 定义 Telegram 双向交互事件回调集合。
 type TelegramInteractionHandler struct {
 	OnIngestLink      func(ctx context.Context, ev IngestEvent) error
-	OnDeleteConfirm   func(ctx context.Context, ev DeleteConfirmEvent) (*CallbackResponse, error)
 	OnRequestApproval func(ctx context.Context, ev RequestApprovalEvent) (*CallbackResponse, error)
 	OnTextMessage     func(ctx context.Context, msg *TelegramMessage) error
 	OnCallback        func(ctx context.Context, cb *TelegramCallbackQuery) (*CallbackResponse, error)
@@ -155,13 +142,11 @@ type TelegramCallbackQuery struct {
 }
 
 var (
-	reMagnetLink   = regexp.MustCompile(`(?i)magnet:\?xt=urn:(?:btih|btmh):[^\s<>"']+`)
-	reED2KLink     = regexp.MustCompile(`(?i)ed2k://\|file\|[^\s<>"']+`)
-	reShare115Link = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/([a-z0-9]+)(?:\?[^\s<>"']*)?`)
-	reReceiveCode  = regexp.MustCompile(`(?i)(?:访问码|提取码|密码)\s*[:：=]?\s*([a-z0-9]{4})\b`)
+	reMagnetLink = regexp.MustCompile(`(?i)magnet:\?xt=urn:(?:btih|btmh):[^\s<>"']+`)
+	reED2KLink   = regexp.MustCompile(`(?i)ed2k://\|file\|[^\s<>"']+`)
 )
 
-// ExtractIngestLinks 从文本中提取全部磁力、ed2k 与 115（115.com / 115cdn.com / anxia.com）分享链接。
+// ExtractIngestLinks 从文本中提取全部磁力与 ed2k 链接。
 func ExtractIngestLinks(text string) []IngestLink {
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -184,56 +169,7 @@ func ExtractIngestLinks(text string) []IngestLink {
 	for _, m := range reED2KLink.FindAllString(text, -1) {
 		addUnique(IngestLink{Kind: "ed2k", RawURL: strings.TrimRight(m, ".,;)")})
 	}
-
-	globalPwd := ""
-	if pm := reReceiveCode.FindStringSubmatch(text); len(pm) >= 2 {
-		globalPwd = pm[1]
-	}
-	matches := reShare115Link.FindAllStringSubmatchIndex(text, -1)
-	for i, loc := range matches {
-		raw := strings.TrimRight(text[loc[0]:loc[1]], ".,;)")
-		shareCode := text[loc[2]:loc[3]]
-		pwd := ""
-		if u, err := url.Parse(raw); err == nil {
-			pwd = strings.TrimSpace(u.Query().Get("password"))
-			if pwd == "" {
-				pwd = strings.TrimSpace(u.Query().Get("receive_code"))
-			}
-		}
-		if pwd == "" {
-			// 优先从本条链接尾部至下一条 115 链接或换行之间的邻近窗口提取访问码，避免多链接串码
-			endIdx := len(text)
-			if i+1 < len(matches) && matches[i+1][0] < endIdx {
-				endIdx = matches[i+1][0]
-			}
-			tail := text[loc[1]:endIdx]
-			if nl := strings.IndexByte(tail, '\n'); nl >= 0 {
-				tail = tail[:nl]
-			}
-			if pm := reReceiveCode.FindStringSubmatch(tail); len(pm) >= 2 {
-				pwd = pm[1]
-			} else if len(matches) == 1 {
-				pwd = globalPwd
-			}
-		}
-		addUnique(IngestLink{
-			Kind:        "share115",
-			RawURL:      raw,
-			ShareCode:   shareCode,
-			ReceiveCode: pwd,
-		})
-	}
 	return out
-}
-
-// BuildDeleteConfirmButtons 生成删片二次确认标准 inline 按钮行。
-func BuildDeleteConfirmButtons(itemID string) [][]domain.ActionButton {
-	return [][]domain.ActionButton{
-		{
-			{Text: "✅ 确认删除", CallbackData: "del:confirm:" + strings.TrimSpace(itemID)},
-			{Text: "❌ 取消", CallbackData: "del:cancel:" + strings.TrimSpace(itemID)},
-		},
-	}
 }
 
 // BuildRequestApprovalButtons 生成求片审批标准 inline 按钮行。
@@ -1365,7 +1301,7 @@ func (t *TelegramClient) HandleVerifiedWebhookUpdate(ctx context.Context, rawBod
 	return t.DispatchUpdate(ctx, upd, handler)
 }
 
-// DispatchUpdate 分发单条 Update：自动识别磁力/ed2k/115 分享入库链接、删片确认与求片审批 inline 按钮回调并原地更新卡片。
+// DispatchUpdate 分发单条 Update：自动识别磁力/ed2k 入库链接、删片确认与求片审批 inline 按钮回调并原地更新卡片。
 func (t *TelegramClient) DispatchUpdate(ctx context.Context, upd TelegramUpdate, handler TelegramInteractionHandler) error {
 	if upd.CallbackQuery != nil {
 		return t.handleCallbackQuery(ctx, upd.CallbackQuery, handler)
@@ -1496,17 +1432,6 @@ func (t *TelegramClient) handleCallbackQuery(ctx context.Context, cb *TelegramCa
 	)
 
 	switch {
-	case (strings.HasPrefix(data, "del:confirm:") || strings.HasPrefix(data, "del:cancel:")) && handler.OnDeleteConfirm != nil:
-		confirmed := strings.HasPrefix(data, "del:confirm:")
-		itemID := strings.TrimPrefix(strings.TrimPrefix(data, "del:confirm:"), "del:cancel:")
-		cbResp, err = handler.OnDeleteConfirm(ctx, DeleteConfirmEvent{
-			ChatID:    chatID,
-			UserID:    userID,
-			Username:  cb.From.Username,
-			MessageID: msgID,
-			ItemID:    itemID,
-			Confirmed: confirmed,
-		})
 	case (strings.HasPrefix(data, "req:approve:") || strings.HasPrefix(data, "req:reject:")) && handler.OnRequestApproval != nil:
 		approved := strings.HasPrefix(data, "req:approve:")
 		reqID := strings.TrimPrefix(strings.TrimPrefix(data, "req:approve:"), "req:reject:")

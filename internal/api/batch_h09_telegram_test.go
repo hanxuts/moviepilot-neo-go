@@ -17,7 +17,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/downloader"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/notify"
 )
 
@@ -79,18 +78,6 @@ func TestBatchH09_Loop404_TelegramCallbackAdminAuthorization(t *testing.T) {
 	dlMgr := downloader.NewMultiManager(nil)
 	dlMgr.RegisterDriver(downloader.InstanceConfig{Name: "MainDL", Type: downloader.TypeQBittorrent, Enabled: true, Default: true}, mockDL)
 
-	confirmStore := mediaserver.NewMemoryDeleteConfirmStore()
-	recID, err := confirmStore.Create(ctx, &mediaserver.DeleteConfirmRecord{
-		ServerName: "EmbyDemo",
-		ItemID:     "item-404",
-		ItemName:   "Demo Movie",
-		ItemPath:   "/media/demo/demo.strm",
-		Status:     "pending",
-	})
-	if err != nil {
-		t.Fatalf("创建删片确认记录失败: %v", err)
-	}
-	webhookProc := &mediaserver.WebhookProcessor{ConfirmStore: confirmStore}
 	bus := &tgTestEventBus{}
 
 	var (
@@ -129,7 +116,6 @@ func TestBatchH09_Loop404_TelegramCallbackAdminAuthorization(t *testing.T) {
 		ClientProvider: func() *notify.TelegramClient { return tgCli },
 		DB:             database,
 		Bus:            bus,
-		WebhookProc:    webhookProc,
 		Downloader:     dlMgr,
 		SubscribeRepo:  subRepo,
 		SubscribeChain: subChain,
@@ -162,8 +148,6 @@ func TestBatchH09_Loop404_TelegramCallbackAdminAuthorization(t *testing.T) {
 
 	// 非管理员（20002）触发 7 类管理/高危回调全部拦截且零副作用
 	blockedCases := []string{
-		fmt.Sprintf("emby_del:%d:reject", recID),
-		fmt.Sprintf("del:cancel:%d", recID),
 		"req:approve:req-404",
 		"tg_dl:pause:0:abcdef123456",
 		"tg_dl:pause_all",
@@ -180,9 +164,6 @@ func TestBatchH09_Loop404_TelegramCallbackAdminAuthorization(t *testing.T) {
 	}
 
 	// 验证全部零副作用
-	if rec, _ := confirmStore.GetByID(ctx, recID); rec == nil || rec.Status != "pending" {
-		t.Fatalf("非管理员不应修改删片确认状态，实际=%+v", rec)
-	}
 	if bus.Count() != 0 {
 		t.Fatalf("非管理员求片审批不应广播事件，实际=%d", bus.Count())
 	}
@@ -206,10 +187,6 @@ func TestBatchH09_Loop404_TelegramCallbackAdminAuthorization(t *testing.T) {
 	dispatchCB(10001, "owner", "req:approve:req-404")
 	if bus.Count() != 1 {
 		t.Fatalf("管理员求片审批应广播事件，实际=%d", bus.Count())
-	}
-	dispatchCB(10001, "owner", fmt.Sprintf("emby_del:%d:reject", recID))
-	if rec, _ := confirmStore.GetByID(ctx, recID); rec == nil || rec.Status != "rejected" {
-		t.Fatalf("管理员拒绝删片确认应更新为 rejected，实际=%+v", rec)
 	}
 	dispatchCB(10001, "owner", fmt.Sprintf("tg_sub:toggle:%d:1", subID))
 	if sub, _ := subRepo.GetSubscribe(ctx, subID); sub == nil || sub.State != "S" {

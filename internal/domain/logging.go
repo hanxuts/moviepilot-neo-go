@@ -2,15 +2,13 @@ package domain
 
 import "time"
 
-// NeoLog v2 13 个精准隔离日志板块常量。
+// NeoLog v2 11 个精准隔离日志板块常量。
 const (
 	ScopeAll          = "all"
 	ScopeSubscribe    = "subscribe"
 	ScopeSearch       = "search"
 	ScopeDownload     = "download"
 	ScopeTransfer     = "transfer"
-	ScopeCloud115     = "cloud115"
-	ScopeMediaProxy   = "mediaproxy"
 	ScopeMetadata     = "metadata"
 	ScopeMediaServer  = "mediaserver"
 	ScopeWorkflow     = "workflow"
@@ -19,7 +17,7 @@ const (
 	ScopeSystem       = "system"
 )
 
-// CoreLogScopes 返回 13 个标准核心日志板块列表（按展示顺序）。
+// CoreLogScopes 返回 11 个标准核心日志板块列表（按展示顺序）。
 func CoreLogScopes() []string {
 	return []string{
 		ScopeAll,
@@ -27,8 +25,6 @@ func CoreLogScopes() []string {
 		ScopeSearch,
 		ScopeDownload,
 		ScopeTransfer,
-		ScopeCloud115,
-		ScopeMediaProxy,
 		ScopeMetadata,
 		ScopeMediaServer,
 		ScopeWorkflow,
@@ -75,7 +71,6 @@ type LogQueryParams struct {
 	SubID      string `json:"sub_id,omitempty"`
 	WorkflowID string `json:"wf_id,omitempty"`
 	TransferID string `json:"transfer_id,omitempty"`
-	PickCode   string `json:"pick_code,omitempty"`
 	BeforeSeq  int64  `json:"before_seq,omitempty"`
 	AfterSeq   int64  `json:"after_seq,omitempty"`
 	Limit      int    `json:"limit,omitempty"`

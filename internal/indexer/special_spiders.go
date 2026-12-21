@@ -62,8 +62,8 @@ func NewSpiderRegistry(cli *http.Client, fs *FlareSolverrClient) *SpiderRegistry
 		cli = &http.Client{}
 	}
 	r := &SpiderRegistry{
-		httpClient:   cli,
-		flareSolverr: fs,
+		httpClient:     cli,
+		flareSolverr:   fs,
 		adapters:       make(map[string]SiteSpiderAdapter),
 		csrfCache:      make(map[string]string),
 		detailSubCache: make(map[string]detailSubCacheEntry),

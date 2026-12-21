@@ -978,108 +978,10 @@ func (d *DB) CountMediaServerItems(ctx context.Context) (movies, tvs int, err er
 	return movies, tvs, rows.Err()
 }
 
-// ==================== TransferSafetyChecker (供 SeedCleaner 已上云安全锁单次 SQL 校验) ====================
+// ==================== TransferSafetyChecker ====================
 
-type safeStrmLink struct {
-	CloudPath string
-	StrmPath  string
-}
-
-func safetyPathKeys(raw string, maxStrip int) []string {
-	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, "/")
-	segs := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" || p == "." {
-			continue
-		}
-		segs = append(segs, strings.ToLower(p))
-	}
-	if len(segs) < 2 {
-		return nil
-	}
-	minKeep := 3
-	if len(segs) < minKeep {
-		minKeep = len(segs)
-	}
-	out := make([]string, 0, maxStrip+1)
-	for strip := 0; strip <= maxStrip; strip++ {
-		if len(segs)-strip < minKeep {
-			break
-		}
-		out = append(out, strings.Join(segs[strip:], "/"))
-	}
-	return out
-}
-
-// ListSafeTransferredItems 联合 transferhistory 与 strm_record 返回已整理记录及精确已上云标志。
-// 架构铁律：绝不修改 transferhistory 原有列；未上 115（dest_storage != 'u115' 且未在 strm_record 中实证 cloud_uploaded=true）严禁视为已上云安全。
-// 同时兼容 Muvyo 迁移/老版 Python 整理记录（transferhistory.dest_storage='local' 且 strm_record.transfer_id 为空），
-// 仅当 strm_record 中存在 cloud_uploaded=true 且规范相对路径精确一致的记录时才认定已上云。
+// ListSafeTransferredItems 返回已成功整理的本地安全记录。
 func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSafetyItem, error) {
-	// 1. 先轻量加载已实证上云的 strm_record 索引（按 transfer_id 保留全部候选防串号覆盖，并建相对路径后缀精确索引）
-	byTransferID := make(map[int64][]*domain.StrmRecord)
-	byRelPath := make(map[string]safeStrmLink)
-
-	const strmQ = `
-		SELECT
-			id,
-			transfer_id,
-			COALESCE(storage_slug, ''),
-			COALESCE(remote_file_id, ''),
-			COALESCE(cloud_path, ''),
-			COALESCE(media_rel_path, ''),
-			COALESCE(strm_path, '')
-		FROM strm_record
-		WHERE cloud_uploaded = ?
-		ORDER BY id DESC
-	`
-	if sRows, sErr := d.Query(ctx, strmQ, true); sErr == nil {
-		for sRows.Next() {
-			var recID int64
-			var tid sql.NullInt64
-			var storageSlug, remoteFileID, cloudPath, mediaRelPath, strmPath string
-			if scanErr := sRows.Scan(&recID, &tid, &storageSlug, &remoteFileID, &cloudPath, &mediaRelPath, &strmPath); scanErr != nil {
-				_ = sRows.Close()
-				return nil, fmt.Errorf("扫描已上云 STRM 安全索引失败: %w", scanErr)
-			}
-			link := safeStrmLink{CloudPath: cloudPath, StrmPath: strmPath}
-			if tid.Valid && tid.Int64 > 0 {
-				v := tid.Int64
-				byTransferID[v] = append(byTransferID[v], &domain.StrmRecord{
-					ID:            recID,
-					TransferID:    &v,
-					StorageSlug:   storageSlug,
-					RemoteFileID:  remoteFileID,
-					CloudPath:     cloudPath,
-					MediaRelPath:  mediaRelPath,
-					StrmPath:      strmPath,
-					CloudUploaded: true,
-				})
-			}
-			for _, k := range safetyPathKeys(cloudPath, 2) {
-				if _, exists := byRelPath[k]; !exists {
-					byRelPath[k] = link
-				}
-			}
-			for _, k := range safetyPathKeys(mediaRelPath, 1) {
-				if _, exists := byRelPath[k]; !exists {
-					byRelPath[k] = link
-				}
-			}
-		}
-		if err := sRows.Err(); err != nil {
-			_ = sRows.Close()
-			return nil, err
-		}
-		_ = sRows.Close()
-	}
-
-	// 2. 加载全部成功整理历史并结合已上云索引做路径一致性校验后判定安全状态
 	const q = `
 		SELECT
 			t.id,
@@ -1087,21 +989,19 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 			COALESCE(t.src, ''),
 			COALESCE(t.dest, ''),
 			COALESCE(t.dest_storage, ''),
-			t.dest_fileitem,
 			t.status
 		FROM transferhistory t
 		WHERE t.status = ?
 	`
 	rows, err := d.Query(ctx, q, true)
 	if err != nil {
-		return nil, fmt.Errorf("查询保种安全锁索引失败: %w", err)
+		return nil, fmt.Errorf("查询整理安全索引失败: %w", err)
 	}
 	defer rows.Close()
 
 	items := make([]domain.TransferSafetyItem, 0)
 	for rows.Next() {
 		var item domain.TransferSafetyItem
-		var destItemRaw sql.NullString
 		var statusBool sql.NullBool
 		if err := rows.Scan(
 			&item.TransferID,
@@ -1109,39 +1009,11 @@ func (d *DB) ListSafeTransferredItems(ctx context.Context) ([]domain.TransferSaf
 			&item.SrcPath,
 			&item.DestPath,
 			&item.DestStorage,
-			&destItemRaw,
 			&statusBool,
 		); err != nil {
 			return nil, err
 		}
 		item.Status = statusBool.Valid && statusBool.Bool
-		var matchedByTID *domain.StrmRecord
-		if cands := byTransferID[item.TransferID]; len(cands) > 0 {
-			matchedByTID = PickBestTransferHistoryStrm(TransferHistoryStrmKey{
-				ID:           item.TransferID,
-				Status:       item.Status,
-				Dest:         item.DestPath,
-				DestStorage:  item.DestStorage,
-				DestFileItem: destItemRaw.String,
-				Src:          item.SrcPath,
-			}, cands)
-		}
-		if matchedByTID != nil {
-			item.CloudUploaded = true
-			item.CloudPath = matchedByTID.CloudPath
-			item.StrmPath = matchedByTID.StrmPath
-		} else if ds := strings.ToLower(strings.TrimSpace(item.DestStorage)); ds == "u115" || ds == "u139" {
-			item.CloudUploaded = true
-		} else if len(byRelPath) > 0 && strings.TrimSpace(item.DestPath) != "" {
-			for _, k := range safetyPathKeys(item.DestPath, 3) {
-				if link, ok := byRelPath[k]; ok {
-					item.CloudUploaded = true
-					item.CloudPath = link.CloudPath
-					item.StrmPath = link.StrmPath
-					break
-				}
-			}
-		}
 		items = append(items, item)
 	}
 	return items, rows.Err()

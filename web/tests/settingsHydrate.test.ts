@@ -55,25 +55,7 @@ describe('设置中心存量 systemconfig 自动水合与无损回写', () => {
       storages: unwrapSettingValue({
         success: true,
         data: {
-          value: [
-            { name: '本地存储', type: 'local', config: {} },
-            { name: '115网盘', type: 'u115', config: { access_token: '11******55' } },
-          ],
-        },
-      }),
-      u115StrmConfig: unwrapSettingValue({
-        success: true,
-        data: {
-          value: {
-            channel_priority: 'openapi_first',
-            api_qps: 3,
-            downurl_qps: 1,
-            strm_output_dir: '/media/strm',
-            redirect_base_url: 'http://10.0.0.5:3001/redirect',
-            cloudguard_cooldown_min: 30,
-            strm_follow_subtitles: false,
-            audit_12libs_cron: '0 3 * * *',
-          },
+          value: [{ name: '本地存储', type: 'local', config: {} }],
         },
       }),
       siteNetwork: {
@@ -132,10 +114,6 @@ describe('设置中心存量 systemconfig 自动水合与无损回写', () => {
     expect(hydrated.patch.cookiecloud_key).toBe('ab******yz')
     expect(hydrated.patch.cookiecloud_password).toBe('pw******99')
     expect(hydrated.patch.plex_local_refresh).toBe(false)
-    expect(hydrated.patch.u115_channel_priority).toBe('openapi_first')
-    expect(hydrated.patch.cloudguard_cooldown_min).toBe(30)
-    expect(hydrated.patch.strm_follow_subtitles).toBe(false)
-    expect(hydrated.patch.audit_12libs_cron).toBe('0 3 * * *')
     expect(hydrated.patch.auth_primary_site).toBe('mteam')
     expect(hydrated.patch.sentinel_fail_threshold).toBe(5)
     expect(hydrated.patch.mounted_delete_empty_dirs).toBe(false)
@@ -153,7 +131,7 @@ describe('设置中心存量 systemconfig 自动水合与无损回写', () => {
 
     expect(hydrated.downloaderBadges).toHaveLength(2)
     expect(hydrated.mediaServerBadges).toHaveLength(1)
-    expect(hydrated.storageBadges).toHaveLength(2)
+    expect(hydrated.storageBadges).toHaveLength(1)
     expect(hydrated.notificationBadges).toHaveLength(1)
   })
 

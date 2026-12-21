@@ -54,7 +54,7 @@ func TestResolveUserAuthReverifyIntervalAndSchedulerOverride(t *testing.T) {
 	// 默认 24h + 6h InitialDelay
 	t.Setenv("USER_AUTH_REVERIFY_INTERVAL", "")
 	schedDefault := scheduler.New(scheduler.Options{Clock: func() time.Time { return baseNow }})
-	registerBuiltinSchedulerJobs(schedDefault, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", "", "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, nil, 0, nil, nil)
+	registerBuiltinSchedulerJobs(schedDefault, nil, nil, nil, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, 0, nil, nil)
 	jDef := findUserAuthJob(schedDefault)
 	if jDef.Trigger != "interval(24h0m0s)" {
 		t.Fatalf("默认 JobUserAuth 触发器应为 interval(24h0m0s)，实际 %q", jDef.Trigger)
@@ -66,7 +66,7 @@ func TestResolveUserAuthReverifyIntervalAndSchedulerOverride(t *testing.T) {
 	// 配置 USER_AUTH_REVERIFY_INTERVAL=12h -> 12h + 6h InitialDelay
 	t.Setenv("USER_AUTH_REVERIFY_INTERVAL", "12h")
 	sched12h := scheduler.New(scheduler.Options{Clock: func() time.Time { return baseNow }})
-	registerBuiltinSchedulerJobs(sched12h, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", "", "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, nil, 0, nil, nil)
+	registerBuiltinSchedulerJobs(sched12h, nil, nil, nil, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, 0, nil, nil)
 	j12 := findUserAuthJob(sched12h)
 	if j12.Trigger != "interval(12h0m0s)" {
 		t.Fatalf("配置 12h 后 JobUserAuth 触发器应为 interval(12h0m0s)，实际 %q", j12.Trigger)
@@ -78,7 +78,7 @@ func TestResolveUserAuthReverifyIntervalAndSchedulerOverride(t *testing.T) {
 	// 配置 USER_AUTH_REVERIFY_INTERVAL=5m -> 钳位 1h + 1h InitialDelay
 	t.Setenv("USER_AUTH_REVERIFY_INTERVAL", "5m")
 	schedMin := scheduler.New(scheduler.Options{Clock: func() time.Time { return baseNow }})
-	registerBuiltinSchedulerJobs(schedMin, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", "", "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, nil, 0, nil, nil)
+	registerBuiltinSchedulerJobs(schedMin, nil, nil, nil, nil, nil, nil, "", nil, nil, nil, nil, nil, nil, transferJobDeps{}, nil, 0, nil, nil)
 	jMin := findUserAuthJob(schedMin)
 	if jMin.Trigger != "interval(1h0m0s)" {
 		t.Fatalf("配置 5m 应钳位为 interval(1h0m0s)，实际 %q", jMin.Trigger)

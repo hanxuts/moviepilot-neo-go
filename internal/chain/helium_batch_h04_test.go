@@ -69,23 +69,6 @@ func (f *h04SceneRecordFilter) EvaluateForMedia(
 	}, nil
 }
 
-type h04MediaInfoStub struct {
-	domain.StrmMetaStore
-	mu    sync.Mutex
-	calls []string
-	byRel map[string]*domain.StrmMediaInfo
-}
-
-func (s *h04MediaInfoStub) GetStrmMediaInfoByRelPath(_ context.Context, relPath string) (*domain.StrmMediaInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, relPath)
-	if mi, ok := s.byRel[relPath]; ok {
-		return mi, nil
-	}
-	return nil, nil
-}
-
 type h04RecordDispatcher struct {
 	mu      sync.Mutex
 	calls   []h04DispatchCall
@@ -227,33 +210,6 @@ func TestHeliumH04_LOOP1_04_BestVersionSceneIsolatedPerVersion(t *testing.T) {
 		t.Fatalf("v-hold 过滤场景必须为 best_version，实际收到 %v", flt.scenes["prof-hold"])
 	}
 
-	// 3. 同源边界：applyMultiVersionIngestLocked 在 sub.State=='H' 时入库 v-plain 不应因父 State=='H' 触发基线重算
-	miStub := &h04MediaInfoStub{
-		byRel: map[string]*domain.StrmMediaInfo{
-			"tv/Demo Series/Season 01/S01E02.mkv": {ProbeStatus: "ready", VideoRange: "SDR", FileSize: 2 << 30},
-		},
-	}
-	subIngest := cloneSubForTest(sub)
-	subIngest.ID = 103
-	repo.subs[subIngest.ID] = subIngest
-	scIngest := NewSubscribeChain(SubscribeChainDeps{
-		Repo:       repo,
-		Recognizer: metainfo.NewEngine(metainfo.ParseOptions{}),
-		Filter:     flt,
-		StrmStore:  miStub,
-	})
-	if err := scIngest.HandleIngestEvent(ctx, TransferCompleteEventPayload{
-		SubscribeID:  subIngest.ID,
-		Season:       1,
-		Episodes:     []int{2},
-		VersionID:    "v-plain",
-		MediaRelPath: "tv/Demo Series/Season 01/S01E02.mkv",
-	}); err != nil {
-		t.Fatalf("HandleIngestEvent(v-plain) 失败: %v", err)
-	}
-	if len(miStub.calls) != 0 {
-		t.Fatalf("v-plain 非洗版首次写入新路径时不应因父 State=='H' 触发 MediaInfo 基线评估，实际 calls=%v", miStub.calls)
-	}
 }
 
 // TestHeliumH04_LOOP6_01_VersionModeAnyCompleteDoesNotDuplicateDownload 验证 VersionMode=="any" 下

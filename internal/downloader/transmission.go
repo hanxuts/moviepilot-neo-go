@@ -213,25 +213,25 @@ func (t *TransmissionClient) getRPCVersion(ctx context.Context) (int, bool) {
 }
 
 type trRawTorrent struct {
-	ID                 int      `json:"id"`
-	Name               string   `json:"name"`
-	Status             int      `json:"status"` // 0=stopped,1=check_wait,2=checking,3=dl_wait,4=downloading,5=seed_wait,6=seeding
-	Labels             []string `json:"labels"`
-	HashString         string   `json:"hashString"`
-	TotalSize          int64    `json:"totalSize"`
-	LeftUntilDone      int64    `json:"leftUntilDone"`
-	PercentDone        float64  `json:"percentDone"`
-	AddedDate          int64    `json:"addedDate"`
-	DoneDate           int64    `json:"doneDate"`
-	ActivityDate       int64    `json:"activityDate"`
-	SecondsSeeding     int64    `json:"secondsSeeding"`
-	RateDownload       int64    `json:"rateDownload"`
-	RateUpload         int64    `json:"rateUpload"`
-	UploadRatio        float64  `json:"uploadRatio"`
-	DownloadDir        string   `json:"downloadDir"`
-	Error              int      `json:"error"`
-	ErrorString        string   `json:"errorString"`
-	TrackerStats       []struct {
+	ID             int      `json:"id"`
+	Name           string   `json:"name"`
+	Status         int      `json:"status"` // 0=stopped,1=check_wait,2=checking,3=dl_wait,4=downloading,5=seed_wait,6=seeding
+	Labels         []string `json:"labels"`
+	HashString     string   `json:"hashString"`
+	TotalSize      int64    `json:"totalSize"`
+	LeftUntilDone  int64    `json:"leftUntilDone"`
+	PercentDone    float64  `json:"percentDone"`
+	AddedDate      int64    `json:"addedDate"`
+	DoneDate       int64    `json:"doneDate"`
+	ActivityDate   int64    `json:"activityDate"`
+	SecondsSeeding int64    `json:"secondsSeeding"`
+	RateDownload   int64    `json:"rateDownload"`
+	RateUpload     int64    `json:"rateUpload"`
+	UploadRatio    float64  `json:"uploadRatio"`
+	DownloadDir    string   `json:"downloadDir"`
+	Error          int      `json:"error"`
+	ErrorString    string   `json:"errorString"`
+	TrackerStats   []struct {
 		Announce           string `json:"announce"`
 		Host               string `json:"host"`
 		LastAnnounceResult string `json:"lastAnnounceResult"`

@@ -467,7 +467,7 @@ func (c *EmbyJellyfinClient) GetLibraries(ctx context.Context) ([]Library, error
 	return out, nil
 }
 
-// GetItemMeta 获取单条目精简只读元数据（实现 L0 MediaServerReader 供 Neo-Warp 定位 .strm 路径）。
+// GetItemMeta 获取单条目精简只读元数据。
 func (c *EmbyJellyfinClient) GetItemMeta(ctx context.Context, itemID string) (*domain.MediaServerItemMeta, error) {
 	safeID, err := SanitizeItemID(itemID)
 	if err != nil {
@@ -620,7 +620,7 @@ func (c *EmbyJellyfinClient) GetLatestItems(ctx context.Context, limit int) ([]M
 	return items, nil
 }
 
-// GetNextEpisodes 查询当前剧集/单集的后续 count 集（支持同季向后顺延及季末跨下一季首集，供 Neo-Warp T-180s 预热）。
+// GetNextEpisodes 查询当前剧集/单集的后续 count 集（支持同季向后顺延及季末跨下一季首集）。
 func (c *EmbyJellyfinClient) GetNextEpisodes(ctx context.Context, itemID string, count int) ([]domain.MediaServerItemMeta, error) {
 	if count <= 0 {
 		count = 1
@@ -946,7 +946,7 @@ func (c *EmbyJellyfinClient) RefreshByUpdates(ctx context.Context, updates []Ref
 	}
 	status, err := c.doJSON(ctx, http.MethodPost, "/Library/Media/Updated", nil, map[string]any{"Updates": cleaned}, nil)
 	if err == nil {
-		// Emby 4.10.x 对 POST /Library/Media/Updated 的 Created 事件虽返回 204，但不会主动扫描发现新生成的 .strm 文件；
+		// Emby 4.10.x 对 POST /Library/Media/Updated 的 Created 事件虽返回 204，但不会主动扫描发现部分新文件；
 		// 需进一步按路径匹配受影响的媒体库 ID 调用 RefreshItemByID（无匹配或获取库列表失败时回退 RefreshRoot）触发真实库扫描。
 		if strings.EqualFold(c.cfg.Type, ServerTypeEmby) {
 			if scanErr := c.triggerEmbyLibraryScanForUpdates(ctx, cleaned); scanErr != nil {
@@ -1192,9 +1192,9 @@ func (c *EmbyJellyfinClient) GetPlayingItems(ctx context.Context, limit int) ([]
 				yr = strconv.Itoa(it.ProductionYear)
 			}
 			tmdb, _ := strconv.Atoi(lookupProviderID(it.ProviderIds, "Tmdb"))
-		if tmdb <= 0 {
-			tmdb = extractTMDBIDFromMediaPath(it.Path)
-		}
+			if tmdb <= 0 {
+				tmdb = extractTMDBIDFromMediaPath(it.Path)
+			}
 			out = append(out, PlayingItem{
 				Server:     c.cfg.Name,
 				ID:         it.ID,
@@ -1265,9 +1265,9 @@ func (c *EmbyJellyfinClient) GetPlayingItems(ctx context.Context, limit int) ([]
 				yr = strconv.Itoa(it.ProductionYear)
 			}
 			tmdb, _ := strconv.Atoi(lookupProviderID(it.ProviderIds, "Tmdb"))
-		if tmdb <= 0 {
-			tmdb = extractTMDBIDFromMediaPath(it.Path)
-		}
+			if tmdb <= 0 {
+				tmdb = extractTMDBIDFromMediaPath(it.Path)
+			}
 			out = append(out, PlayingItem{
 				Server:   c.cfg.Name,
 				ID:       it.ID,

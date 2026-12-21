@@ -2065,7 +2065,7 @@ func parseEpisodesFallbackForHistory(ctx context.Context, rec domain.MediaRecogn
 	return nil
 }
 
-// SetOnDownloadCanceled 注册下载取消/洗版删旧种回调，用于同步静默终止正在延迟秒传或排队上传的旧任务。
+// SetOnDownloadCanceled 注册下载取消/洗版删旧种回调，用于同步静默终止关联的在途整理任务。
 func (d *DownloaderDispatcherAdapter) SetOnDownloadCanceled(fn func(downloadHash string)) {
 	if d == nil {
 		return
@@ -2086,7 +2086,7 @@ func (d *DownloaderDispatcherAdapter) CancelDownload(ctx context.Context, downlo
 	if _, matchedHash, found, ferr := downloader.FindTorrentInDriver(ctx, drv, normHash); ferr == nil && found && matchedHash != "" {
 		targetHash = matchedHash
 	}
-	// 先确认下载器旧种成功删除，再触发关联后台上传/延迟秒传静默取消，防止删种失败导致后台状态撕裂或遗留孤儿种子
+	// 先确认下载器旧种成功删除，再触发关联在途整理任务静默取消，防止删种失败导致状态撕裂或遗留孤儿种子
 	if _, err = drv.RemoveTorrents(ctx, []string{targetHash}, deleteFiles); err != nil {
 		return err
 	}

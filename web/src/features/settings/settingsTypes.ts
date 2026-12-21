@@ -57,7 +57,7 @@ export interface MediaServerConf {
   [key: string]: any
 }
 
-export type StorageType = 'local' | 'u115' | 'u139' | 'alipan' | 'openlist' | 'alist' | 'rclone' | 'smb' | 'custom'
+export type StorageType = 'local' | 'alipan' | 'openlist' | 'alist' | 'rclone' | 'smb' | 'custom'
 
 export interface StorageConf {
   id?: string
@@ -100,7 +100,6 @@ export interface TransferDirectoryConf {
   overwrite_mode?: 'never' | 'size' | 'always' | 'latest' | string
   download_type_folder?: boolean
   download_category_folder?: boolean
-  strm_output_dir?: string
   [key: string]: any
 }
 
@@ -332,10 +331,9 @@ export interface NotificationSwitchItem {
 
 export const DEFAULT_NOTIFICATION_SCENARIOS: NotificationSwitchItem[] = [
   { mtype: '资源下载', label: '资源下载', desc: '种子添加、离线提交与下载开始', action: 'all' },
-  { mtype: '整理入库', label: '整理入库', desc: '文件整理、STRM 生成与刮削完成', action: 'all' },
+  { mtype: '整理入库', label: '整理入库', desc: '文件整理与刮削完成', action: 'all' },
   { mtype: '订阅', label: '订阅动态', desc: '新增订阅、追更命中与洗版升级', action: 'all' },
   { mtype: '站点', label: '站点与签到', desc: '站点同步、熔断告警与 Cookie 过期', action: 'admin' },
-  { mtype: '115风控', label: '115 风控保护（CloudGuard）', desc: '限流冷却、凭据失效与云端变更同步（LifeEvent）异常', action: 'admin' },
   { mtype: '媒体服务器', label: '媒体服务器', desc: 'Emby 删片二次确认与刷新失败', action: 'admin' },
   { mtype: '系统', label: '系统与插件', desc: '任务异常、版本更新与定时维护报告', action: 'admin' },
 ]
@@ -357,8 +355,6 @@ export const MEDIASERVER_TYPE_META: Record<string, { label: string; short: strin
 
 export const STORAGE_TYPE_META: Record<string, { label: string; short: string; toneClass: string }> = {
   local: { label: '本地存储', short: '本地', toneClass: 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]' },
-  u115: { label: '115 网盘', short: '115', toneClass: 'bg-[var(--tone-sky-soft)] text-[var(--tone-sky)]' },
-  u139: { label: '中国移动云盘', short: '139', toneClass: 'bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)]' },
   alipan: { label: '阿里云盘', short: '阿里', toneClass: 'bg-[var(--tone-indigo-soft)] text-[var(--tone-indigo)]' },
   openlist: { label: 'OpenList', short: 'OL', toneClass: 'bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)]' },
   alist: { label: 'Alist / WebDAV', short: 'AL', toneClass: 'bg-[var(--tone-teal-soft)] text-[var(--tone-teal)]' },
@@ -899,7 +895,7 @@ export function createDefaultStorage(type: StorageType = 'local', existingCount 
   return {
     name: existingCount === 0 ? meta.label : `${meta.label}-${existingCount + 1}`,
     type,
-    config: type === 'local' ? { path: '/media' } : type === 'u139' ? { mode: 'personal_new' } : {},
+    config: type === 'local' ? { path: '/media' } : {},
   }
 }
 
@@ -922,7 +918,6 @@ export function createDefaultDirectory(existingCount = 0): TransferDirectoryConf
     scraping: true,
     notify: true,
     overwrite_mode: 'size',
-    strm_output_dir: '/media/strm',
   }
 }
 

@@ -102,11 +102,11 @@ func TestDoubanDetailLinksTMDBAndDiscoverOmitsInternalCategory(t *testing.T) {
 
 	doubanCli := NewDoubanClient(DoubanConfig{RexxarBaseURL: doubanSrv.URL, HTTPClient: doubanSrv.Client()})
 	tmdbCli := NewTMDBClient(TMDBConfig{
-		APIKeyOrToken: "0123456789abcdef0123456789abcdef",
-		BaseURL:       tmdbSrv.URL + "/3",
-		ImageBaseURL:  "https://image.tmdb.org/t/p/w500",
+		APIKeyOrToken:   "0123456789abcdef0123456789abcdef",
+		BaseURL:         tmdbSrv.URL + "/3",
+		ImageBaseURL:    "https://image.tmdb.org/t/p/w500",
 		BackdropBaseURL: "https://image.tmdb.org/t/p/original",
-		HTTPClient:    tmdbSrv.Client(),
+		HTTPClient:      tmdbSrv.Client(),
 	})
 	agg := NewAggregator(AggregatorConfig{TMDB: tmdbCli, Douban: doubanCli})
 

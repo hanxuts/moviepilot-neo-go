@@ -193,17 +193,17 @@ func (p *spyEventPub) DispatchChain(_ context.Context, et domain.EventType, payl
 }
 
 type testEnv struct {
-	server       *Server
-	keyStore     *MemoryKeyStore
-	subBackend   *stubSubscribeBackend
-	events       *spyEventPub
-	globalToken  string
-	adminKey     string
-	userKey      string
-	expiredKey   string
-	inactiveKey  string
-	userKeyID    string
-	now          time.Time
+	server      *Server
+	keyStore    *MemoryKeyStore
+	subBackend  *stubSubscribeBackend
+	events      *spyEventPub
+	globalToken string
+	adminKey    string
+	userKey     string
+	expiredKey  string
+	inactiveKey string
+	userKeyID   string
+	now         time.Time
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -345,14 +345,13 @@ func TestMCPProtocolAndFull22Tools4Resources3Prompts(t *testing.T) {
 		t.Fatalf("GET /api/v1/mcp 期望 405，实际 %d", rrGet.Code)
 	}
 
-	// 2. 验证管理员可见全部 26 个下划线规范工具、4 资源、3 提示词，且全量符合 ^[a-zA-Z0-9_-]{1,64}$
+	// 2. 验证管理员可见全部 22 个下划线规范工具、4 资源、3 提示词，且全量符合 ^[a-zA-Z0-9_-]{1,64}$
 	expectedTools := []string{
 		"media_search", "media_recognize", "media_exists", "torrent_search",
 		"subscribe_list", "subscribe_add", "subscribe_update", "subscribe_search", "subscribe_delete",
 		"download_list", "download_control", "download_add", "download_history",
 		"transfer_preview", "transfer_history", "transfer_queue", "transfer_run",
 		"site_list", "workflow_list", "workflow_run", "system_status", "system_logs",
-		"cloud_offline_submit", "cloud_offline_tasks", "cloud_files_list", "cloud_files_delete",
 	}
 	rrTools := doRPC(t, env.server, "X-API-KEY", env.adminKey, "", map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "tools/list",
@@ -365,8 +364,8 @@ func TestMCPProtocolAndFull22Tools4Resources3Prompts(t *testing.T) {
 	if err := json.Unmarshal(rrTools.Body.Bytes(), &toolsResp); err != nil {
 		t.Fatalf("解码 tools/list 失败: %v", err)
 	}
-	if len(toolsResp.Result.Tools) != 26 {
-		t.Fatalf("管理员应看到全部 26 个工具，实际 %d", len(toolsResp.Result.Tools))
+	if len(toolsResp.Result.Tools) != 22 {
+		t.Fatalf("管理员应看到全部 22 个工具，实际 %d", len(toolsResp.Result.Tools))
 	}
 	toolSet := make(map[string]bool)
 	for _, tl := range toolsResp.Result.Tools {
@@ -506,7 +505,6 @@ func TestMCPAdminVsUserRealtimePruningAndOwnership(t *testing.T) {
 	for _, forbiddenTool := range []string{
 		"system_status", "torrent_search", "site_list", "workflow_run", "download_list",
 		"system.status", "download.list",
-		"cloud_offline_submit", "cloud_offline_tasks", "cloud_files_list", "cloud_files_delete",
 	} {
 		rr := doRPC(t, env.server, "X-API-KEY", env.userKey, "", map[string]any{
 			"jsonrpc": "2.0", "id": 10, "method": "tools/call",
@@ -593,10 +591,10 @@ func TestMCPQueryRejectionAndREST403Isolation(t *testing.T) {
 	guarded := RestGuardMiddleware(mux)
 
 	restVectors := []struct {
-		name  string
-		url   string
-		hKey  string
-		hVal  string
+		name string
+		url  string
+		hKey string
+		hVal string
 	}{
 		{"X-API-KEY header", "/api/v1/subscribe/", "X-API-KEY", env.adminKey},
 		{"Bearer header", "/api/v1/subscribe/", "Authorization", "Bearer " + env.userKey},
@@ -789,8 +787,6 @@ func TestPersonalKeyScopeIsolation(t *testing.T) {
 		{"download_control", map[string]any{"hash": "abc123", "action": "stop"}},
 		{"transfer_run", map[string]any{}},
 		{"workflow_run", map[string]any{"id": 1}},
-		{"cloud_offline_submit", map[string]any{"url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}},
-		{"cloud_files_delete", map[string]any{"storage": "u115", "fileid": "12345", "dry_run": true}},
 	} {
 		rrDeny := doRPC(t, env.server, "X-API-KEY", adminReadOnlyKey, "", map[string]any{
 			"jsonrpc": "2.0", "id": 102, "method": "tools/call",

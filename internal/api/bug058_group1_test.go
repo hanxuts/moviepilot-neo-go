@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -294,37 +293,6 @@ func TestBug092_EnvPrefixDoesNotBypassAutofillValidation(t *testing.T) {
 		[]byte(`["not_a_valid_field"]`), "application/json", env.authHeader())
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("Env:SUBSCRIBEDOWNLOADBACKFILL 非法值应返回 422，实际 %d: %s", resp.StatusCode, raw)
-	}
-}
-
-// BUG-101: Setup Wizard 保存 NeoWarpConfig 必须触发 OnConfigSaved("NeoWarpConfig") 回调。
-func TestBug101_SetupWizardTriggersNeoWarpOnConfigSaved(t *testing.T) {
-	env := newGroup1Env(t)
-	var (
-		mu   sync.Mutex
-		keys []string
-	)
-	env.srv.SetOnConfigSaved(func(_ context.Context, key string) {
-		mu.Lock()
-		keys = append(keys, key)
-		mu.Unlock()
-	})
-	resp, raw := env.doRaw(t, http.MethodPost, "/api/v1/system/setup-wizard",
-		[]byte(`{"neowarp":{"enabled":false}}`), "application/json", env.authHeader())
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("setup-wizard 保存失败: %d %s", resp.StatusCode, raw)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	found := false
-	for _, k := range keys {
-		if k == "NeoWarpConfig" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("setup-wizard 保存 neowarp 后未触发 OnConfigSaved(NeoWarpConfig): got=%v", keys)
 	}
 }
 

@@ -179,12 +179,12 @@ type Manager struct {
 	caps            Capabilities
 	memStore        *memoryKVConfigStore
 	registryCacheMu sync.Mutex
-	runDir         string
-	pidDir         string
-	hostSocketPath string
-	hostListener   net.Listener
-	hostServer     *http.Server
-	proxySignKey   []byte
+	runDir          string
+	pidDir          string
+	hostSocketPath  string
+	hostListener    net.Listener
+	hostServer      *http.Server
+	proxySignKey    []byte
 
 	mu                sync.RWMutex
 	plugins           map[string]*managedPlugin // key: canonical Manifest.ID

@@ -51,9 +51,9 @@ type MediaDetailRefresher interface {
 
 // MediaChain 编排影视识别、刮削、多剧集组检测与发现榜单聚合。
 type MediaChain struct {
-	recognizer  domain.MediaRecognizer
-	metadata    MetadataGateway
-	categorizer func(*domain.MediaInfo) string
+	recognizer      domain.MediaRecognizer
+	metadata        MetadataGateway
+	categorizer     func(*domain.MediaInfo) string
 	correctionHooks domain.MediaCorrectionHookInvoker
 }
 
@@ -81,7 +81,11 @@ func (c *MediaChain) Recognize(ctx context.Context, title, subtitle string, dirC
 	if err != nil {
 		return nil, nil, err
 	}
-	if parsed != nil { cp := *parsed; parsed = &cp; parsed.CorrectionTitle, parsed.CorrectionSubtitle = title, subtitle }
+	if parsed != nil {
+		cp := *parsed
+		parsed = &cp
+		parsed.CorrectionTitle, parsed.CorrectionSubtitle = title, subtitle
+	}
 	if c.metadata == nil {
 		return parsed, nil, nil
 	}
@@ -92,7 +96,9 @@ func (c *MediaChain) Recognize(ctx context.Context, title, subtitle string, dirC
 	if info != nil && info.Category == "" && c.categorizer != nil {
 		info.Category = c.categorizer(info)
 	}
-	if parsed != nil && parsed.OriginalRange == nil { domain.ApplyMediaCorrection(ctx, c.correctionHooks, parsed, info, "recognize", title, subtitle, parsed.CorrectionPublishDate, nil) }
+	if parsed != nil && parsed.OriginalRange == nil {
+		domain.ApplyMediaCorrection(ctx, c.correctionHooks, parsed, info, "recognize", title, subtitle, parsed.CorrectionPublishDate, nil)
+	}
 	return parsed, info, nil
 }
 
@@ -108,7 +114,9 @@ func (c *MediaChain) RecognizeMedia(ctx context.Context, parsed *domain.ParsedMe
 	if info != nil && info.Category == "" && c.categorizer != nil {
 		info.Category = c.categorizer(info)
 	}
-	if parsed.OriginalRange == nil { c.CorrectMedia(ctx, parsed, info, "recognize", parsed.CorrectionTitle, parsed.CorrectionSubtitle, parsed.CorrectionPublishDate, nil) }
+	if parsed.OriginalRange == nil {
+		c.CorrectMedia(ctx, parsed, info, "recognize", parsed.CorrectionTitle, parsed.CorrectionSubtitle, parsed.CorrectionPublishDate, nil)
+	}
 	return info, nil
 }
 

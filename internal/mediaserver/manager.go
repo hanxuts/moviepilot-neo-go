@@ -264,10 +264,10 @@ func (m *Manager) GetStatistics(ctx context.Context) (Statistic, bool) {
 		return Statistic{}, false
 	}
 	var (
-		mu       sync.Mutex
-		merged   Statistic
-		gotAny   bool
-		wg       sync.WaitGroup
+		mu     sync.Mutex
+		merged Statistic
+		gotAny bool
+		wg     sync.WaitGroup
 	)
 	for _, cli := range clients {
 		if cli == nil {
@@ -303,7 +303,7 @@ func (m *Manager) GetStatistics(ctx context.Context) (Statistic, bool) {
 }
 
 // ScheduleRefresh 实现 domain.MediaServerRefresher.ScheduleRefresh：
-// - Emby / Jellyfin / Plex 统一进入异步路径防抖批量局部刷新队列（UpdateType=Created；Plex 刷盘时执行最长前缀匹配），绝不在整理/写 STRM 主路径上同步阻塞发 HTTP；
+// - Emby / Jellyfin / Plex 统一进入异步路径防抖批量局部刷新队列（UpdateType=Created；Plex 刷盘时执行最长前缀匹配），绝不在整理主路径上同步阻塞发 HTTP；
 // - 若 serverName 为空，则向全部已注册媒体服分别调度。
 func (m *Manager) ScheduleRefresh(ctx context.Context, serverName string, targetPath string, mediaType domain.MediaType) error {
 	return m.scheduleRefreshWithType(ctx, serverName, targetPath, mediaType, "Created")

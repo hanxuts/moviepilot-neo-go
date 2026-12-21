@@ -85,10 +85,8 @@ func TestPluginEcosystemProxyC3AndStageBCapabilities(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	mediaRoot := filepath.Join(tmpDir, "media")
-	strmRoot := filepath.Join(tmpDir, "strm")
 	pluginsDir := filepath.Join(tmpDir, "plugins")
 	_ = os.MkdirAll(mediaRoot, 0o755)
-	_ = os.MkdirAll(strmRoot, 0o755)
 	_ = os.MkdirAll(pluginsDir, 0o755)
 
 	// 1. 准备真实数据库与认证服务（含超管 admin 与普通用户 bob）
@@ -151,7 +149,6 @@ func TestPluginEcosystemProxyC3AndStageBCapabilities(t *testing.T) {
 			"library_storage": "local",
 			"download_path":   filepath.Join(tmpDir, "downloads"),
 			"library_path":    mediaRoot,
-			"strm_dir":        strmRoot,
 			"media_type":      "电影",
 		},
 	})
@@ -291,15 +288,13 @@ mcp_tools:
 	// 3. 装配全量 Stage B 能力桥与 pluginhost.Manager
 	lexEng := metainfo.NewEngine(metainfo.ParseOptions{})
 	caps := api.NewFullPluginCapabilities(api.PluginCapabilitiesDeps{
-		DB:                     database,
-		Logs:                   logMgr,
-		Bus:                    bus,
-		MediaServer:            msMgr,
-		Recognizer:             lexEng,
-		DefaultMediaRoot:       mediaRoot,
-		DefaultStrmRoot:        strmRoot,
-		DefaultRedirectBaseURL: "http://127.0.0.1:3801/redirect",
-		StreamSignSecret:       boot.ResourceSecretKey,
+		DB:               database,
+		Logs:             logMgr,
+		Bus:              bus,
+		MediaServer:      msMgr,
+		Recognizer:       lexEng,
+		DefaultMediaRoot: mediaRoot,
+		StreamSignSecret: boot.ResourceSecretKey,
 	})
 	pluginMgr, err := pluginhost.NewManager(pluginhost.Config{
 		PluginsDir:          pluginsDir,
@@ -388,20 +383,6 @@ mcp_tools:
 		})
 		if err != nil || !refRes.Success || !embyTaskTriggered.Load() {
 			t.Fatalf("Emby scheduled_task 刷新失败: res=%+v err=%v triggered=%v", refRes, err, embyTaskTriggered.Load())
-		}
-		// 短时 115 流令牌验签 & 非法令牌 403
-		tok, exp, err := api.SignPluginStorageStreamToken(boot.ResourceSecretKey, "u115", "pk1", "/media/a.mkv", "a.mkv", 2*time.Minute)
-		if err != nil || tok == "" || exp <= time.Now().Unix() {
-			t.Fatalf("签发短时存储流令牌失败: err=%v", err)
-		}
-		if claims, ok := api.VerifyPluginStorageStreamToken(boot.ResourceSecretKey, tok); !ok || claims.PickCode != "pk1" {
-			t.Fatalf("校验短时存储流令牌失败: ok=%v claims=%+v", ok, claims)
-		}
-		badStreamReq := httptest.NewRequest(http.MethodGet, "/api/v1/plugin/storage-stream?token=tampered.bad", nil)
-		badStreamRec := httptest.NewRecorder()
-		handler.ServeHTTP(badStreamRec, badStreamReq)
-		if badStreamRec.Code != http.StatusForbidden {
-			t.Fatalf("篡改存储流令牌应返回 403，实际 %d", badStreamRec.Code)
 		}
 	})
 

@@ -472,7 +472,6 @@ func (c *PlexClient) GetItemMeta(ctx context.Context, itemID string) (*domain.Me
 }
 
 func (c *PlexClient) GetNextEpisodes(_ context.Context, _ string, _ int) ([]domain.MediaServerItemMeta, error) {
-	// Plex 严禁反代，不参与 Neo-Warp 预热
 	return nil, nil
 }
 
@@ -515,7 +514,7 @@ func MatchLongestPrefixSection(targetPath string, sections []PlexSection) (secti
 		return "", "", false
 	}
 
-	// 若传入的是具体媒体/STRM 文件（已知媒体扩展名），刷新其父目录；若本身就是目录（含带点号片名目录）或恰好等于库根，刷新该目录
+	// 若传入的是具体媒体文件（已知媒体扩展名），刷新其父目录；若本身就是目录（含带点号片名目录）或恰好等于库根，刷新该目录
 	dir := normTarget
 	if normTarget != bestLoc && hasKnownMediaFileExt(normTarget) {
 		dir = path.Dir(normTarget)
@@ -715,18 +714,18 @@ func (c *PlexClient) GetLatestItems(ctx context.Context, limit int) ([]MediaItem
 	var resp struct {
 		MediaContainer struct {
 			Metadata []struct {
-				RatingKey            string          `json:"ratingKey"`
-				ParentRatingKey      string          `json:"parentRatingKey"`
-				GrandparentRatingKey string          `json:"grandparentRatingKey"`
-				Type                 string          `json:"type"`
-				Title                string          `json:"title"`
-				ParentTitle          string          `json:"parentTitle"`
-				GrandparentTitle     string          `json:"grandparentTitle"`
-				OriginalTitle        string          `json:"originalTitle"`
-				Year                 int             `json:"year"`
-				ParentYear           int             `json:"parentYear"`
-				GrandparentYear      int             `json:"grandparentYear"`
-				GUID                 string          `json:"guid"`
+				RatingKey            string `json:"ratingKey"`
+				ParentRatingKey      string `json:"parentRatingKey"`
+				GrandparentRatingKey string `json:"grandparentRatingKey"`
+				Type                 string `json:"type"`
+				Title                string `json:"title"`
+				ParentTitle          string `json:"parentTitle"`
+				GrandparentTitle     string `json:"grandparentTitle"`
+				OriginalTitle        string `json:"originalTitle"`
+				Year                 int    `json:"year"`
+				ParentYear           int    `json:"parentYear"`
+				GrandparentYear      int    `json:"grandparentYear"`
+				GUID                 string `json:"guid"`
 				Guid                 []struct {
 					ID string `json:"id"`
 				} `json:"Guid"`

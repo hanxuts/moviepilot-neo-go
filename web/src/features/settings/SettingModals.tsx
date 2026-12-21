@@ -1,9 +1,6 @@
 import React, { useEffect, useId, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
-  ArrowRight,
-  CheckCircle2,
-  Cloud,
   Copy,
   Cpu,
   Database,
@@ -15,7 +12,6 @@ import {
   Send,
   Share2,
   Sliders,
-  Trash2,
   Tv,
   Upload,
   X,
@@ -31,7 +27,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  InlineNote,
   Input,
   Label,
   NumberInput,
@@ -39,14 +34,11 @@ import {
   Select,
   Textarea,
   cn,
-  formatBytes,
   toast,
   useUnsavedGuard,
 } from '@/design-system'
 import { api } from '@/lib/api/client'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { resolveCloud115AvatarUrl } from '@/lib/mediaImage'
-import type { Cloud115AccountInfo, Cloud139StatusInfo } from '@/lib/api/types'
 import { useUIStore } from '@/stores/uiStore'
 import {
   parsePathMappingLinesDetailed,
@@ -78,7 +70,6 @@ import { SettingSwitchTile } from './SettingCards'
 import { CategoryYamlEditor } from './CategoryYamlEditor'
 import { FilterPkSimulator } from './FilterPkSimulator'
 import { NeoLexSandbox } from './NeoLexSandbox'
-import { Cloud115QrPanel } from './Cloud115QrPanel'
 import { SecretInput } from './SecretInput'
 
 export { SecretInput }
@@ -300,35 +291,8 @@ export function DownloaderModal({
 
 // ==================== 2. 媒体服务器配置弹窗 ====================
 
-export type MediaServerSyncDeleteMode = 'confirm' | 'auto_strm' | 'auto_both'
-
 export interface MediaServerSaveExtra {
-  syncDelete?: {
-    enabled: boolean
-    mode: MediaServerSyncDeleteMode
-  }
   plexLocalRefresh?: boolean
-}
-
-interface SyncDeleteConfigSnapshot {
-  enabled?: boolean
-  mode?: string
-}
-
-const SYNC_DELETE_MODE_OPTIONS: Array<{
-  value: MediaServerSyncDeleteMode
-  title: string
-  desc: string
-  danger?: boolean
-}> = [
-  { value: 'confirm', title: 'Telegram 二次确认', desc: '进入待确认列表并推送 TG 审批' },
-  { value: 'auto_strm', title: '仅删本地 STRM', desc: '自动删本地 .strm，保留云端源文件' },
-  { value: 'auto_both', title: '自动同步删 STRM 与云端', desc: '同时删除本地 .strm 与云端源文件', danger: true },
-]
-
-function normalizeSyncDeleteMode(raw?: string): MediaServerSyncDeleteMode {
-  if (raw === 'auto_both' || raw === 'auto_strm' || raw === 'confirm') return raw
-  return 'confirm'
 }
 
 export function MediaServerModal({
@@ -340,7 +304,6 @@ export function MediaServerModal({
   plexLocalRefresh = true,
   onOpenChange,
   onSave,
-  onNavigateSyncDelete,
 }: {
   open: boolean
   initial: MediaServerConf | null
@@ -350,39 +313,15 @@ export function MediaServerModal({
   plexLocalRefresh?: boolean
   onOpenChange: (open: boolean) => void
   onSave: (next: MediaServerConf, extra?: MediaServerSaveExtra) => void
-  onNavigateSyncDelete?: () => void
 }) {
   const idPrefix = useId()
   const [draft, setDraft] = useState<MediaServerConf | null>(null)
   const [mappingText, setMappingText] = useState('')
   const [baselineJson, setBaselineJson] = useState('')
-  const [syncDeleteEnabled, setSyncDeleteEnabled] = useState(true)
-  const [syncDeleteMode, setSyncDeleteMode] = useState<MediaServerSyncDeleteMode>('confirm')
-  const [syncDeleteHydrated, setSyncDeleteHydrated] = useState(false)
-  const [syncDeleteDirty, setSyncDeleteDirty] = useState(false)
-  const [autoBothConfirmed, setAutoBothConfirmed] = useState(false)
   const [plexPartialRefresh, setPlexPartialRefresh] = useState(true)
   const [plexRefreshDirty, setPlexRefreshDirty] = useState(false)
 
   const typeKey = String(draft?.type || initial?.type || 'emby').toLowerCase()
-
-  const syncDeleteQ = useQuery({
-    queryKey: ['cloud', 'sync-delete', 'config'],
-    queryFn: async () => {
-      const res = await api.get<{ success?: boolean; message?: string; data?: SyncDeleteConfigSnapshot }>(
-        'cloud/sync-delete/config',
-      )
-      if (res && typeof res === 'object' && res.success === false) {
-        throw new Error(res.message || '加载 Emby 同步删除配置失败')
-      }
-      if (!res?.data || typeof res.data !== 'object') {
-        throw new Error('Emby 同步删除配置响应异常')
-      }
-      return res.data
-    },
-    enabled: open && typeKey === 'emby',
-    staleTime: 10_000,
-  })
 
   useEffect(() => {
     if (open && initial) {
@@ -394,9 +333,6 @@ export function MediaServerModal({
       setDraft(cloned)
       setMappingText(initMapping)
       setBaselineJson(JSON.stringify({ draft: cloned, mappingText: initMapping }))
-      setSyncDeleteHydrated(false)
-      setSyncDeleteDirty(false)
-      setAutoBothConfirmed(false)
       setPlexRefreshDirty(false)
       setPlexPartialRefresh(
         typeof cloned.config.partial_refresh === 'boolean' ? cloned.config.partial_refresh : plexLocalRefresh !== false,
@@ -413,19 +349,10 @@ export function MediaServerModal({
     }
   }, [open, initial, plexRefreshDirty, plexLocalRefresh])
 
-  useEffect(() => {
-    if (!open || typeKey !== 'emby' || syncDeleteHydrated || syncDeleteDirty || !syncDeleteQ.data) return
-    if (typeof syncDeleteQ.data.enabled === 'boolean') {
-      setSyncDeleteEnabled(syncDeleteQ.data.enabled)
-    }
-    setSyncDeleteMode(normalizeSyncDeleteMode(syncDeleteQ.data.mode))
-    setSyncDeleteHydrated(true)
-  }, [open, typeKey, syncDeleteHydrated, syncDeleteDirty, syncDeleteQ.data])
-
   const isDirty = Boolean(
     open &&
       draft &&
-      ((baselineJson && JSON.stringify({ draft, mappingText }) !== baselineJson) || syncDeleteDirty || plexRefreshDirty),
+      ((baselineJson && JSON.stringify({ draft, mappingText }) !== baselineJson) || plexRefreshDirty),
   )
   const { confirmLeave, guardDialog } = useUnsavedGuard(isDirty)
 
@@ -434,17 +361,9 @@ export function MediaServerModal({
   const updateCfg = (key: string, val: any) =>
     setDraft(prev => (prev ? { ...prev, config: { ...(prev.config || {}), [key]: val } } : prev))
 
-  const syncDeleteReady = !syncDeleteQ.isError && (syncDeleteHydrated || Boolean(syncDeleteQ.data))
-  const needsAutoBothConfirm =
-    typeKey === 'emby' && syncDeleteReady && syncDeleteDirty && syncDeleteEnabled && syncDeleteMode === 'auto_both'
-
   const handleSubmit = () => {
     if (!draft.name.trim()) {
       toast.error('请填写媒体服务器名称')
-      return
-    }
-    if (needsAutoBothConfirm && !autoBothConfirmed) {
-      toast.warning('请先勾选确认「自动同步删 STRM 与云端」高危风险')
       return
     }
     const { mappings: parsedPairs, invalidLines } = parsePathMappingLinesDetailed(mappingText)
@@ -468,12 +387,6 @@ export function MediaServerModal({
       delete nextConfig.path_mappings
     }
     const extra: MediaServerSaveExtra = {}
-    if (typeKey === 'emby' && syncDeleteDirty && syncDeleteReady) {
-      extra.syncDelete = {
-        enabled: syncDeleteEnabled,
-        mode: syncDeleteMode,
-      }
-    }
     if (typeKey === 'plex') {
       nextConfig.partial_refresh = plexPartialRefresh
       if (plexRefreshDirty || isNew) {
@@ -498,10 +411,10 @@ export function MediaServerModal({
           <DialogTitle>{isNew ? '添加媒体服务器' : `编辑媒体服务器 · ${initial?.name}`}</DialogTitle>
           <DialogDescription>
             {typeKey === 'ugreen'
-              ? '绿联影视支持 9999 内部加密接口（自动局部扫描刷新）与 9443 Emby 兼容媒体库服务（可搭配 Neo-Warp 302 加速）。'
+              ? '绿联影视支持 9999 内部加密接口（自动局部扫描刷新）与 9443 Emby 兼容媒体库服务。'
               : typeKey === 'plex'
-                ? 'Plex 仅支持入库目录局部刷新，不支持 302 播放加速。'
-                : '配置媒体服务器连接地址、凭据与路径映射，支持入库后自动局部刷新与同步管理。'}
+                ? 'Plex 仅支持入库目录局部刷新。'
+                : '配置媒体服务器连接地址、凭据与路径映射，支持入库后自动局部刷新。'}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
@@ -630,142 +543,6 @@ export function MediaServerModal({
             onCheckedChange={v => setDraft(prev => (prev ? { ...prev, enabled: v } : prev))}
           />
 
-          {typeKey === 'emby' && (
-            <div className="mp-well p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[13px] font-semibold text-[var(--fg-primary)]">Emby 同步删除联动</span>
-                {onNavigateSyncDelete ? (
-                  <button
-                    type="button"
-                    onClick={onNavigateSyncDelete}
-                    className="inline-flex items-center gap-1 mp-text-ui font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
-                  >
-                    <span>前往 STRM → 同步删除</span>
-                    <ArrowRight className="h-3 w-3" />
-                  </button>
-                ) : (
-                  <span className="mp-text-ui text-[var(--fg-muted)]">与「STRM → 同步删除」共用配置</span>
-                )}
-              </div>
-
-              {syncDeleteQ.isError && (
-                <InlineNote tone="err" role="alert">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span>
-                      同步删除配置加载失败，已禁用此处修改以防默认值覆盖后端配置：
-                      {syncDeleteQ.error instanceof Error ? syncDeleteQ.error.message : '请重试'}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="secondary"
-                      loading={syncDeleteQ.isFetching}
-                      onClick={() => void syncDeleteQ.refetch()}
-                    >
-                      重试加载
-                    </Button>
-                  </div>
-                </InlineNote>
-              )}
-
-              {!syncDeleteQ.isError && !syncDeleteReady && (
-                <div className="text-xs text-[var(--fg-muted)]">正在加载 Emby 同步删除配置…</div>
-              )}
-
-              <SettingSwitchTile
-                label="启用 Emby 同步删除"
-                description="Emby 删除影片时联动清理 STRM 与云端文件"
-                checked={syncDeleteEnabled}
-                disabled={!syncDeleteReady}
-                onCheckedChange={v => {
-                  if (!syncDeleteReady) return
-                  setSyncDeleteEnabled(v)
-                  setSyncDeleteDirty(true)
-                }}
-              />
-
-              <div
-                className={cn(
-                  'space-y-1.5 transition-opacity',
-                  (!syncDeleteReady || !syncDeleteEnabled) && 'opacity-50 pointer-events-none',
-                )}
-              >
-                <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">删片处理策略</div>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {SYNC_DELETE_MODE_OPTIONS.map(opt => {
-                    const active = syncDeleteMode === opt.value
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        disabled={!syncDeleteReady || !syncDeleteEnabled}
-                        onClick={() => {
-                          if (!syncDeleteReady) return
-                          setSyncDeleteMode(opt.value)
-                          setSyncDeleteDirty(true)
-                          if (opt.value !== 'auto_both') setAutoBothConfirmed(false)
-                        }}
-                        className={cn(
-                          'rounded-lg px-3 py-2 text-left transition-colors cursor-pointer border',
-                          active
-                            ? opt.danger
-                              ? 'bg-[var(--status-err-soft)] border-[color-mix(in_srgb,var(--status-err)_40%,transparent)]'
-                              : 'bg-[var(--accent-soft)] border-[color-mix(in_srgb,var(--accent-primary)_40%,transparent)]'
-                            : 'bg-[var(--bg-surface)]/70 border-transparent hover:bg-[var(--tile-hover-bg)]',
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={cn(
-                              'text-xs font-semibold',
-                              active
-                                ? opt.danger
-                                  ? 'text-[var(--status-err)]'
-                                  : 'text-[var(--accent-text)]'
-                                : 'text-[var(--fg-primary)]',
-                            )}
-                          >
-                            {opt.title}
-                          </span>
-                          {opt.danger && <Badge tone={active ? 'err' : 'neutral'}>高危</Badge>}
-                        </div>
-                        <div className="mt-0.5 text-xs text-[var(--fg-muted)]">{opt.desc}</div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {needsAutoBothConfirm && (
-                <InlineNote tone="err" role="alert">
-                  <div className="space-y-2">
-                    <div className="font-medium">
-                      高危操作提示：开启「自动同步删 STRM 与云端」后，Emby 删片将直接删除云端原片且不可撤销。
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <Checkbox
-                        id={`${idPrefix}-auto-both-confirm`}
-                        checked={autoBothConfirmed}
-                        onCheckedChange={v => setAutoBothConfirmed(Boolean(v))}
-                        className="mt-0.5"
-                      />
-                      <Label
-                        htmlFor={`${idPrefix}-auto-both-confirm`}
-                        className="mb-0 text-xs font-medium text-[var(--status-err)] cursor-pointer leading-4"
-                      >
-                        我已了解风险，确认允许自动同步删除云端原片
-                      </Label>
-                    </div>
-                  </div>
-                </InlineNote>
-              )}
-
-              <p className="text-xs text-[var(--fg-muted)] leading-4">
-                与「STRM → 同步删除」共用同一份配置；Scripter-X 安装与待确认列表请前往该页面管理。
-              </p>
-            </div>
-          )}
-
           {typeKey === 'plex' && (
             <div className="mp-well p-3 space-y-1.5">
               <SettingSwitchTile
@@ -828,7 +605,6 @@ export function MediaServerModal({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={needsAutoBothConfirm && !autoBothConfirmed}
             onClick={handleSubmit}
           >
             <Save className="h-3.5 w-3.5" /> 保存媒体服务器
@@ -841,7 +617,7 @@ export function MediaServerModal({
   )
 }
 
-// ==================== 3. 存储实例配置弹窗（含 115 PKCE/Cookie 双扫码） ====================
+// ==================== 3. 存储实例配置弹窗 ====================
 
 export function StorageModal({
   open,
@@ -851,7 +627,6 @@ export function StorageModal({
   saving,
   onOpenChange,
   onSave,
-  onCloudAuthorized,
 }: {
   open: boolean
   initial: StorageConf | null
@@ -860,111 +635,19 @@ export function StorageModal({
   saving?: boolean
   onOpenChange: (open: boolean) => void
   onSave: (next: StorageConf) => void
-  onCloudAuthorized?: () => void
 }) {
   const idPrefix = useId()
-  const queryClient = useQueryClient()
   const [draft, setDraft] = useState<StorageConf | null>(null)
   const [baselineJson, setBaselineJson] = useState('')
-  const [cloudAuthedHint, setCloudAuthedHint] = useState<string | null>(null)
-  const [confirmClearU139, setConfirmClearU139] = useState(false)
 
   const typeKey = String(draft?.type || initial?.type || 'local').toLowerCase()
-
-  const u115InfoQ = useQuery({
-    queryKey: ['storage', 'usage', 'u115'],
-    queryFn: () => api.get<Cloud115AccountInfo>('storage/usage/u115').catch(() => null),
-    enabled: open && typeKey === 'u115',
-    staleTime: 15_000,
-  })
-
-  const u139InfoQ = useQuery({
-    queryKey: ['storage', 'usage', 'u139'],
-    queryFn: () => api.get<Cloud139StatusInfo>('storage/usage/u139').catch(() => null),
-    enabled: open && typeKey === 'u139',
-    staleTime: 15_000,
-  })
-
-  const [u139TestedInfo, setU139TestedInfo] = useState<Cloud139StatusInfo | null>(null)
-  const test139Mut = useMutation({
-    mutationFn: () =>
-      api.post<{ success?: boolean; message?: string; data?: Cloud139StatusInfo }>('cloud/139/test', {
-        authorization: draft?.config?.authorization || '',
-        mode: draft?.config?.mode || 'personal_new',
-        root_id: draft?.config?.root_id || '',
-      }),
-    onSuccess: res => {
-      if (res?.success && res.data) {
-        setU139TestedInfo(res.data)
-        toast.success(`移动云盘连接成功${res.data.phone_masked ? `（${res.data.phone_masked}）` : ''}`)
-      } else {
-        toast.error(res?.message || '移动云盘连接测试失败')
-      }
-    },
-    onError: err => {
-      toast.error(err instanceof Error ? err.message : '移动云盘连接测试失败')
-    },
-  })
-
-  const clear139Mut = useMutation({
-    mutationFn: () => api.delete<{ success?: boolean; message?: string }>('cloud/139/auth'),
-    onSuccess: res => {
-      if (res && res.success === false) {
-        toast.error(res.message || '清除移动云盘凭据失败')
-        return
-      }
-      setConfirmClearU139(false)
-      setU139TestedInfo(null)
-      setDraft(prev => {
-        if (!prev) return prev
-        const nextCfg = { ...(prev.config || {}) }
-        delete nextCfg.authorization
-        delete nextCfg.auth
-        delete nextCfg.token
-        delete nextCfg.api_host
-        return { ...prev, config: nextCfg }
-      })
-      setBaselineJson(prevBase => {
-        if (!prevBase) return prevBase
-        try {
-          const parsed = JSON.parse(prevBase) as StorageConf
-          const nextCfg = { ...(parsed.config || {}) }
-          delete nextCfg.authorization
-          delete nextCfg.auth
-          delete nextCfg.token
-          delete nextCfg.api_host
-          parsed.config = nextCfg
-          return JSON.stringify(parsed)
-        } catch {
-          return prevBase
-        }
-      })
-      toast.success(res?.message || '已清除移动云盘凭据')
-      void u139InfoQ.refetch()
-      void queryClient.invalidateQueries({ queryKey: ['cloud', '139', 'status'] })
-      void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u139'] })
-      void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
-      void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
-      onCloudAuthorized?.()
-    },
-    onError: err => {
-      toast.error(err instanceof Error ? err.message : '清除移动云盘凭据失败')
-    },
-  })
 
   useEffect(() => {
     if (open && initial) {
       const cloned = structuredClone(initial)
       cloned.config = cloned.config || {}
-      // 兼容旧前端误写的复数 cookies 键，统一归入 cookie
-      if (!cloned.config.cookie && cloned.config.cookies) {
-        cloned.config.cookie = cloned.config.cookies
-      }
       setDraft(cloned)
       setBaselineJson(JSON.stringify(cloned))
-      setCloudAuthedHint(null)
-      setU139TestedInfo(null)
-      setConfirmClearU139(false)
     }
   }, [open, initial])
 
@@ -982,47 +665,12 @@ export function StorageModal({
       return
     }
     const nextConfig = { ...(draft.config || {}) }
-    if (String(draft.type || '').toLowerCase() === 'u115') {
-      delete nextConfig.cookies
-    }
     onSave({
       ...draft,
       name: draft.name.trim(),
       config: nextConfig,
     })
   }
-
-  const u115Info = u115InfoQ.data
-  const u115Total = u115Info?.total || 0
-  const u115Used =
-    u115Info?.used !== undefined
-      ? u115Info.used
-      : u115Total > 0 && u115Info?.available !== undefined
-        ? Math.max(0, u115Total - u115Info.available)
-        : 0
-  const u115Pct = u115Total > 0 ? Math.min(100, Math.round((u115Used / u115Total) * 1000) / 10) : 0
-  const u115ExpireDate = (() => {
-    const ts = u115Info?.vip_expire
-    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
-    const d = new Date(ts * 1000)
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN')
-  })()
-
-  const u139Info = u139TestedInfo || u139InfoQ.data
-  const u139Total = u139Info?.total || 0
-  const u139Used =
-    u139Info?.used !== undefined
-      ? u139Info.used
-      : u139Total > 0 && u139Info?.available !== undefined
-        ? Math.max(0, u139Total - u139Info.available)
-        : 0
-  const u139Pct = u139Total > 0 ? Math.min(100, Math.round((u139Used / u139Total) * 1000) / 10) : 0
-  const u139ExpireDate = (() => {
-    const ts = u139Info?.expires_at
-    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
-    const d = new Date(ts > 1e12 ? ts : ts * 1000)
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN')
-  })()
 
   return (
     <>
@@ -1050,8 +698,6 @@ export function StorageModal({
                 }
                 options={[
                   { value: 'local', label: '本地存储' },
-                  { value: 'u115', label: '115 网盘' },
-                  { value: 'u139', label: '中国移动云盘' },
                   { value: 'alipan', label: '阿里云盘' },
                   { value: 'openlist', label: 'OpenList' },
                   { value: 'alist', label: 'Alist / WebDAV' },
@@ -1066,7 +712,7 @@ export function StorageModal({
                 id="storage-modal-name"
                 value={draft.name}
                 onChange={e => setDraft(prev => (prev ? { ...prev, name: e.target.value } : prev))}
-                placeholder="如：115 影音主盘"
+                placeholder="如：影音主盘"
               />
             </div>
 
@@ -1080,329 +726,6 @@ export function StorageModal({
                   placeholder="/media"
                   className="font-mono text-xs mp-privacy"
                 />
-              </div>
-            )}
-
-            {typeKey === 'u115' && (
-              <div className="sm:col-span-2 space-y-3">
-                {u115Info?.configured && (
-                  <div className="mp-well p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {u115Info.avatar ? (
-                          <img
-                            src={resolveCloud115AvatarUrl(u115Info.avatar) || u115Info.avatar}
-                            alt={u115Info.user_name || '115 账号'}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="h-9 w-9 rounded-full object-cover border border-[var(--border-subtle)] shrink-0 mp-privacy-media"
-                          />
-                        ) : (
-                          <div className="h-9 w-9 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
-                            <Cloud className="h-4 w-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[13px] font-semibold text-[var(--fg-primary)] truncate mp-privacy">
-                              {u115Info.user_name || '115 账号已连接'}
-                            </span>
-                            {u115Info.vip_level && <Badge tone="info">{u115Info.vip_level}</Badge>}
-                            <Badge tone="ok">
-                              {u115Info.has_openapi && u115Info.has_cookie
-                                ? 'OpenAPI + Cookie'
-                                : u115Info.has_openapi
-                                  ? 'OpenAPI 已连接'
-                                  : 'Cookie 已连接'}
-                            </Badge>
-                          </div>
-                          <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
-                            {u115Info.user_id && <span className="mp-privacy">UID: {u115Info.user_id}</span>}
-                            {u115ExpireDate && <span>VIP 到期：{u115ExpireDate}</span>}
-                          </div>
-                        </div>
-                      </div>
-                      {u115Total > 0 && (
-                        <div className="text-right mp-text-ui tabular-nums text-[var(--fg-secondary)]">
-                          <div>
-                            已用 {u115Info.used_format || formatBytes(u115Used)} /{' '}
-                            {u115Info.total_format || formatBytes(u115Total)}
-                          </div>
-                          <div className="text-[var(--fg-muted)]">
-                            剩余 {u115Info.remain_format || formatBytes(u115Info.available || 0)}（{u115Pct}%）
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    {u115Total > 0 && (
-                      <div className="h-1.5 rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
-                        <div
-                          className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300"
-                          style={{ width: `${u115Pct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <Cloud115QrPanel
-                  defaultMode="oauth"
-                  compact
-                  onAuthorized={({ mode: authedMode, app }) => {
-                    const syncPersistedCfgPatch = (patch: Record<string, string>) => {
-                      if (Object.keys(patch).length === 0) return
-                      setDraft(prev => (prev ? { ...prev, config: { ...(prev.config || {}), ...patch } } : prev))
-                      setBaselineJson(prevBase => {
-                        if (!prevBase) return prevBase
-                        try {
-                          const parsed = JSON.parse(prevBase) as StorageConf
-                          parsed.config = { ...(parsed.config || {}), ...patch }
-                          return JSON.stringify(parsed)
-                        } catch {
-                          return prevBase
-                        }
-                      })
-                    }
-                    if (authedMode === 'cookie') {
-                      if (app) syncPersistedCfgPatch({ cookie_app: app })
-                      setCloudAuthedHint(
-                        `115 多端 Cookie (${app || 'web'}) 凭证已自动落库并热生效，可直接关闭弹窗；如修改了显示名称等配置，请点击下方「保存存储」。`,
-                      )
-                    } else {
-                      setCloudAuthedHint(
-                        authedMode === 'oauth'
-                          ? '115 Open 官方令牌已自动落库并热生效，可直接关闭弹窗；如修改了显示名称等配置，请点击下方「保存存储」。'
-                          : '115 自建应用（PKCE）令牌已自动落库并热生效，可直接关闭弹窗；如修改了显示名称等配置，请点击下方「保存存储」。',
-                      )
-                    }
-                    void api
-                      .get('system/setting/Storages', { reveal: '1' })
-                      .then(res => {
-                        const list = unwrapSettingValue(res)
-                        if (!Array.isArray(list)) return
-                        const matched =
-                          list.find(
-                            (it: any) =>
-                              String(it?.type || '').toLowerCase() === 'u115' &&
-                              (!draft.name || it?.name === draft.name),
-                          ) || list.find((it: any) => String(it?.type || '').toLowerCase() === 'u115')
-                        const latestCfg = matched?.config
-                        if (latestCfg && typeof latestCfg === 'object') {
-                          const patch: Record<string, string> = {}
-                          if (latestCfg.cookie) patch.cookie = String(latestCfg.cookie)
-                          if (latestCfg.access_token) patch.access_token = String(latestCfg.access_token)
-                          syncPersistedCfgPatch(patch)
-                        }
-                      })
-                      .catch(() => undefined)
-                    void u115InfoQ.refetch()
-                    onCloudAuthorized?.()
-                  }}
-                  onCookieDeleted={({ remainingApps }) => {
-                    if (remainingApps.length === 0) {
-                      setDraft(prev => {
-                        if (!prev) return prev
-                        const nextCfg = { ...(prev.config || {}) }
-                        delete nextCfg.cookie
-                        delete nextCfg.cookies
-                        delete nextCfg.cookie_app
-                        return { ...prev, config: nextCfg }
-                      })
-                      setBaselineJson(prevBase => {
-                        if (!prevBase) return prevBase
-                        try {
-                          const parsed = JSON.parse(prevBase) as StorageConf
-                          const nextCfg = { ...(parsed.config || {}) }
-                          delete nextCfg.cookie
-                          delete nextCfg.cookies
-                          delete nextCfg.cookie_app
-                          parsed.config = nextCfg
-                          return JSON.stringify(parsed)
-                        } catch {
-                          return prevBase
-                        }
-                      })
-                    }
-                    setCloudAuthedHint(null)
-                    void u115InfoQ.refetch()
-                    onCloudAuthorized?.()
-                  }}
-                />
-                {cloudAuthedHint && (
-                  <div className="flex items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--status-ok)_35%,transparent)] bg-[color-mix(in_srgb,var(--status-ok)_10%,transparent)] px-3 py-2 text-xs text-[var(--status-ok)]">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>{cloudAuthedHint}</span>
-                  </div>
-                )}
-                <div>
-                  <Label htmlFor="storage-modal-u115-cookie">
-                    {isNew ? '手动填写 Cookie（可选，扫码后无需填写）' : 'Cookie（可选，未改动自动保留原值）'}
-                  </Label>
-                  <SecretInput
-                    id="storage-modal-u115-cookie"
-                    value={draft.config?.cookie || ''}
-                    onChange={v => updateCfg('cookie', v)}
-                    placeholder="UID=...; CID=...; SEID=..."
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="storage-modal-u115-token">
-                    {isNew
-                      ? '开放平台访问令牌（OpenAPI Access Token，扫码授权后自动获取）'
-                      : '开放平台访问令牌（OpenAPI Access Token，留空保留原值）'}
-                  </Label>
-                  <SecretInput
-                    id="storage-modal-u115-token"
-                    value={draft.config?.access_token || ''}
-                    onChange={v => updateCfg('access_token', v)}
-                    placeholder="留空或通过上方 115 扫码授权自动获取"
-                  />
-                </div>
-              </div>
-            )}
-
-            {typeKey === 'u139' && (
-              <div className="sm:col-span-2 space-y-3">
-                {u139Info?.configured && (
-                  <div className="mp-well p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="h-9 w-9 rounded-full bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)] flex items-center justify-center shrink-0">
-                          <Cloud className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[13px] font-semibold text-[var(--fg-primary)] truncate mp-privacy">
-                              {u139Info.phone_masked || u139Info.user_name || '移动云盘已连接'}
-                            </span>
-                            <Badge tone="info">
-                              {u139Info.mode === 'personal_old' ? '旧版个人云' : '新版个人云'}
-                            </Badge>
-                            <Badge tone="ok">已连接</Badge>
-                          </div>
-                          <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
-                            {u139ExpireDate && (
-                              <span>
-                                令牌到期：{u139ExpireDate}
-                                {typeof u139Info.expires_in_days === 'number' && u139Info.expires_in_days > 0
-                                  ? `（剩余 ${u139Info.expires_in_days} 天，15 天内自动续期）`
-                                  : ''}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      {u139Total > 0 && (
-                        <div className="text-right mp-text-ui tabular-nums text-[var(--fg-secondary)]">
-                          <div>
-                            已用 {u139Info.used_format || formatBytes(u139Used)} /{' '}
-                            {u139Info.total_format || formatBytes(u139Total)}
-                          </div>
-                          <div className="text-[var(--fg-muted)]">
-                            剩余 {u139Info.remain_format || formatBytes(u139Info.available || 0)}（{u139Pct}%）
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    {u139Total > 0 && (
-                      <div className="h-1.5 rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
-                        <div
-                          className="h-full bg-[var(--accent-primary)] rounded-full transition-[width] duration-300"
-                          style={{ width: `${u139Pct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <Label htmlFor="storage-modal-u139-mode">个人云版本</Label>
-                    <Select
-                      id="storage-modal-u139-mode"
-                      value={draft.config?.mode || 'personal_new'}
-                      onValueChange={v => updateCfg('mode', v)}
-                      options={[
-                        { value: 'personal_new', label: '新版个人云（推荐 · 支持秒传/上传/STRM）' },
-                        { value: 'personal_old', label: '旧版个人云（仅浏览/直链/STRM）' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="storage-modal-u139-root">根目录 ID（可选，默认根目录）</Label>
-                    <Input
-                      id="storage-modal-u139-root"
-                      value={draft.config?.root_id || ''}
-                      onChange={e => updateCfg('root_id', e.target.value)}
-                      placeholder={draft.config?.mode === 'personal_old' ? '00019700101000000001' : '/'}
-                      className="font-mono text-xs mp-privacy"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <Label htmlFor="storage-modal-u139-auth" className="mb-0">
-                      {isNew ? 'Authorization 凭据' : 'Authorization 凭据（留空保留原值）'}
-                    </Label>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {(u139Info?.configured || Boolean(String(draft.config?.authorization || '').trim())) &&
-                        !isNew &&
-                        (confirmClearU139 ? (
-                          <>
-                            <Button
-                              type="button"
-                              variant="danger"
-                              size="xs"
-                              loading={clear139Mut.isPending}
-                              onClick={() => clear139Mut.mutate()}
-                            >
-                              确认清除
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={clear139Mut.isPending}
-                              onClick={() => setConfirmClearU139(false)}
-                            >
-                              取消
-                            </Button>
-                          </>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={clear139Mut.isPending || test139Mut.isPending}
-                            className="text-[var(--status-err)] hover:bg-[var(--status-err-soft)] hover:text-[var(--status-err)]"
-                            onClick={() => setConfirmClearU139(true)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> 清除凭据
-                          </Button>
-                        ))}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="xs"
-                        loading={test139Mut.isPending}
-                        onClick={() => test139Mut.mutate()}
-                      >
-                        <FlaskConical className="h-3.5 w-3.5" /> 测试连接
-                      </Button>
-                    </div>
-                  </div>
-                  <SecretInput
-                    id="storage-modal-u139-auth"
-                    value={draft.config?.authorization || ''}
-                    onChange={v => updateCfg('authorization', v)}
-                    placeholder="Basic ... 或直接粘贴 Basic 后的完整 Base64 字符串"
-                  />
-                  <p className="mt-1 text-xs text-[var(--fg-muted)]">
-                    打开 yun.139.com 登录后，在浏览器 F12 → 网络中复制任意接口请求头中的 Authorization 值；剩余不足 15 天时将自动续期并落库。
-                  </p>
-                </div>
               </div>
             )}
 

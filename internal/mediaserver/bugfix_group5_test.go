@@ -5,67 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
-
-// TestBug134_ConcurrentApproveDeleteExecutesOnlyOnce 验证同一 pending 删除记录并发审批时回调严格仅执行一次。
-func TestBug134_ConcurrentApproveDeleteExecutesOnlyOnce(t *testing.T) {
-	ctx := context.Background()
-	store := NewMemoryDeleteConfirmStore()
-	id, err := store.Create(ctx, &DeleteConfirmRecord{
-		ServerName: "emby",
-		ItemID:     "42",
-		ItemName:   "Dune",
-		StrmPath:   "/strm/Movies/Dune.strm",
-		Status:     "pending",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var calls atomic.Int32
-	proc := &WebhookProcessor{
-		ConfirmStore: store,
-		OnExecuteDelete: func(_ context.Context, _ *DeleteConfirmRecord, _ bool) error {
-			calls.Add(1)
-			time.Sleep(25 * time.Millisecond)
-			return nil
-		},
-	}
-
-	const concurrency = 10
-	errs := make([]error, concurrency)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			<-start
-			_, errs[idx] = proc.ApproveDelete(ctx, id, true)
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-
-	if calls.Load() != 1 {
-		t.Fatalf("并发审批破坏性删除回调应严格只执行 1 次，实际 calls=%d", calls.Load())
-	}
-	okCnt := 0
-	for _, e := range errs {
-		if e == nil {
-			okCnt++
-		}
-	}
-	if okCnt != 1 {
-		t.Fatalf("并发审批应仅有 1 个成功响应，实际 okCnt=%d errs=%v", okCnt, errs)
-	}
-}
 
 // TestBug199_EmbyPresenceFallback500ReturnsErrorAndQueriedAnyFalse 验证 TMDB 未命中后 SearchTerm 回退遇到 HTTP 500 必须返回错误且 QueriedAny=false。
 func TestBug199_EmbyPresenceFallback500ReturnsErrorAndQueriedAnyFalse(t *testing.T) {

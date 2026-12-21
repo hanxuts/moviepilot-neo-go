@@ -400,7 +400,7 @@ func (p *probePlugin) HandleAction(ctx context.Context, req *pluginsdk.ActionReq
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
-		if len(snaps) > 0 && len(safety) > 0 && safety[0].CloudUploaded {
+		if len(snaps) > 0 && len(safety) > 0 && safety[0].Status {
 			if _, _, err := p.host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
 				Downloader:  snaps[0].Name,
 				Hash:        "hash_safe_u115",
@@ -554,12 +554,12 @@ ui:
 	}
 	safety := &mockTransferSafety{
 		items: []domain.TransferSafetyItem{{
-			TransferID:    1,
-			DownloadHash:  "hash_safe_u115",
-			SrcPath:       "/downloads/movies/Sample.mkv",
-			DestStorage:   "u115",
-			CloudUploaded: true,
-			Status:        true,
+			TransferID:   1,
+			DownloadHash: "hash_safe_u115",
+			SrcPath:      "/downloads/movies/Sample.mkv",
+			DestPath:     "/media/movies/Sample.mkv",
+			DestStorage:  "local",
+			Status:       true,
 		}},
 	}
 	localUsers := &mockLocalUsers{

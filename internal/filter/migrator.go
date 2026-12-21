@@ -13,13 +13,13 @@ import (
 
 // LegacyCustomRule 对应存量 systemconfig.CustomFilterRules 的单条自定义规则结构。
 type LegacyCustomRule struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	Include              string `json:"include,omitempty"`
-	Exclude              string `json:"exclude,omitempty"`
-	SizeRange            string `json:"size_range,omitempty"`
-	Seeders              string `json:"seeders,omitempty"`
-	PublishTime          string `json:"publish_time,omitempty"`
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Include              string   `json:"include,omitempty"`
+	Exclude              string   `json:"exclude,omitempty"`
+	SizeRange            string   `json:"size_range,omitempty"`
+	Seeders              string   `json:"seeders,omitempty"`
+	PublishTime          string   `json:"publish_time,omitempty"`
 	DownloadVolumeFactor *float64 `json:"downloadvolumefactor,omitempty"`
 }
 
@@ -40,17 +40,17 @@ type LegacyFilterBackup struct {
 
 // MigrationReport 总结 FilterMigrator 转换结果。
 type MigrationReport struct {
-	AlreadyMigrated bool                              `json:"already_migrated"`
-	BackupSaved     bool                              `json:"backup_saved"`
-	MigratedCount   int                               `json:"migrated_count"`
-	Profiles        []domain.StructuredFilterProfile  `json:"profiles"`
-	Warnings        []string                          `json:"warnings,omitempty"`
+	AlreadyMigrated bool                             `json:"already_migrated"`
+	BackupSaved     bool                             `json:"backup_saved"`
+	MigratedCount   int                              `json:"migrated_count"`
+	Profiles        []domain.StructuredFilterProfile `json:"profiles"`
+	Warnings        []string                         `json:"warnings,omitempty"`
 }
 
 const (
-	ConfigKeyCustomFilterRules      = "CustomFilterRules"
-	ConfigKeyUserFilterRuleGroups   = "UserFilterRuleGroups"
-	ConfigKeyLegacyFilterBackup     = "LegacyFilterBackup"
+	ConfigKeyCustomFilterRules        = "CustomFilterRules"
+	ConfigKeyUserFilterRuleGroups     = "UserFilterRuleGroups"
+	ConfigKeyLegacyFilterBackup       = "LegacyFilterBackup"
 	ConfigKeyStructuredFilterProfiles = "StructuredFilterProfiles"
 )
 
@@ -147,10 +147,10 @@ func ConvertSingleLegacyGroup(group LegacyRuleGroup, customMap map[string]Legacy
 
 	rawLevels := strings.Split(group.RuleString, ">")
 	type levelFacts struct {
-		raw       string
-		posIDs    map[string]struct{}
-		negIDs    map[string]struct{}
-		orGroups  [][]string
+		raw      string
+		posIDs   map[string]struct{}
+		negIDs   map[string]struct{}
+		orGroups [][]string
 	}
 	var levels []levelFacts
 

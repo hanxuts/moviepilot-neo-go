@@ -96,9 +96,9 @@ func TestSubscribeChain_AsyncManualQueueIsolationIdempotencyAndForceUpgrade(t *t
 	defer sc.Close()
 
 	var (
-		doneMu   sync.Mutex
-		doneMap  = make(map[int64]string)
-		doneAll  = make(chan int64, 4)
+		doneMu  sync.Mutex
+		doneMap = make(map[int64]string)
+		doneAll = make(chan int64, 4)
 	)
 	onDone := func(id int64, round *DecisionRoundSummary, rerr error) {
 		if rerr != nil {

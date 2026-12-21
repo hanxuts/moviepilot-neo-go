@@ -327,11 +327,6 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 export const WORKFLOW_TRIGGER_EVENTS: Array<{ value: string; label: string }> = [
   { value: 'transfer.complete', label: '整理完成' },
   { value: 'transfer.failed', label: '整理失败' },
-  { value: 'cloud.uploaded', label: '云盘上传完成' },
-  { value: 'cloud.life_event', label: '115 增量事件' },
-  { value: 'cloud.guard_tripped', label: '云盘风控熔断' },
-  { value: 'strm.updated', label: 'STRM 文件更新' },
-  { value: 'strm.deleted', label: 'STRM 文件删除' },
   { value: 'subscribe.added', label: '新增订阅' },
   { value: 'subscribe.modified', label: '订阅变更' },
   { value: 'subscribe.complete', label: '订阅完成' },

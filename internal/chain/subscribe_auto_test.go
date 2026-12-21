@@ -24,8 +24,12 @@ type staticSiteRepo struct {
 func (r *staticSiteRepo) ListActiveSites(_ context.Context) ([]indexer.RuntimeSiteConfig, error) {
 	return r.sites, nil
 }
-func (r *staticSiteRepo) UpdateSiteCredentials(_ context.Context, _ int64, _, _ string) error { return nil }
-func (r *staticSiteRepo) SaveSiteUserData(_ context.Context, _ *indexer.SiteUserData) error   { return nil }
+func (r *staticSiteRepo) UpdateSiteCredentials(_ context.Context, _ int64, _, _ string) error {
+	return nil
+}
+func (r *staticSiteRepo) SaveSiteUserData(_ context.Context, _ *indexer.SiteUserData) error {
+	return nil
+}
 
 type captureDownloaderDriver struct {
 	name string
@@ -33,9 +37,9 @@ type captureDownloaderDriver struct {
 	opts []downloader.AddOptions
 }
 
-func (d *captureDownloaderDriver) Name() string                                          { return d.name }
-func (d *captureDownloaderDriver) Type() string                                          { return downloader.TypeQBittorrent }
-func (d *captureDownloaderDriver) Ping(_ context.Context) (string, error)                { return "v4.6", nil }
+func (d *captureDownloaderDriver) Name() string                           { return d.name }
+func (d *captureDownloaderDriver) Type() string                           { return downloader.TypeQBittorrent }
+func (d *captureDownloaderDriver) Ping(_ context.Context) (string, error) { return "v4.6", nil }
 func (d *captureDownloaderDriver) ListTorrents(_ context.Context, _ downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	return nil, nil
 }

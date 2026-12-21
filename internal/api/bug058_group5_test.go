@@ -22,7 +22,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaproxy"
 	"github.com/4Nest/moviepilot-neo-go/internal/metadata"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 )
@@ -31,7 +30,6 @@ type group5TestEnv struct {
 	ts       *httptest.Server
 	db       *db.DB
 	cache    cache.Store
-	ctrl     *mediaproxy.Controller
 	adminJWT string
 	apiToken string
 	dlDir    string
@@ -113,21 +111,18 @@ func setupGroup5APIServer(t *testing.T, tmdbSrvURL, aniListURL string) *group5Te
 	lex := metainfo.NewEngine(metainfo.ParseOptions{})
 	mediaChain := chain.NewMediaChain(lex, chain.NewMetadataAggregatorAdapter(agg, tmdbCli))
 	memCache := cache.NewShardedLRU(64, 4)
-	mpCtrl := mediaproxy.NewController(mediaproxy.ControllerDeps{})
-	t.Cleanup(func() { _ = mpCtrl.Stop(context.Background()) })
 
 	srv := NewServer(Dependencies{
-		Config:         cfgMgr,
-		DB:             database,
-		Logs:           logMgr,
-		Cache:          memCache,
-		Bus:            bus,
-		Auth:           authSvc,
-		Recognizer:     lex,
-		LexEngine:      lex,
-		Metadata:       agg,
-		MediaChain:     mediaChain,
-		MediaProxyCtrl: mpCtrl,
+		Config:     cfgMgr,
+		DB:         database,
+		Logs:       logMgr,
+		Cache:      memCache,
+		Bus:        bus,
+		Auth:       authSvc,
+		Recognizer: lex,
+		LexEngine:  lex,
+		Metadata:   agg,
+		MediaChain: mediaChain,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -138,7 +133,6 @@ func setupGroup5APIServer(t *testing.T, tmdbSrvURL, aniListURL string) *group5Te
 		ts:       ts,
 		db:       database,
 		cache:    memCache,
-		ctrl:     mpCtrl,
 		adminJWT: jwtTok,
 		apiToken: boot.APIToken,
 		dlDir:    dlDir,
@@ -186,50 +180,6 @@ func TestBug058Group5_PaginationAndMediaProxyEndpoints(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("溢出分页 %s 期望 200 空页，实际 %d body=%s", ep, resp.StatusCode, string(body))
 		}
-	}
-
-	// BUG-148: 非法 ip_bucket_mode 保存必须返回 400
-	resp, body := doG5RawReq(t, env.ts.URL, "Bearer "+env.adminJWT, "", http.MethodPost, "/api/v1/mediaproxy/config",
-		`{"enabled":false,"server_type":"emby","listen_addr":"127.0.0.1:0","upstream_url":"http://127.0.0.1:8096","ip_bucket_mode":"BT4C_INVALID"}`)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("非法 ip_bucket_mode 期望 400，实际 %d body=%s", resp.StatusCode, string(body))
-	}
-
-	// BUG-149: 停止状态保存 enabled=true 必须原子启动代理；启动失败不落盘
-	respFail, bodyFail := doG5RawReq(t, env.ts.URL, "Bearer "+env.adminJWT, "", http.MethodPost, "/api/v1/mediaproxy/config",
-		`{"enabled":true,"server_type":"emby","listen_addr":"invalid-addr-no-port","upstream_url":"http://127.0.0.1:8096"}`)
-	if respFail.StatusCode != http.StatusBadRequest {
-		t.Fatalf("无效监听地址启用期望 400，实际 %d body=%s", respFail.StatusCode, string(bodyFail))
-	}
-	if _, ok, _ := env.db.GetConfig(context.Background(), "NeoWarpConfig"); ok {
-		t.Fatalf("启动失败时不应落盘 NeoWarpConfig")
-	}
-
-	// BUG-081 + BUG-149: 合法配置（含 userinfo 与敏感 query）保存 enabled=true -> 自动启动且 status/metrics 脱敏
-	respStart, bodyStart := doG5RawReq(t, env.ts.URL, "Bearer "+env.adminJWT, "", http.MethodPost, "/api/v1/mediaproxy/config",
-		`{"enabled":true,"server_type":"emby","listen_addr":"127.0.0.1:0","upstream_url":"http://alice:TopSecret123@127.0.0.1:8096/emby?api_key=RAW_API_KEY","ip_bucket_mode":"client_ip"}`)
-	if respStart.StatusCode != http.StatusOK {
-		t.Fatalf("停止状态保存 enabled=true 期望 200 启动成功，实际 %d body=%s", respStart.StatusCode, string(bodyStart))
-	}
-
-	// 使用非交互 X-API-KEY 查询 status 和 metrics，验证 running=true 且绝不泄露密码/api_key
-	stResp, stBody := doG5RawReq(t, env.ts.URL, "", env.apiToken, http.MethodGet, "/api/v1/mediaproxy/status", "")
-	if stResp.StatusCode != http.StatusOK {
-		t.Fatalf("status 查询失败: %d %s", stResp.StatusCode, string(stBody))
-	}
-	if !strings.Contains(string(stBody), `"running":true`) {
-		t.Fatalf("BUG-149 停止状态保存 enabled=true 后 status 应为 running=true，实际=%s", string(stBody))
-	}
-	if strings.Contains(string(stBody), "TopSecret123") || strings.Contains(string(stBody), "RAW_API_KEY") || strings.Contains(string(stBody), "alice") {
-		t.Fatalf("BUG-081 status 泄露 upstream_url 凭据: %s", string(stBody))
-	}
-
-	mResp, mBody := doG5RawReq(t, env.ts.URL, "", env.apiToken, http.MethodGet, "/api/v1/mediaproxy/metrics", "")
-	if mResp.StatusCode != http.StatusOK {
-		t.Fatalf("metrics 查询失败: %d %s", mResp.StatusCode, string(mBody))
-	}
-	if strings.Contains(string(mBody), "TopSecret123") || strings.Contains(string(mBody), "RAW_API_KEY") || strings.Contains(string(mBody), "alice") {
-		t.Fatalf("BUG-081 metrics 泄露 upstream_url 凭据: %s", string(mBody))
 	}
 }
 

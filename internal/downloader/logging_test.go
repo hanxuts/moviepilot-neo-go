@@ -25,7 +25,9 @@ func (d *stubDriver) Ping(context.Context) (string, error) {
 	}
 	return "v5.0", nil
 }
-func (d *stubDriver) ListTorrents(context.Context, ListFilter) ([]TorrentItem, error) { return nil, nil }
+func (d *stubDriver) ListTorrents(context.Context, ListFilter) ([]TorrentItem, error) {
+	return nil, nil
+}
 func (d *stubDriver) AddTorrent(context.Context, AddOptions) (*AddResult, error) {
 	if d.addErr != nil {
 		return nil, d.addErr
@@ -40,9 +42,11 @@ func (d *stubDriver) RemoveTorrents(_ context.Context, hashes []string, _ bool) 
 func (d *stubDriver) SetTorrentTags(context.Context, []string, []string, bool) error {
 	return d.setTagsErr
 }
-func (d *stubDriver) SetTorrentCategory(context.Context, []string, string) error     { return nil }
-func (d *stubDriver) SetSpeedLimit(context.Context, SpeedLimit) error                { return nil }
-func (d *stubDriver) GetTransferStats(context.Context) (*TransferStats, error)       { return &TransferStats{}, nil }
+func (d *stubDriver) SetTorrentCategory(context.Context, []string, string) error { return nil }
+func (d *stubDriver) SetSpeedLimit(context.Context, SpeedLimit) error            { return nil }
+func (d *stubDriver) GetTransferStats(context.Context) (*TransferStats, error) {
+	return &TransferStats{}, nil
+}
 func (d *stubDriver) GetTorrentFiles(context.Context, string) ([]TorrentFile, error) { return nil, nil }
 func (d *stubDriver) SetWantedFiles(context.Context, string, []int, []int) error     { return nil }
 func (d *stubDriver) Reannounce(context.Context, []string) error                     { return nil }

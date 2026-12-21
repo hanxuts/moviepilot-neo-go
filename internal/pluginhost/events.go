@@ -249,8 +249,6 @@ func sanitizeEventPayload(evType string, in map[string]any) (map[string]any, str
 			SrcPath:     anyToString(in["src_path"]),
 			DestPath:    anyToString(in["dest_path"]),
 			DestStorage: anyToString(in["dest_storage"]),
-			CloudPath:   anyToString(in["cloud_path"]),
-			StrmPath:    anyToString(in["strm_path"]),
 			Title:       anyToString(in["title"]),
 			Year:        anyToString(in["year"]),
 			MediaType:   anyToString(firstAny(in["media_type"], in["type"])),

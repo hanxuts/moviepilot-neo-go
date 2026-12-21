@@ -11,9 +11,9 @@ import (
 func TestPathGuardBlocksTraversalAndSensitiveDirs(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "config")
-	defaultStrm := filepath.Join(cfgDir, "strm")
+	allowedSub := filepath.Join(cfgDir, "allowed")
 	mediaDir := filepath.Join(tmp, "media")
-	if err := os.MkdirAll(defaultStrm, 0o755); err != nil {
+	if err := os.MkdirAll(allowedSub, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
@@ -48,23 +48,23 @@ func TestPathGuardBlocksTraversalAndSensitiveDirs(t *testing.T) {
 		}
 	}
 
-	// 4. STRM 专属 AllowedSubtrees 仅豁免 defaultStrm，仍封禁 cfgDir 其他子目录
-	strmOpts := domain.PathGuardOptions{
+	// 4. AllowedSubtrees 仅豁免指定子目录，仍封禁 cfgDir 其他子目录
+	allowedOpts := domain.PathGuardOptions{
 		ProtectedDirs:   []string{cfgDir},
-		AllowedSubtrees: []string{defaultStrm},
+		AllowedSubtrees: []string{allowedSub},
 	}
-	if _, code, msg := domain.ValidateSafeLocalPath(filepath.Join(defaultStrm, "Movies"), strmOpts); code != domain.PathStatusOK {
-		t.Fatalf("expected defaultStrm child allowed, got %d %s", code, msg)
+	if _, code, msg := domain.ValidateSafeLocalPath(filepath.Join(allowedSub, "Movies"), allowedOpts); code != domain.PathStatusOK {
+		t.Fatalf("expected allowed subtree child allowed, got %d %s", code, msg)
 	}
-	if _, code, _ := domain.ValidateSafeLocalPath(filepath.Join(cfgDir, "bt-strm-probe"), strmOpts); code != domain.PathStatusForbidden {
-		t.Fatalf("expected 403 for non-strm cfgDir child, got %d", code)
+	if _, code, _ := domain.ValidateSafeLocalPath(filepath.Join(cfgDir, "bt-probe"), allowedOpts); code != domain.PathStatusForbidden {
+		t.Fatalf("expected 403 for non-allowed cfgDir child, got %d", code)
 	}
 
 	// 5. ValidatePathStrictlyUnderRoots 根目录 containment 校验
-	if _, err := domain.ValidatePathStrictlyUnderRoots(filepath.Join(defaultStrm, "A/B.strm"), defaultStrm); err != nil {
-		t.Fatalf("expected child under defaultStrm valid, got %v", err)
+	if _, err := domain.ValidatePathStrictlyUnderRoots(filepath.Join(allowedSub, "A/B.mkv"), allowedSub); err != nil {
+		t.Fatalf("expected child under allowedSub valid, got %v", err)
 	}
-	if _, err := domain.ValidatePathStrictlyUnderRoots(filepath.Join(cfgDir, "strm-delete-probe/evil.strm"), defaultStrm); err == nil {
-		t.Fatalf("expected path outside defaultStrm rejected")
+	if _, err := domain.ValidatePathStrictlyUnderRoots(filepath.Join(cfgDir, "other-probe/evil.mkv"), allowedSub); err == nil {
+		t.Fatalf("expected path outside allowedSub rejected")
 	}
 }

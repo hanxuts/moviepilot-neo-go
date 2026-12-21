@@ -1,4 +1,4 @@
-export type SettingsDomainId = 'connectivity' | 'neowarp' | 'recognition' | 'transfer' | 'rules_system'
+export type SettingsDomainId = 'connectivity' | 'recognition' | 'transfer' | 'rules_system'
 
 export interface SettingsDomainMeta {
   id: SettingsDomainId
@@ -17,10 +17,9 @@ export interface SettingsModuleMeta {
 }
 
 export const SETTINGS_DOMAINS: SettingsDomainMeta[] = [
-  { id: 'connectivity', title: '连接与节点', subtitle: '115、下载器、媒体服、站点认证与代理' },
-  { id: 'neowarp', title: '播放加速（Neo-Warp 302）', subtitle: 'Emby/Jellyfin 302 直链播放、预热与字幕缓存' },
+  { id: 'connectivity', title: '连接与节点', subtitle: '下载器、媒体服、站点认证与代理' },
   { id: 'recognition', title: '识别与刮削', subtitle: '内置词法（NeoLex v2）、外置识别模型（TSLM）与二级分类' },
-  { id: 'transfer', title: '整理与 STRM', subtitle: '目录流水线、重命名模板与云端变更同步（LifeEvent）' },
+  { id: 'transfer', title: '整理与重命名', subtitle: '目录流水线、重命名模板与媒体库刮削' },
   { id: 'rules_system', title: '规则、通知与系统', subtitle: '三层过滤规则（L1-L3）、通知渠道与系统维护' },
 ]
 
@@ -28,13 +27,13 @@ export const SETTINGS_DOMAINS: SettingsDomainMeta[] = [
 export const SETTINGS_MODULES: SettingsModuleMeta[] = [
   // 域 1：连接与节点 (①-④)
   {
-    id: 'u115-storage',
+    id: 'storage-instances',
     domain: 'connectivity',
-    title: '115、移动云盘与存储实例',
-    description: '115 自建应用/Cookie 双扫码、中国移动云盘（139）Basic 授权与自动续期、直链通道优先级与 CloudGuard',
-    pinyin: '115ydypyccsl u115 u139 139 cloudguard',
-    envKeys: ['U115_AUTH_MODE', 'U115_QPS_LIMIT', 'U115_DOWNURL_QPS', 'STORAGE_CONF'],
-    keywords: ['115', '139', '移动云盘', 'u139', '云盘', 'PKCE', 'Cookie', '扫码', 'CloudGuard', 'QPS', 'WebDAV', 'OpenList', '存储'],
+    title: '存储实例',
+    description: '本地、阿里云盘、OpenList、Alist、Rclone 与 SMB 存储实例配置与容量监控',
+    pinyin: 'ccsl cunchu storage',
+    envKeys: ['STORAGE_CONF'],
+    keywords: ['存储', '本地', '阿里云盘', 'OpenList', 'Alist', 'Rclone', 'SMB', 'WebDAV', '容量'],
   },
   {
     id: 'downloaders',
@@ -62,35 +61,6 @@ export const SETTINGS_MODULES: SettingsModuleMeta[] = [
     pinyin: 'zdrztbywldl cookiecloud proxy doh sentinel',
     envKeys: ['USER_SITE_AUTH_PARAMS', 'COOKIECLOUD_ENABLE_LOCAL', 'COOKIECLOUD_HOST', 'COOKIECLOUD_KEY', 'PROXY_HOST', 'GITHUB_TOKEN'],
     keywords: ['站点认证', '宽限', '主备站', 'CookieCloud', '内置CookieCloud', '本地CookieCloud', '代理', 'PROXY', 'DoH', '熔断', 'FlareSolverr'],
-  },
-
-  // 域 2：直链与反代 Neo-Warp (⑤-⑦)
-  {
-    id: 'neowarp-core',
-    domain: 'neowarp',
-    title: 'Emby/Jellyfin 302 反代总控',
-    description: '反代独立端口、/redirect 前缀、PlaybackInfo 强制直连禁转码与 Web 跨域补丁（不含 Plex）',
-    pinyin: 'emby jellyfin 302 fdzk neowarp redirect',
-    envKeys: ['NEOWARP_ENABLED', 'NEOWARP_PORT', 'REDIRECT_BASE_URL', 'DISABLE_TRANSCODE_FOR_STRM'],
-    keywords: ['Neo-Warp', '302', '反代', 'PlaybackInfo', 'basehtmlplayer', '外置播放器', 'IINA', 'Infuse'],
-  },
-  {
-    id: 'neowarp-preheat',
-    domain: 'neowarp',
-    title: '极速起播与预热缓存',
-    description: '直链缓存 TTL、UA/IP 分桶模式、详情页与片尾下一集预解析、MediaStreams 持久化补全',
-    pinyin: 'jsqbyyrhc preheat mediainfo streams',
-    envKeys: ['NEOWARP_IP_BUCKET_MODE', 'NEOWARP_PREHEAT_LEAD_SECONDS', 'MEDIAINFO_PERSIST_ENABLED'],
-    keywords: ['预热', '直链缓存', 'server_egress', 'client_ip', 'MediaStreams', 'ffprobe', '秒开', 'T-180s'],
-  },
-  {
-    id: 'neowarp-edge',
-    domain: 'neowarp',
-    title: '字幕、图片缓存与客户端管控',
-    description: '海报/字幕热缓存 TTL、Emby SRT→ASS 自动样式增强护栏与客户端 UA 黑白名单',
-    pinyin: 'zmtphcykhdgk subtitle image clientfilter',
-    envKeys: ['NEOWARP_IMAGE_CACHE_TTL', 'NEOWARP_SUBTITLE_SRT_TO_ASS', 'NEOWARP_CLIENT_FILTER'],
-    keywords: ['字幕', 'SRT', 'ASS', '图片缓存', 'UA', '黑名单', '白名单', 'ClientFilter'],
   },
 
   // 域 3：识别与刮削 (⑧-⑩)
@@ -122,15 +92,15 @@ export const SETTINGS_MODULES: SettingsModuleMeta[] = [
     keywords: ['TMDB', '豆瓣', 'Bangumi', 'TVDB', '刮削', '二级分类', 'category.yaml'],
   },
 
-  // 域 4：整理与 STRM (⑪-⑬)
+  // 域 4：整理与重命名
   {
     id: 'transfer-pipeline',
     domain: 'transfer',
     title: '目录整理与入库流水线',
-    description: '源目录 → 目标存储（目标选 115 / 移动云盘时就地联动 STRM 输出目录）与排除词',
-    pinyin: 'mlzlyrklsx transfer directory strm',
+    description: '源目录 → 目标存储与排除词',
+    pinyin: 'mlzlyrklsx transfer directory',
     envKeys: ['TRANSFER_DIRECTORIES', 'TRANSFER_EXCLUDE_WORDS'],
-    keywords: ['目录', '整理', '硬链', '115', '139', '移动云盘', 'STRM', '流水线', '排除词'],
+    keywords: ['目录', '整理', '硬链', '流水线', '排除词'],
   },
   {
     id: 'rename-templates',
@@ -141,16 +111,6 @@ export const SETTINGS_MODULES: SettingsModuleMeta[] = [
     envKeys: ['MOVIE_RENAME_FORMAT', 'TV_RENAME_FORMAT', 'CUSTOMIZATION_PLACEHOLDER'],
     keywords: ['重命名', '模板', 'pongo2', 'Jinja2', '占位符', 'standard', 'library', 'collector'],
   },
-  {
-    id: 'strm-lifeevent',
-    domain: 'transfer',
-    title: '直链文件与云端变更同步（STRM / LifeEvent）',
-    description: 'STRM URL 模板预设、伴生字幕跟随策略、115 生活事件游标轮询与 12 个媒体分区巡检（12 子库）',
-    pinyin: 'strmcl y lifeevent tb',
-    envKeys: ['STRM_URL_TEMPLATE', 'STRM_FOLLOW_SUBTITLES', 'U115_LIFEEVENT_INTERVAL_SEC'],
-    keywords: ['STRM', 'LifeEvent', '生活事件', '伴生字幕', 'ass', 'srt', 'nfo', '12 子库'],
-  },
-
   // 域 5：规则、通知与系统 (⑭-⑮)
   {
     id: 'filter-subscribe',
@@ -339,16 +299,16 @@ export const SETTING_JUMP_ENTRIES: SettingJumpEntry[] = [
     tab: 'directory',
     sectionId: 'sec-dir-storage',
     title: '存储实例',
-    subtitle: '本地 / 115 / 阿里云盘 / OpenList / Rclone / SMB 存储与容量监控',
+    subtitle: '本地 / 阿里云盘 / OpenList / Rclone / SMB 存储与容量监控',
     envKeys: ['STORAGE_CONF'],
-    keywords: ['存储', '本地', '115', '阿里云盘', 'openlist', 'alist', 'rclone', 'smb', '容量', 'cc'],
+    keywords: ['存储', '本地', '阿里云盘', 'openlist', 'alist', 'rclone', 'smb', '容量', 'cc'],
   },
   {
     id: 'sec-dir-list',
     tab: 'directory',
     sectionId: 'sec-dir-list',
     title: '目录整理流水线',
-    subtitle: '折叠展开式目录映射卡片：源目录 → 目标媒体库、监控与 STRM 联动',
+    subtitle: '折叠展开式目录映射卡片：源目录 → 目标媒体库、监控与整理联动',
     envKeys: ['TRANSFER_DIRECTORIES', 'TRANSFER_EXCLUDE_WORDS'],
     keywords: ['目录', '下载目录', '媒体库', '整理', '硬链接', '排除词', 'ml'],
   },
@@ -484,7 +444,7 @@ export const SETTING_JUMP_ENTRIES: SettingJumpEntry[] = [
     tab: 'notification',
     sectionId: 'sec-notif-matrix',
     title: '场景通知开关矩阵',
-    subtitle: '按下载、整理、订阅、站点、115 风控、媒体服等场景独立控制推送范围',
+    subtitle: '按下载、整理、订阅、站点、媒体服等场景独立控制推送范围',
     envKeys: ['NotificationSwitchs'],
     keywords: ['通知开关', '场景通知', '推送范围', 'tzkg'],
   },
@@ -496,56 +456,6 @@ export const SETTING_JUMP_ENTRIES: SettingJumpEntry[] = [
     subtitle: '限定消息推送的免打扰允许时间窗口',
     envKeys: ['MESSAGER_TIME_RANGE'],
     keywords: ['免打扰', '发送时段', '时间段', 'mdr'],
-  },
-
-  // 7. STRM / 115 / Neo-Warp 快捷跳板（统一收口在 /cloud「STRM」页面）
-  {
-    id: 'sec-cloud-u115',
-    tab: 'directory',
-    sectionId: 'sec-cloud-u115',
-    title: '115 速率与防风控',
-    subtitle: '前往「STRM → 设置」管理授权通道、QPS 与 429 冷却',
-    envKeys: ['U115_AUTH_MODE', 'U115_QPS_LIMIT', 'U115_DOWNURL_QPS'],
-    keywords: ['115', 'cloudguard', 'pkce', 'cookie', '扫码', 'qps', '限流', '429', '风控'],
-    externalPath: '/cloud?tab=settings',
-  },
-  {
-    id: 'sec-cloud-upload-policy',
-    tab: 'directory',
-    sectionId: 'sec-cloud-upload-policy',
-    title: '115 秒传与上传策略',
-    subtitle: '前往「STRM → 设置」管理秒传未命中方案与并发控制',
-    envKeys: [],
-    keywords: ['115', '秒传', '上传', '延迟上传', '仅秒传', '小文件', '本地strm', '并发', '重试', 'rapid', 'muvyo'],
-    externalPath: '/cloud?tab=settings',
-  },
-  {
-    id: 'sec-cloud-neowarp',
-    tab: 'directory',
-    sectionId: 'sec-cloud-neowarp',
-    title: 'Neo-Warp 302 反代与起播预热',
-    subtitle: '前往「STRM → 302 反代」管理端口、直连预热与 UA 管控',
-    envKeys: [
-      'NEOWARP_ENABLED',
-      'NEOWARP_PORT',
-      'DISABLE_TRANSCODE_FOR_STRM',
-      'NEOWARP_IP_BUCKET_MODE',
-      'NEOWARP_PREHEAT_LEAD_SECONDS',
-      'NEOWARP_SUBTITLE_SRT_TO_ASS',
-      'NEOWARP_CLIENT_FILTER',
-    ],
-    keywords: ['neowarp', '302', '反代', 'playbackinfo', '预热', 'server_egress', 'client_ip', '字幕', 'srt', 'ass', 'ua', 'iina', 'infuse', 'fd', 'yr'],
-    externalPath: '/cloud?tab=neowarp',
-  },
-  {
-    id: 'sec-cloud-strm',
-    tab: 'directory',
-    sectionId: 'sec-cloud-strm',
-    title: '直链与云端变更同步（STRM / LifeEvent）',
-    subtitle: '前往「STRM → 设置」管理 STRM 目录、URL 模板、伴生字幕与生活事件',
-    envKeys: ['STRM_URL_TEMPLATE', 'STRM_FOLLOW_SUBTITLES', 'U115_LIFEEVENT_INTERVAL_SEC'],
-    keywords: ['strm', 'lifeevent', '生活事件', '伴生字幕', '巡检', '增量同步'],
-    externalPath: '/cloud?tab=settings',
   },
 
   // 8. 服务 & 自检
@@ -574,19 +484,15 @@ export const LEGACY_MODULE_TO_SECTION: Record<
   string,
   { tab: SettingTabId; sectionId: string; externalPath?: string }
 > = {
-  'u115-storage': { tab: 'directory', sectionId: 'sec-cloud-u115', externalPath: '/cloud?tab=settings' },
+  'storage-instances': { tab: 'directory', sectionId: 'sec-dir-storage' },
   downloaders: { tab: 'system', sectionId: 'sec-system-downloaders' },
   mediaservers: { tab: 'system', sectionId: 'sec-system-mediaservers' },
   'site-auth': { tab: 'system', sectionId: 'sec-system-basic', externalPath: '/sites?tab=setting' },
-  'neowarp-core': { tab: 'directory', sectionId: 'sec-cloud-neowarp', externalPath: '/cloud?tab=neowarp' },
-  'neowarp-preheat': { tab: 'directory', sectionId: 'sec-cloud-neowarp', externalPath: '/cloud?tab=neowarp' },
-  'neowarp-edge': { tab: 'directory', sectionId: 'sec-cloud-neowarp', externalPath: '/cloud?tab=neowarp' },
   'neolex-words': { tab: 'rule', sectionId: 'sec-rule-groups' },
   'tslm-gateway': { tab: 'system', sectionId: 'sec-system-tslm' },
   'metadata-category': { tab: 'directory', sectionId: 'sec-dir-organize' },
   'transfer-pipeline': { tab: 'directory', sectionId: 'sec-dir-list' },
   'rename-templates': { tab: 'directory', sectionId: 'sec-dir-organize' },
-  'strm-lifeevent': { tab: 'directory', sectionId: 'sec-cloud-strm', externalPath: '/cloud?tab=settings' },
   'filter-subscribe': { tab: 'rule', sectionId: 'sec-rule-groups' },
   'notify-system': { tab: 'notification', sectionId: 'sec-notif-channels' },
 }

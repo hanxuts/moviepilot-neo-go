@@ -9,35 +9,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
 )
 
-func TestParseDirectoryEntryPolicyCloudMoveSetsDeleteSource(t *testing.T) {
-	polMove := parseDirectoryEntryPolicy(map[string]any{
-		"library_storage": "u115",
-		"library_path":    "/CloudMedia/TV",
-		"transfer_type":   "move",
-	}, "/media")
-	if polMove.Mode != chain.TransferModeLocalUpload115 || !polMove.DeleteSource {
-		t.Fatalf("u115 + move should set Mode=upload_115 and DeleteSource=true, got mode=%s delete=%v", polMove.Mode, polMove.DeleteSource)
-	}
-
-	polCopy := parseDirectoryEntryPolicy(map[string]any{
-		"library_storage": "u139",
-		"library_path":    "/CloudMedia/TV",
-		"transfer_type":   "copy",
-	}, "/media")
-	if polCopy.Mode != chain.TransferModeLocalUpload115 || polCopy.DeleteSource {
-		t.Fatalf("u139 + copy should set DeleteSource=false, got mode=%s delete=%v", polCopy.Mode, polCopy.DeleteSource)
-	}
-
-	polLocal := parseDirectoryEntryPolicy(map[string]any{
-		"library_storage": "local",
-		"library_path":    "/media/TV",
-		"transfer_type":   "move",
-	}, "/media")
-	if polLocal.Mode != chain.TransferModeLocalMove || polLocal.DeleteSource {
-		t.Fatalf("local + move should use TransferModeLocalMove and DeleteSource=false, got mode=%s delete=%v", polLocal.Mode, polLocal.DeleteSource)
-	}
-}
-
 func TestTransferLocalMoveHardlinkedSameInodeRemovesSource(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "downloads", "sample.mkv")

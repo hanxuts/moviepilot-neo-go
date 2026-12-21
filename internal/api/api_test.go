@@ -196,7 +196,7 @@ func TestPhase1APIEndToEnd(t *testing.T) {
 
 	// 6. NeoLog v2 全链路接口测试（scopes / 动态调级 PUT /logging/level / trace 聚合 / Fetch-SSE stream）
 	lvlResp := doAuthReq(http.MethodPut, "/api/v1/system/logging/level", map[string]any{
-		"scope":       domain.ScopeCloud115,
+		"scope":       domain.ScopeSystem,
 		"level":       "DEBUG",
 		"ttl_minutes": 15,
 	})
@@ -206,7 +206,7 @@ func TestPhase1APIEndToEnd(t *testing.T) {
 	lvlResp.Body.Close()
 
 	traceCtx := logging.WithTraceID(context.Background(), "tr-e2e-777")
-	logMgr.Logger(domain.ScopeCloud115).DebugContext(traceCtx, "115 debug probe event", "pick_code", "pk01")
+	logMgr.Logger(domain.ScopeSystem).DebugContext(traceCtx, "system debug probe event", "pick_code", "pk01")
 	logMgr.Logger(domain.ScopeTransfer).InfoContext(traceCtx, "transfer complete", "transfer_id", 99)
 
 	traceResp := doAuthReq(http.MethodGet, "/api/v1/system/logging/trace/tr-e2e-777", nil)
@@ -222,7 +222,7 @@ func TestPhase1APIEndToEnd(t *testing.T) {
 	// Fetch-SSE 实时事件流验证（携带 Authorization Bearer + event: batch）
 	sseCtx, cancelSSE := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelSSE()
-	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/system/logging/stream?scope=cloud115&initial_limit=10", nil)
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/system/logging/stream?scope=system&initial_limit=10", nil)
 	sseReq.Header.Set("Authorization", "Bearer "+loginBody.AccessToken)
 	sseResp, err := http.DefaultClient.Do(sseReq)
 	if err != nil || sseResp.StatusCode != http.StatusOK {

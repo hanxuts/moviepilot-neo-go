@@ -14,13 +14,10 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/api"
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
-	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/downloader"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
 
 type failingListStubDownloader struct {
@@ -52,7 +49,6 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 	token string,
 	dlRoot string,
 	libRoot string,
-	strmRoot string,
 	stubDL *failingListStubDownloader,
 	cleanup func(),
 ) {
@@ -62,8 +58,7 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 	mediaTmp := t.TempDir()
 	dlRoot = filepath.Join(mediaTmp, "downloads")
 	libRoot = filepath.Join(mediaTmp, "library")
-	strmRoot = filepath.Join(mediaTmp, "strm")
-	for _, d := range []string{dlRoot, libRoot, strmRoot} {
+	for _, d := range []string{dlRoot, libRoot} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -100,11 +95,6 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.SetConfig(ctx, "U115StrmConfig", map[string]any{
-		"strm_output_dir": strmRoot,
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	stubDL = &failingListStubDownloader{
 		issue158StubDownloader: &issue158StubDownloader{
@@ -114,13 +104,6 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 	}
 	dlMgr := downloader.NewMultiManager(nil)
 	dlMgr.RegisterDriver(downloader.InstanceConfig{Name: "qb-main", Type: downloader.TypeQBittorrent, Enabled: true}, stubDL)
-
-	strmWriter := strm.NewWriter(strm.WriterConfig{
-		Projector:       domain.PathProjector{LocalRoot: libRoot, CloudRoot: "/media", StrmRoot: strmRoot},
-		Store:           database,
-		RedirectBaseURL: "http://127.0.0.1:3879",
-	})
-	strmWriter.SetPathGuard([]string{strmRoot}, []string{cfgTmp}, []string{boot.DBSQLitePath})
 
 	cfgMgr := config.NewManager(boot, database)
 	logMgr, err := logging.NewManager(logging.Config{LogDir: boot.LogDir, DefaultLevel: "INFO"})
@@ -132,34 +115,17 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 		t.Fatal(err)
 	}
 
-	mock115 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": map[string]any{"file_id": "fid_del_01"}})
-	}))
-	cli115 := cloud115.NewClient(cloud115.Config{
-		StorageSlug:    "u115",
-		OpenAPIBaseURL: mock115.URL,
-		WebAPIBaseURL:  mock115.URL,
-		OpenAPI:        cloud115.OpenAPICredential{AccessToken: "test-token"},
-		APIQPS:         100,
-	})
-
 	srv := api.NewServer(api.Dependencies{
-		DB:              database,
-		Config:          cfgMgr,
-		Auth:            authSvc,
-		Logs:            logMgr,
-		Downloader:      dlMgr,
-		Cloud115:        cli115,
-		StrmWriter:      strmWriter,
-		DefaultStrmRoot: strmRoot,
+		DB:         database,
+		Config:     cfgMgr,
+		Auth:       authSvc,
+		Logs:       logMgr,
+		Downloader: dlMgr,
 	})
 	ts = httptest.NewServer(srv.Handler())
 	token = loginTestToken(t, ts.URL, boot.Superuser, boot.SuperuserPassword)
 	cleanup = func() {
 		ts.Close()
-		cli115.Close()
-		mock115.Close()
 		_ = logMgr.Close(ctx)
 		_ = database.Close()
 	}
@@ -167,7 +133,7 @@ func newLinkedDeleteAPITestEnv(t *testing.T) (
 }
 
 func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
-	ctx, database, ts, token, _, libRoot, strmRoot, _, cleanup := newLinkedDeleteAPITestEnv(t)
+	ctx, database, ts, token, _, libRoot, _, cleanup := newLinkedDeleteAPITestEnv(t)
 	defer cleanup()
 
 	// 1. 本地两季剧集：删光 S01 保留 S02 与剧集共享元数据，删光 S02 后级联回收剧集目录
@@ -186,19 +152,19 @@ func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
 	showPoster := filepath.Join(showDir, "poster.jpg")
 
 	for p, c := range map[string]string{
-		s1Video:                             "v1",
-		s1NFO:                               "<ep1/>",
-		s1Thumb:                             "thumb1",
-		s1MI:                                "{}",
-		s1Sub:                               "sub1",
-		filepath.Join(s1Dir, "season.nfo"):  "<s1/>",
-		filepath.Join(s1Dir, ".DS_Store"):   "ds",
-		s2Video:                             "v2",
-		s2NFO:                               "<ep2/>",
-		filepath.Join(s2Dir, "season.nfo"):  "<s2/>",
-		tvshowNFO:                           "<tvshow/>",
-		showPoster:                          "poster",
-		filepath.Join(showDir, "logo.png"):  "logo",
+		s1Video:                            "v1",
+		s1NFO:                              "<ep1/>",
+		s1Thumb:                            "thumb1",
+		s1MI:                               "{}",
+		s1Sub:                              "sub1",
+		filepath.Join(s1Dir, "season.nfo"): "<s1/>",
+		filepath.Join(s1Dir, ".DS_Store"):  "ds",
+		s2Video:                            "v2",
+		s2NFO:                              "<ep2/>",
+		filepath.Join(s2Dir, "season.nfo"): "<s2/>",
+		tvshowNFO:                          "<tvshow/>",
+		showPoster:                         "poster",
+		filepath.Join(showDir, "logo.png"): "logo",
 	} {
 		mustWriteAPITestFile(t, p, c)
 	}
@@ -217,7 +183,9 @@ func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
 
 	// 删 S01E01
 	_, body1 := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(id1, 10)+"&deletedest=true", token, nil)
-	var res1 struct{ Success bool `json:"success"` }
+	var res1 struct {
+		Success bool `json:"success"`
+	}
 	_ = json.Unmarshal(body1, &res1)
 	if !res1.Success {
 		t.Fatalf("删 S01E01 应成功: %s", string(body1))
@@ -233,7 +201,9 @@ func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
 
 	// 再删 S02E01 → 级联清净剧集目录并止步 libRoot
 	_, body2 := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(id2, 10)+"&deletedest=true", token, nil)
-	var res2 struct{ Success bool `json:"success"` }
+	var res2 struct {
+		Success bool `json:"success"`
+	}
 	_ = json.Unmarshal(body2, &res2)
 	if !res2.Success {
 		t.Fatalf("删 S02E01 应成功: %s", string(body2))
@@ -258,55 +228,15 @@ func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
 	}
 	idBD, _ := rBD.LastInsertId()
 	_, bodyBD := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(idBD, 10)+"&deletedest=true", token, nil)
-	var resBD struct{ Success bool `json:"success"` }
+	var resBD struct {
+		Success bool `json:"success"`
+	}
 	_ = json.Unmarshal(bodyBD, &resBD)
 	if !resBD.Success {
 		t.Fatalf("删 BDMV 历史记录应成功: %s", string(bodyBD))
 	}
 	if _, err := os.Stat(bdShowDir); !os.IsNotExist(err) {
 		t.Fatalf("BDMV 删完后孤立父目录应已回收: %v", err)
-	}
-
-	// 3. 云端(u115) + .strm 勾选 delete_dest=true：删云端 + 删 .strm + 清理同 stem 字幕/刮削伴生 + 级联回收孤立季/剧集目录
-	strmShowDir := filepath.Join(strmRoot, "Cloud Drama (2025)")
-	strmSeasonDir := filepath.Join(strmShowDir, "Season 01")
-	strmFile := filepath.Join(strmSeasonDir, "Cloud Drama - S01E01.strm")
-	mustWriteAPITestFile(t, strmFile, "http://127.0.0.1:3879/redirect/demo.mkv")
-	mustWriteAPITestFile(t, filepath.Join(strmSeasonDir, "Cloud Drama - S01E01.nfo"), "<ep/>")
-	mustWriteAPITestFile(t, filepath.Join(strmSeasonDir, "Cloud Drama - S01E01-thumb.jpg"), "thumb")
-	mustWriteAPITestFile(t, filepath.Join(strmSeasonDir, "Cloud Drama - S01E01-mediainfo.json"), "{}")
-	mustWriteAPITestFile(t, filepath.Join(strmSeasonDir, "Cloud Drama - S01E01.zh.ass"), "ass")
-	mustWriteAPITestFile(t, filepath.Join(strmSeasonDir, "season.nfo"), "<s1/>")
-	mustWriteAPITestFile(t, filepath.Join(strmShowDir, "tvshow.nfo"), "<tvshow/>")
-	mustWriteAPITestFile(t, filepath.Join(strmShowDir, "poster.jpg"), "poster")
-
-	rStrm, err := database.Exec(ctx, `INSERT INTO transferhistory (src, src_storage, dest, dest_storage, mode, type, title, tmdbid, status, date) VALUES ('/src/c.mkv', 'local', '/media/Cloud Drama (2025)/Season 01/Cloud Drama - S01E01.mkv', 'u115', 'upload_115', '电视剧', 'Cloud Drama', 3003, ?, '2026-12-20 12:03:00')`, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	idStrm, _ := rStrm.LastInsertId()
-	if err := database.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		TransferID:   &idStrm,
-		StrmPath:     strmFile,
-		MediaRelPath: "Cloud Drama (2025)/Season 01/Cloud Drama - S01E01.mkv",
-		StorageSlug:  "u115",
-		RemoteFileID: "fid_del_01",
-		CloudPath:    "/media/Cloud Drama (2025)/Season 01/Cloud Drama - S01E01.mkv",
-		Source:       "organize",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, bodyStrm := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(idStrm, 10)+"&deletedest=true", token, nil)
-	var resStrm struct{ Success bool `json:"success"` }
-	_ = json.Unmarshal(bodyStrm, &resStrm)
-	if !resStrm.Success {
-		t.Fatalf("删云端+STRM 历史记录应成功: %s", string(bodyStrm))
-	}
-	if _, err := os.Stat(strmShowDir); !os.IsNotExist(err) {
-		t.Fatalf("云端+STRM 及其全套同 stem 伴生与孤立目录应已回收: %v", err)
-	}
-	if _, err := os.Stat(strmRoot); err != nil {
-		t.Fatalf("STRM 根目录绝不可被删除: %v", err)
 	}
 
 	// 4. 媒体库目录存在用户未知 .pdf 时 Fail-Closed 拒绝清空目录与未知文件
@@ -328,7 +258,7 @@ func TestHistoryDeleteDest_LocalVideoBDMVAndStrmCascade(t *testing.T) {
 }
 
 func TestHistoryDeleteSrc_HarmlessRemnantsBDMVAndFailClosedGuards(t *testing.T) {
-	ctx, database, ts, token, dlRoot, _, _, stubDL, cleanup := newLinkedDeleteAPITestEnv(t)
+	ctx, database, ts, token, dlRoot, _, stubDL, cleanup := newLinkedDeleteAPITestEnv(t)
 	defer cleanup()
 
 	// 1. 源视频已不在 + 种子已提前移除 + 残留无害 PT 杂项(.txt/.nfo/.html/Sample/Subs) → 干净回收目录
@@ -346,7 +276,9 @@ func TestHistoryDeleteSrc_HarmlessRemnantsBDMVAndFailClosedGuards(t *testing.T) 
 	}
 	id1, _ := r1.LastInsertId()
 	_, body1 := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(id1, 10)+"&deletesrc=true", token, nil)
-	var out1 struct{ Success bool `json:"success"` }
+	var out1 struct {
+		Success bool `json:"success"`
+	}
 	_ = json.Unmarshal(body1, &out1)
 	if !out1.Success {
 		t.Fatalf("delete_src 应成功: %s", string(body1))
@@ -369,7 +301,9 @@ func TestHistoryDeleteSrc_HarmlessRemnantsBDMVAndFailClosedGuards(t *testing.T) 
 	}
 	idBD, _ := rBD.LastInsertId()
 	_, bodyBD := doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/history/transfer?id="+strconv.FormatInt(idBD, 10)+"&deletesrc=true", token, nil)
-	var outBD struct{ Success bool `json:"success"` }
+	var outBD struct {
+		Success bool `json:"success"`
+	}
 	_ = json.Unmarshal(bodyBD, &outBD)
 	if !outBD.Success {
 		t.Fatalf("BDMV delete_src 应成功: %s", string(bodyBD))

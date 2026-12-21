@@ -439,9 +439,9 @@ func TestTraceScopeIndexAndFallback(t *testing.T) {
 		t.Fatalf("Trace 索引覆盖完整周期且未命中时应 0 次读盘，实际=%d", reads)
 	}
 
-	// 2. 只往 cloud115 和 transfer 写入目标 trace，再往全部 13 个板块大量灌入噪音生成多个 .zst 归档
+	// 2. 只往 plugin 和 transfer 写入目标 trace，再往全部 11 个板块大量灌入噪音生成多个 .zst 归档
 	ctxHit := WithTraceID(context.Background(), "trace-hit-scoped")
-	mgr.Logger(domain.ScopeCloud115).InfoContext(ctxHit, "step 1 cloud115")
+	mgr.Logger(domain.ScopePlugin).InfoContext(ctxHit, "step 1 plugin")
 	mgr.Logger(domain.ScopeTransfer).InfoContext(ctxHit, "step 2 transfer")
 
 	for _, sc := range domain.CoreLogScopes() {
@@ -453,13 +453,13 @@ func TestTraceScopeIndexAndFallback(t *testing.T) {
 	// 等待后台压缩完成
 	mgr.rotateWg.Wait()
 
-	// 统计仅目标板块 (cloud115 + transfer) 实际生成的 .zst 数量，验证其余 11 个无关板块 0 解压
+	// 统计仅目标板块 (plugin + transfer) 实际生成的 .zst 数量，验证其余 9 个无关板块 0 解压
 	entries, _ := os.ReadDir(filepath.Join(dir, "scopes"))
 	var targetZstCount, allZstCount int
 	for _, e := range entries {
 		if sc, kind, _, ok := parseScopeFileName(e.Name()); ok && kind == logFileArchive {
 			allZstCount++
-			if sc == domain.ScopeCloud115 || sc == domain.ScopeTransfer {
+			if sc == domain.ScopePlugin || sc == domain.ScopeTransfer {
 				targetZstCount++
 			}
 		}
@@ -468,7 +468,7 @@ func TestTraceScopeIndexAndFallback(t *testing.T) {
 		t.Fatalf("测试应产生足够多其他板块归档以区分范围，all=%d target=%d", allZstCount, targetZstCount)
 	}
 
-	// 此时 trace-hit-scoped 已经从 cloud115/transfer 的 100 容量内存环被挤出，但仍在 8192 容量 traceIdx 中！
+	// 此时 trace-hit-scoped 已经从 plugin/transfer 的 100 容量内存环被挤出，但仍在 8192 容量 traceIdx 中！
 	mgr.testMetrics.zstDecodeCount.Store(0)
 	mgr.testMetrics.diskReadCount.Store(0)
 	hits := mgr.QueryByTraceID("trace-hit-scoped", 50)

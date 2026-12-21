@@ -199,14 +199,14 @@ func (e *sandboxEventRecorder) Count(evType domain.EventType) int {
 }
 
 type dynamicCalendarGateway struct {
-	mu       sync.Mutex
-	calls    int
-	lastEG   string
-	err      error
-	byGroup  map[string][]EpisodeAirDate
-	onCall   func(callNum int, tmdbID, bangumiID, season int, epGroup string) ([]EpisodeAirDate, error)
-	details  map[string]*domain.MediaInfo
-	groups   []EpisodeGroupSummary
+	mu      sync.Mutex
+	calls   int
+	lastEG  string
+	err     error
+	byGroup map[string][]EpisodeAirDate
+	onCall  func(callNum int, tmdbID, bangumiID, season int, epGroup string) ([]EpisodeAirDate, error)
+	details map[string]*domain.MediaInfo
+	groups  []EpisodeGroupSummary
 }
 
 func (g *dynamicCalendarGateway) SearchMedia(_ context.Context, _ string, _ domain.MediaType, _ int) ([]domain.MediaInfo, error) {
@@ -287,10 +287,10 @@ func buildRichFilterProfiles() []domain.StructuredFilterProfile {
 			Name:    "default",
 			Enabled: true,
 			L1: domain.L1HardGates{
-				BlockedSources:    []string{"CAM", "TS"},
-				BlockDVP5:         true,
-				BlockHitAndRun:    true,
-				MinSeeders:        1,
+				BlockedSources: []string{"CAM", "TS"},
+				BlockDVP5:      true,
+				BlockHitAndRun: true,
+				MinSeeders:     1,
 			},
 			L2Tiers: []domain.L2QualityTier{
 				{Name: "Tier 0: 4K REMUX", Resolutions: []string{"2160p"}, Sources: []string{"REMUX"}},
@@ -423,7 +423,6 @@ func newSubscribeSandbox(t *testing.T, opts ...func(*subscribeSandbox)) *subscri
 		MediaChain: sb.mediaChain,
 		Recognizer: sb.lexEng,
 		Filter:     sb.filterEng,
-		StrmStore:  sb.db,
 		Events:     sb.events,
 		SubChecker: sb.subChecker,
 		Location:   sb.loc,
@@ -813,84 +812,6 @@ func TestSubscribeMassiveSandboxRegression(t *testing.T) {
 	})
 
 	t.Run("B04_RealMediaInfoBaselineProtectionAndExternalSub", func(t *testing.T) {
-		ctx := context.Background()
-		sb := newSubscribeSandbox(t, func(s *subscribeSandbox) {
-			s.subChecker = func(_ context.Context, rel string) (bool, bool) {
-				return strings.Contains(rel, "extsub"), strings.Contains(rel, "extsub")
-			}
-		})
-		subID, _ := sb.chain.AddSubscribe(ctx, &SubscribeRecord{
-			Name: "真实探头保护剧", Type: domain.MediaTypeTV, Season: 1, TotalEpisode: 2, StartEpisode: 1,
-			BestVersion: true, UpgradeMinDelta: 20, FilterGroups: []string{"default"},
-		}, true, false)
-		relPath := domain.MediaRelPath("TV/Real/S01E01.REMUX.extsub.mkv")
-		if err := sb.db.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-			StorageSlug:  "u115",
-			MediaKey:     "pc-real-b04",
-			MediaRelPath: relPath.String(),
-			ProbeStatus:  "ready",
-			VideoRange:   "DoVi",
-			DVProfile:    "DVP8",
-			Streams: []domain.MediaStream{
-				{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, DVProfile: 8, VideoRange: "DoVi"},
-				{Type: "Audio", Codec: "truehd", Language: "chi", Title: "国语 Atmos"},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		_ = sb.chain.HandleIngestEvent(ctx, TransferCompleteEventPayload{
-			SubscribeID: subID, Season: 1, Episodes: []int{1}, MediaRelPath: relPath,
-		})
-		// 验证真实基线识别到了外挂特效中字，保护已入库 4K REMUX DVP8 + 国语 Atmos + 外挂特效中字
-		enc, l3, usedReal := sb.chain.EvaluateExistingMediaBaseline(ctx, func() *SubscribeRecord {
-			s, _ := sb.repo.GetSubscribe(ctx, subID)
-			return s
-		}(), "default", 1)
-		if !usedReal || l3 < 50 || enc <= 0 {
-			t.Fatalf("应命中真实 MediaInfo + 外挂特效中字基线，实际 usedReal=%v l3=%d enc=%d", usedReal, l3, enc)
-		}
-		// 同样是 4K REMUX 但仅带普通中字无外挂特效 -> 必须被真实基线拦下
-		r, _ := sb.chain.ExecuteSubscribeSearch(ctx, subID, "rss", []indexer.SearchResultItem{
-			mkCand("Real.S01E01.2160p.REMUX.中字", "b04_worse", &domain.ParsedMedia{
-				BeginSeason: ptrInt(1), BeginEpisode: ptrInt(1), ResourcePix: "2160p", ResourceType: "REMUX", SubtitleTags: []string{"中字"},
-			}),
-		})
-		if r.SelectedCount != 0 || r.DeltaInsufficient != 1 {
-			t.Fatalf("真实 MediaInfo + 外挂字幕基线应拦下更差 REMUX，实际 %+v", r)
-		}
-	})
-
-	t.Run("B05_RealMediaInfoUpgradeRecomputesPriority", func(t *testing.T) {
-		ctx := context.Background()
-		sb := newSubscribeSandbox(t)
-		subID, _ := sb.chain.AddSubscribe(ctx, &SubscribeRecord{
-			Name: "探头重算剧", Type: domain.MediaTypeTV, Season: 1, TotalEpisode: 3, StartEpisode: 1,
-			BestVersion: true, FilterGroups: []string{"default"},
-		}, true, false)
-		lowRel := domain.MediaRelPath("TV/Recomp/S01E01.1080p.WEB-DL.mkv")
-		highRel := domain.MediaRelPath("TV/Recomp/S01E01.2160p.REMUX.mkv")
-		_ = sb.db.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-			StorageSlug: "local", MediaKey: "k-low", MediaRelPath: lowRel.String(), ProbeStatus: "ready",
-			Streams: []domain.MediaStream{{Type: "Video", Codec: "h264", Width: 1920, Height: 1080}},
-		})
-		_ = sb.db.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-			StorageSlug: "local", MediaKey: "k-high", MediaRelPath: highRel.String(), ProbeStatus: "ready",
-			VideoRange: "DoVi", DVProfile: "DVP8",
-			Streams: []domain.MediaStream{
-				{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, DVProfile: 8, VideoRange: "DoVi"},
-				{Type: "Subtitle", Codec: "ass", Language: "chi", Title: "特效中字"},
-			},
-		})
-		_ = sb.chain.HandleIngestEvent(ctx, TransferCompleteEventPayload{SubscribeID: subID, Season: 1, Episodes: []int{1}, MediaRelPath: lowRel})
-		s1, _ := sb.repo.GetSubscribe(ctx, subID)
-		_ = sb.chain.HandleIngestEvent(ctx, TransferCompleteEventPayload{SubscribeID: subID, Season: 1, Episodes: []int{1}, MediaRelPath: highRel})
-		s2, _ := sb.repo.GetSubscribe(ctx, subID)
-		if s2.EpisodePriority["1"] <= s1.EpisodePriority["1"] || s2.ExistingRelPaths[1] != highRel.String() {
-			t.Fatalf("洗版后应更新真实优先级与路径: before=%d after=%d rel=%q", s1.EpisodePriority["1"], s2.EpisodePriority["1"], s2.ExistingRelPaths[1])
-		}
-	})
-
-	t.Run("B06_ForceApproveCandidateByIDAndDecisionPersistence", func(t *testing.T) {
 		ctx := context.Background()
 		sb := newSubscribeSandbox(t)
 		subID, _ := sb.chain.AddSubscribe(ctx, &SubscribeRecord{

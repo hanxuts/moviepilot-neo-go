@@ -17,8 +17,20 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
+
+func readTestRespBody(t *testing.T, resp *http.Response) []byte {
+	t.Helper()
+	if resp == nil {
+		t.Fatal("nil response")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	return body
+}
 
 // TestParityP0A_SecretKeyPersistAcrossAppRestarts 验证 D10-01：
 // 无显式 SECRET_KEY / RESOURCE_SECRET_KEY 时，首次 BuildApp 自动持久化 <ConfigDir>/.secret_key (0600)，
@@ -79,11 +91,6 @@ func TestParityP0A_SecretKeyPersistAcrossAppRestarts(t *testing.T) {
 
 	secret1 := app1.Bootstrap.SecretKey
 	resSecret1 := app1.Bootstrap.ResourceSecretKey
-	redirectSig := strm.SignRedirectParams(resSecret1, "u115", "pc_demo_01", "", "fid_demo_01", "Movies/Example (2026)/Example.mkv")
-	if !strm.VerifyRedirectSignature(resSecret1, redirectSig, "u115", "pc_demo_01", "", "fid_demo_01", "Movies/Example (2026)/Example.mkv") {
-		_ = RunDeterministicShutdown(app1.ShutdownStepsFor(nil))
-		t.Fatalf("首次签发的 /redirect 签名自检失败")
-	}
 
 	// 优雅关闭第一次实例，模拟进程重启
 	_ = RunDeterministicShutdown(app1.ShutdownStepsFor(nil))
@@ -118,11 +125,6 @@ func TestParityP0A_SecretKeyPersistAcrossAppRestarts(t *testing.T) {
 	if recCheck.Code != http.StatusOK {
 		t.Fatalf("重启后携带旧 JWT 请求 /api/v1/user/current 期望 200，实际=%d body=%s", recCheck.Code, recCheck.Body.String())
 	}
-	// 首次签发的 /redirect 签名在二次重启后依然通过校验（不 403）
-	if !strm.VerifyRedirectSignature(app2.Bootstrap.ResourceSecretKey, redirectSig, "u115", "pc_demo_01", "", "fid_demo_01", "Movies/Example (2026)/Example.mkv") {
-		t.Fatalf("重启后旧 /redirect 签名验签失败（将导致全站 403）")
-	}
-
 	// 3. 显式 env SECRET_KEY 优先生效
 	const explicitEnvKey = "explicit_env_override_secret_key_p0a_2026"
 	t.Setenv("SECRET_KEY", explicitEnvKey)

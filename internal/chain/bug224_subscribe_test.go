@@ -101,27 +101,24 @@ func (c bug225StaticLibChecker) CheckLibraryPresence(_ context.Context, _ *Subsc
 func TestBug224_DecodeIngestMapPayloadRoundtripAndSubscribeConsumption(t *testing.T) {
 	t.Run("full_payload_json_roundtrip_preserves_episodes_and_all_fields", func(t *testing.T) {
 		orig := TransferCompleteEventPayload{
-			TransferID:    42,
-			SubscribeID:   7,
-			TMDBID:        1396,
-			Title:         "Breaking Bad",
-			Year:          "2008",
-			VoteAverage:   8.9,
-			Category:      "欧美剧",
-			MediaType:     domain.MediaTypeTV,
-			Season:        1,
-			Episodes:      []int{1, 2},
-			VersionID:     "v1",
-			DownloadHash:  "deadbeef0123456789",
-			MediaRelPath:  domain.MediaRelPath("Breaking Bad (2008)/Season 01/S01E01-E02.mkv"),
-			CloudPath:     "/cloud/Breaking Bad/S01E01-E02.mkv",
-			StrmPath:      "/strm/Breaking Bad/S01E01-E02.strm",
-			CloudUploaded: true,
-			Skipped:       false,
-			FileSize:      4096,
-			TotalSize:     8192,
-			ResourceTerm:  "1080p",
-			Image:         "/poster.jpg",
+			TransferID:   42,
+			SubscribeID:  7,
+			TMDBID:       1396,
+			Title:        "Breaking Bad",
+			Year:         "2008",
+			VoteAverage:  8.9,
+			Category:     "欧美剧",
+			MediaType:    domain.MediaTypeTV,
+			Season:       1,
+			Episodes:     []int{1, 2},
+			VersionID:    "v1",
+			DownloadHash: "deadbeef0123456789",
+			MediaRelPath: domain.MediaRelPath("Breaking Bad (2008)/Season 01/S01E01-E02.mkv"),
+			Skipped:      false,
+			FileSize:     4096,
+			TotalSize:    8192,
+			ResourceTerm: "1080p",
+			Image:        "/poster.jpg",
 		}
 		raw, err := json.Marshal(orig)
 		if err != nil {
@@ -142,14 +139,11 @@ func TestBug224_DecodeIngestMapPayloadRoundtripAndSubscribeConsumption(t *testin
 
 	t.Run("mixed_episode_types_json_number_and_strings", func(t *testing.T) {
 		wire := map[string]any{
-			"subscribe_id":   json.Number("9"),
-			"season":         "2",
-			"episodes":       []any{float64(1), json.Number("2"), "3"},
-			"cloud_uploaded": "true",
-			"skipped":        "false",
-			"download_hash":  "abc123",
-			"strm_path":      "/strm/a.strm",
-			"cloud_path":     "/cloud/a.mkv",
+			"subscribe_id":  json.Number("9"),
+			"season":        "2",
+			"episodes":      []any{float64(1), json.Number("2"), "3"},
+			"skipped":       "false",
+			"download_hash": "abc123",
 		}
 		decoded, err := decodeIngestMapPayload(wire)
 		if err != nil {
@@ -158,7 +152,7 @@ func TestBug224_DecodeIngestMapPayloadRoundtripAndSubscribeConsumption(t *testin
 		if decoded.SubscribeID != 9 || decoded.Season != 2 || !reflect.DeepEqual(decoded.Episodes, []int{1, 2, 3}) {
 			t.Fatalf("期望 sub=9 season=2 episodes=[1 2 3]，实际=%+v", decoded)
 		}
-		if !decoded.CloudUploaded || decoded.DownloadHash != "abc123" || decoded.StrmPath != "/strm/a.strm" || decoded.CloudPath != "/cloud/a.mkv" {
+		if decoded.DownloadHash != "abc123" || decoded.Skipped {
 			t.Fatalf("扩展字段未完整解析，实际=%+v", decoded)
 		}
 	})
@@ -169,7 +163,6 @@ func TestBug224_DecodeIngestMapPayloadRoundtripAndSubscribeConsumption(t *testin
 			{"episodes": []any{1.5}},
 			{"episodes": "1,2"},
 			{"subscribe_id": "invalid-id"},
-			{"cloud_uploaded": "not-bool"},
 		}
 		for _, bad := range badCases {
 			if _, err := decodeIngestMapPayload(bad); err == nil {

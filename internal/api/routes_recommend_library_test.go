@@ -159,10 +159,10 @@ func TestRecommendLibrarySourcesWhitelistAndNoPathLeak(t *testing.T) {
 			"library_path":    "/srv/media/DisabledLib",
 		},
 		{
-			"name":            "DownloadOnly",
-			"storage":         "local",
-			"download_path":   "/srv/downloads/temp",
-			"library_path":    "",
+			"name":          "DownloadOnly",
+			"storage":       "local",
+			"download_path": "/srv/downloads/temp",
+			"library_path":  "",
 		},
 	}); err != nil {
 		t.Fatalf("set Directories: %v", err)

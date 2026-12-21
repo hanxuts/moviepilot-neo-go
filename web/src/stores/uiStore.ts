@@ -61,14 +61,12 @@ export const ACCENT_PRESETS: Array<{ hex: string; name: string }> = [
 export type BentoWidgetId =
   | 'opsStatus'
   | 'storage'
-  | 'cloud115'
   | 'mediaStatistic'
   | 'mediaRecommend'
   | 'recentImports'
   | 'airingToday'
   | 'speed'
   | 'scheduler'
-  | 'neowarp'
   | 'weeklyOverview'
   | 'cpu'
   | 'memory'
@@ -93,8 +91,6 @@ export const DEFAULT_BENTO_WIDGETS: BentoWidgetPref[] = [
   { id: 'opsStatus', label: '运行态势', visible: true },
   { id: 'storage', label: '存储空间', visible: true },
   { id: 'mediaStatistic', label: '媒体统计', visible: true },
-  { id: 'cloud115', label: '115 网盘', visible: true },
-  { id: 'neowarp', label: '302 直链反代', visible: true },
   { id: 'recentImports', label: '整理入库记录', visible: true },
   { id: 'airingToday', label: '今日播出 / 追更', visible: true },
   { id: 'scheduler', label: '后台任务', visible: false },

@@ -355,9 +355,6 @@ func MatchRecord(rec domain.LogRecord, params domain.LogQueryParams) bool {
 	if !matchField(rec.Fields, "transfer_id", params.TransferID) {
 		return false
 	}
-	if !matchField(rec.Fields, "pick_code", params.PickCode) {
-		return false
-	}
 	return true
 }
 

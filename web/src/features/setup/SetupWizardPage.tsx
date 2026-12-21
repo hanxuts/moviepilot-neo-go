@@ -97,13 +97,6 @@ interface SetupWizardSummary {
   media_servers?: WizardMediaServerSummary[]
   directories?: WizardDirectorySummary[]
   directory_count?: number
-  neowarp?: {
-    enabled?: boolean
-    listen_port?: number
-    server_type?: string
-    server_name?: string
-    upstream_url?: string
-  }
   filter_profiles?: WizardFilterProfileSummary[]
   active_filter_profile?: string
 }
@@ -141,8 +134,6 @@ interface SetupWizardDraft {
   msType?: string
   msName?: string
   msHost?: string
-  neoWarpEnabled?: boolean
-  neoWarpPort?: string
   filterPreset?: string
 }
 
@@ -151,8 +142,6 @@ interface BaselineSnapshot {
   dlMode: 'keep' | 'edit' | 'skip'
   dirMode: 'keep' | 'edit' | 'skip'
   msMode: 'keep' | 'edit' | 'skip'
-  neoWarpEnabled: boolean
-  neoWarpPort: string
   filterPreset: string
 }
 
@@ -166,14 +155,12 @@ const STEPS = [
   { id: 1, title: '基础与网络', icon: ShieldCheck },
   { id: 2, title: '站点认证', icon: KeyRound },
   { id: 3, title: '下载器与目录', icon: Download },
-  { id: 4, title: '媒体服与反代', icon: Zap },
+  { id: 4, title: '媒体服务器', icon: Zap },
   { id: 5, title: '规则与完成', icon: Sparkles },
 ] as const
 
 const STORAGE_LABELS: Record<string, string> = {
   local: '本地存储',
-  u115: '115 网盘',
-  u139: '中国移动云盘',
 }
 
 function formatStorageLabel(storage: string): string {
@@ -356,8 +343,6 @@ export default function SetupWizardPage() {
     dlMode: 'edit',
     dirMode: 'edit',
     msMode: 'edit',
-    neoWarpEnabled: false,
-    neoWarpPort: '8097',
     filterPreset: '4k_collect',
   })
 
@@ -389,7 +374,7 @@ export default function SetupWizardPage() {
   const [dirLibraryPath, setDirLibraryPath] = useState('')
   const [dirTransferType, setDirTransferType] = useState('link')
 
-  // Step 3 - MediaServer & Neo-Warp
+  // Step 3 - MediaServer
   const [msMode, setMsMode] = useState<'keep' | 'edit' | 'skip'>('edit')
   const [msType, setMsType] = useState('emby')
   const [msName, setMsName] = useState('')
@@ -399,9 +384,6 @@ export default function SetupWizardPage() {
   const [msPassword, setMsPassword] = useState('')
   const [msVerifySSL, setMsVerifySSL] = useState(true)
   const [msProbes, setMsProbes] = useState<Record<string, ProbeState>>({})
-
-  const [neoWarpEnabled, setNeoWarpEnabled] = useState(false)
-  const [neoWarpPort, setNeoWarpPort] = useState('8097')
 
   // Step 4 - Filter Preset
   const [filterPreset, setFilterPreset] = useState('4k_collect')
@@ -460,11 +442,6 @@ export default function SetupWizardPage() {
       const serverDlMode: 'keep' | 'edit' | 'skip' = dls.length > 0 ? 'keep' : 'edit'
       const serverDirMode: 'keep' | 'edit' | 'skip' = dirs.length > 0 ? 'keep' : 'edit'
       const serverMsMode: 'keep' | 'edit' | 'skip' = mss.length > 0 ? 'keep' : 'edit'
-      const serverWarpEnabled = Boolean(summary?.neowarp?.enabled)
-      const serverWarpPort =
-        summary?.neowarp?.listen_port && Number(summary.neowarp.listen_port) > 0
-          ? String(summary.neowarp.listen_port)
-          : '8097'
       const serverPreset = profiles.length > 0 ? 'keep_existing' : '4k_collect'
 
       setInitialProxyHost(serverProxy)
@@ -473,8 +450,6 @@ export default function SetupWizardPage() {
         dlMode: serverDlMode,
         dirMode: serverDirMode,
         msMode: serverMsMode,
-        neoWarpEnabled: serverWarpEnabled,
-        neoWarpPort: serverWarpPort,
         filterPreset: serverPreset,
       })
 
@@ -511,8 +486,6 @@ export default function SetupWizardPage() {
       if (draft?.msName !== undefined) setMsName(draft.msName)
       if (draft?.msHost !== undefined) setMsHost(draft.msHost)
 
-      setNeoWarpEnabled(draft?.neoWarpEnabled !== undefined ? draft.neoWarpEnabled : serverWarpEnabled)
-      setNeoWarpPort(draft?.neoWarpPort !== undefined ? draft.neoWarpPort : serverWarpPort)
       setFilterPreset(
         draft?.filterPreset && (draft.filterPreset !== 'keep_existing' || profiles.length > 0)
           ? draft.filterPreset
@@ -544,8 +517,6 @@ export default function SetupWizardPage() {
         if (draft.msType) setMsType(draft.msType)
         if (draft.msName !== undefined) setMsName(draft.msName)
         if (draft.msHost !== undefined) setMsHost(draft.msHost)
-        if (draft.neoWarpEnabled !== undefined) setNeoWarpEnabled(draft.neoWarpEnabled)
-        if (draft.neoWarpPort !== undefined) setNeoWarpPort(draft.neoWarpPort)
         if (draft.filterPreset && draft.filterPreset !== 'keep_existing') setFilterPreset(draft.filterPreset)
       }
       hydratedRef.current = true
@@ -600,8 +571,6 @@ export default function SetupWizardPage() {
       msName.trim() !== '' ||
       msHost.trim() !== '' ||
       msApiKey.trim() !== '' ||
-      neoWarpEnabled !== baseline.neoWarpEnabled ||
-      neoWarpPort !== baseline.neoWarpPort ||
       filterPreset !== baseline.filterPreset
     )
   }, [
@@ -627,8 +596,6 @@ export default function SetupWizardPage() {
     msName,
     msHost,
     msApiKey,
-    neoWarpEnabled,
-    neoWarpPort,
     filterPreset,
   ])
 
@@ -658,8 +625,6 @@ export default function SetupWizardPage() {
       msType,
       msName,
       msHost,
-      neoWarpEnabled,
-      neoWarpPort,
       filterPreset,
     })
   }, [
@@ -684,8 +649,6 @@ export default function SetupWizardPage() {
     msType,
     msName,
     msHost,
-    neoWarpEnabled,
-    neoWarpPort,
     filterPreset,
   ])
 
@@ -758,12 +721,6 @@ export default function SetupWizardPage() {
             addErr('msHost', 'wizard-ms-host', '服务器地址需为有效的 http:// 或 https:// 地址')
           }
         }
-        if (neoWarpEnabled) {
-          const portNum = Number.parseInt(neoWarpPort.trim(), 10)
-          if (!Number.isFinite(portNum) || String(portNum) !== neoWarpPort.trim() || portNum < 1 || portNum > 65535) {
-            addErr('neoWarpPort', 'wizard-neowarp-port', 'Neo-Warp 反代端口必须在 1–65535 之间')
-          }
-        }
       }
 
       const firstMsg = firstFieldId ? Object.values(errors)[0] : undefined
@@ -787,8 +744,6 @@ export default function SetupWizardPage() {
       msName,
       msHost,
       msApiKey,
-      neoWarpEnabled,
-      neoWarpPort,
     ],
   )
 
@@ -855,9 +810,9 @@ export default function SetupWizardPage() {
       msProbeOk
     const s4Status: 'ok' | 'skipped' | 'error' | 'idle' = s4HasError
       ? 'error'
-      : msMode === 'skip' && !neoWarpEnabled
+      : msMode === 'skip'
         ? 'skipped'
-        : msConfigured || neoWarpEnabled
+        : msConfigured
           ? 'ok'
           : 'idle'
 
@@ -890,7 +845,6 @@ export default function SetupWizardPage() {
     dirLibraryPath,
     msMode,
     msHost,
-    neoWarpEnabled,
     filterPreset,
     visitedFinalStep,
     baseline.filterPreset,
@@ -1083,14 +1037,9 @@ export default function SetupWizardPage() {
 
     setSaving(true)
     try {
-      const portNum = Number.parseInt(neoWarpPort.trim(), 10)
       const payload: Record<string, unknown> = {
         skip: false,
         filter_preset: filterPreset,
-        neowarp: {
-          enabled: neoWarpEnabled,
-          port: Number.isFinite(portNum) && portNum > 0 ? portNum : 8097,
-        },
       }
 
       if (proxyHost.trim() !== initialProxyHost.trim()) {
@@ -1230,11 +1179,6 @@ export default function SetupWizardPage() {
           : msMode === 'skip'
             ? '已跳过'
             : '保留现状',
-      targetStep: 4,
-    },
-    {
-      label: '播放加速',
-      value: neoWarpEnabled ? `开启 (:${neoWarpPort.trim() || '8097'})` : '关闭',
       targetStep: 4,
     },
   ]
@@ -1880,11 +1824,7 @@ export default function SetupWizardPage() {
                             id={`${uid}-dir-storage`}
                             value={dirStorage}
                             onValueChange={setDirStorage}
-                            options={[
-                              { value: 'local', label: '本地存储' },
-                              { value: 'u115', label: '115 网盘' },
-                              { value: 'u139', label: '中国移动云盘' },
-                            ]}
+                            options={[{ value: 'local', label: '本地存储' }]}
                           />
                         </div>
                         <div>
@@ -1915,11 +1855,7 @@ export default function SetupWizardPage() {
                             id={`${uid}-dir-library-storage`}
                             value={dirLibraryStorage}
                             onValueChange={setDirLibraryStorage}
-                            options={[
-                              { value: 'local', label: '本地存储' },
-                              { value: 'u115', label: '115 网盘' },
-                              { value: 'u139', label: '中国移动云盘' },
-                            ]}
+                            options={[{ value: 'local', label: '本地存储' }]}
                           />
                         </div>
                         <div>
@@ -1963,7 +1899,7 @@ export default function SetupWizardPage() {
                 </div>
               )}
 
-              {/* Step 4: 媒体服与 302 反代 */}
+              {/* Step 4: 媒体服务器 */}
               {step === 4 && (
                 <div className="space-y-5">
                   <div className="space-y-3">
@@ -2086,7 +2022,7 @@ export default function SetupWizardPage() {
                             />
                             {msType === 'plex' && (
                               <p className="mt-1 text-xs text-[var(--fg-muted)]">
-                                提示：Plex 仅支持新入库目录刷新，不支持 302 直链播放加速。
+                                提示：Plex 仅支持新入库目录刷新。
                               </p>
                             )}
                           </div>
@@ -2217,56 +2153,6 @@ export default function SetupWizardPage() {
                     )}
                   </div>
 
-                  {/* 播放加速（Neo-Warp 302 直链反代）区块 */}
-                  <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
-                    <h2 className="text-[14px] font-semibold">
-                      播放加速 <span className="font-normal text-[var(--fg-muted)]">（Neo-Warp 302 直链反代）</span>
-                    </h2>
-                    <Well padding="sm" className="flex items-center justify-between gap-3">
-                      <div>
-                        <label htmlFor="wizard-neowarp-switch" className="text-xs font-medium text-[var(--fg-primary)]">
-                          启用播放加速
-                        </label>
-                        <div className="text-xs text-[var(--fg-muted)] mt-0.5">
-                          Emby / Jellyfin / 绿联影视（9443 媒体库服务）播放网盘文件时直接走云端直链，起播更快。推荐：使用 115 / 移动云盘等网盘时开启，纯本地媒体库可关闭。
-                        </div>
-                      </div>
-                      <Switch
-                        id="wizard-neowarp-switch"
-                        checked={neoWarpEnabled}
-                        onCheckedChange={checked => {
-                          setNeoWarpEnabled(checked)
-                          if (!checked) clearFieldError('neoWarpPort')
-                        }}
-                      />
-                    </Well>
-
-                    <Collapsible open={neoWarpEnabled}>
-                      <div className="pt-1">
-                        <Label htmlFor="wizard-neowarp-port">反代监听端口</Label>
-                        <p className="mb-1.5 text-xs text-[var(--fg-muted)]">
-                          播放器改连此端口即可加速，默认 8097，不与 Emby 自身端口相同即可。
-                        </p>
-                        <Input
-                          id="wizard-neowarp-port"
-                          inputMode="numeric"
-                          disabled={!neoWarpEnabled}
-                          aria-invalid={Boolean(fieldErrors.neoWarpPort) || undefined}
-                          value={neoWarpPort}
-                          onChange={e => {
-                            setNeoWarpPort(e.target.value)
-                            clearFieldError('neoWarpPort')
-                          }}
-                          placeholder="8097"
-                          className={cn(
-                            'font-mono w-40',
-                            fieldErrors.neoWarpPort && 'border-[var(--status-err)] focus:border-[var(--status-err)]',
-                          )}
-                        />
-                        <FieldError message={fieldErrors.neoWarpPort} />
-                      </div>
-                    </Collapsible>
-                  </div>
                 </div>
               )}
 

@@ -1030,7 +1030,7 @@ func TestBTPT500SiteAdaptersAndFallbacks(t *testing.T) {
 
 	aniAdp := &anibtAdapter{cli: anibtSrv.Client()}
 	aniSite := &ResolvedSite{
-		Def: SiteDefinition{Name: "Anibt", Domain: "anibt.net", URL: anibtSrv.URL, Public: true},
+		Def:     SiteDefinition{Name: "Anibt", Domain: "anibt.net", URL: anibtSrv.URL, Public: true},
 		Runtime: RuntimeSiteConfig{Name: "Anibt", Domain: "anibt.net", URL: anibtSrv.URL, Public: true},
 	}
 	resAni, err := aniAdp.Search(ctx, aniSite, "葬送的芙莉莲～Beyond", domain.MediaTypeTV, "", 0)
@@ -1501,7 +1501,3 @@ func TestTTGMultilingualSeedingAndTJUPTv2FullAdaptation(t *testing.T) {
 		t.Fatalf("TJUPT Cookie 失效跳转 /v2/login 时 HTMLSpider 必须返回 authFailed=true，实际 authFailed=%v err=%v", expAuthFailed, expSErr)
 	}
 }
-
-
-
-

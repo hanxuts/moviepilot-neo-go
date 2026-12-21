@@ -18,8 +18,8 @@ describe('NeoLog v2 真实 Go 后端 scopes 契约归一化', () => {
           total_buffered: 120,
         },
         {
-          scope: 'mediaproxy',
-          label: 'Neo-Warp 302',
+          scope: 'search',
+          label: '资源聚搜',
           level: 'DEBUG',
           default_level: 'INFO',
           override_until: futureIso,
@@ -46,11 +46,11 @@ describe('NeoLog v2 真实 Go 后端 scopes 契约归一化', () => {
     expect(allScope?.error_count_1h).toBe(2)
     expect(allScope?.warn_count_1h).toBe(5)
 
-    const warpScope = res.scopes.find(s => s.id === 'mediaproxy')
-    expect(warpScope?.level).toBe('DEBUG')
-    expect(warpScope?.warn_count_1h).toBe(3)
-    expect(warpScope?.debug_ttl_until).toBe(futureIso)
-    expect(formatDebugRemaining(warpScope?.debug_ttl_until)).toMatch(/^\d+m$/)
+    const searchScope = res.scopes.find(s => s.id === 'search')
+    expect(searchScope?.level).toBe('DEBUG')
+    expect(searchScope?.warn_count_1h).toBe(3)
+    expect(searchScope?.debug_ttl_until).toBe(futureIso)
+    expect(formatDebugRemaining(searchScope?.debug_ttl_until)).toMatch(/^\d+m$/)
 
     const pluginScope = res.scopes.find(s => s.id === 'plugin:SeedCleaner')
     expect(pluginScope).toBeDefined()

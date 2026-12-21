@@ -178,7 +178,7 @@ func (k *KeyedMutex) RefCount(key string) int {
 	return 0
 }
 
-// PathMutex 严格按 domain.MediaRelPath 互斥（用于整理上传、云端秒移与原子 .strm 写入防重）。
+// PathMutex 严格按 domain.MediaRelPath 互斥（用于本地整理与原子写入防重）。
 type PathMutex struct {
 	km *KeyedMutex
 }

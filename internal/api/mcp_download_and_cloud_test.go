@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/api"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -145,11 +144,11 @@ func TestMCPDownloadAddSiteParamProxySavePathAndHistory(t *testing.T) {
 
 	// 3. 模拟两个 qBittorrent 实例：默认 qb_default 与站点绑定 qb_site
 	var (
-		qbMu             sync.Mutex
-		qbSiteAddCount   int
-		qbSiteSavePath   string
-		qbSiteAddTags    int
-		qbDefaultAddCnt  int
+		qbMu            sync.Mutex
+		qbSiteAddCount  int
+		qbSiteSavePath  string
+		qbSiteAddTags   int
+		qbDefaultAddCnt int
 	)
 	newMockQB := func(isSiteBound bool) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -280,201 +279,5 @@ func TestMCPDownloadAddSiteParamProxySavePathAndHistory(t *testing.T) {
 	}
 	if eventCount.Load() == 0 {
 		t.Fatalf("MCP download_add 推送成功后应广播 EventDownloadAdded 事件")
-	}
-}
-
-func TestMCPCloudAdapterEndToEndOfflineListAndDeleteGuards(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "mcp_cloud.db")
-	database, err := db.Open(ctx, db.Config{Type: "sqlite", SQLitePath: dbPath})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	defer database.Close()
-
-	// 配置 115 媒体库根目录 /Media/Movies（验证 /Media/Movies 与其祖先 /Media 均禁止删除）
-	if err := database.SetConfig(ctx, "Directories", []any{
-		map[string]any{
-			"enabled":         true,
-			"storage":         "local",
-			"download_path":   "/downloads",
-			"library_storage": "u115",
-			"library_path":    "/Media/Movies",
-		},
-	}); err != nil {
-		t.Fatalf("写入 Directories 配置失败: %v", err)
-	}
-
-	var (
-		mu             sync.Mutex
-		lastAddWPPath  string
-		pollCalls      atomic.Int32
-		deletedFileIDs []string
-	)
-	mock115 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/open/offline/get_quota_info":
-			_, _ = w.Write([]byte(`{"state":true,"data":{"count":500,"surplus":498}}`))
-		case "/open/offline/add_task_urls":
-			_ = r.ParseForm()
-			mu.Lock()
-			lastAddWPPath = r.FormValue("wp_path_id")
-			mu.Unlock()
-			_, _ = w.Write([]byte(`{"state":true}`))
-		case "/open/offline/get_task_list":
-			pollCalls.Add(1)
-			_, _ = w.Write([]byte(`{"state":true,"data":{"tasks":[{"info_hash":"0123456789abcdef0123456789abcdef01234567","name":"Sample.Movie","status":2,"percentDone":100,"file_id":"50001"}]}}`))
-		case "/open/folder/get_info":
-			fid := r.URL.Query().Get("file_id")
-			switch fid {
-			case "2001":
-				_, _ = w.Write([]byte(`{"state":true,"data":{"file_id":"2001","file_name":"Movies","file_category":"0","paths":[{"file_id":"0","file_name":"根目录"},{"file_id":"2000","file_name":"Media"}]}}`))
-			case "2000":
-				_, _ = w.Write([]byte(`{"state":true,"data":{"file_id":"2000","file_name":"Media","file_category":"0","paths":[{"file_id":"0","file_name":"根目录"}]}}`))
-			case "3001":
-				_, _ = w.Write([]byte(`{"state":true,"data":{"file_id":"3001","file_name":"clip.mkv","file_category":"1","size_byte":8192,"paths":[{"file_id":"0","file_name":"根目录"},{"file_id":"3000","file_name":"Temp"}]}}`))
-			default:
-				_, _ = w.Write([]byte(`{"state":false,"error":"not found"}`))
-			}
-		case "/open/ufile/files":
-			cid := r.URL.Query().Get("cid")
-			if cid == "3000" {
-				_, _ = w.Write([]byte(`{"state":true,"count":1,"data":[{"fid":"3001","pid":"3000","fn":"clip.mkv","fc":"1","fs":8192,"pc":"pc3001"}]}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"state":true,"count":0,"data":[]}`))
-		case "/open/ufile/delete":
-			_ = r.ParseForm()
-			mu.Lock()
-			deletedFileIDs = append(deletedFileIDs, r.FormValue("file_ids"))
-			mu.Unlock()
-			_, _ = w.Write([]byte(`{"state":true}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer mock115.Close()
-
-	c115 := cloud115.NewClient(cloud115.Config{
-		OpenAPIBaseURL: mock115.URL,
-		OpenAPI:        cloud115.OpenAPICredential{AccessToken: "tok_test_cloud"},
-		OfflineStore:   api.NewDBOfflineTaskStore(database),
-	})
-
-	logMgr, _ := logging.NewManager(logging.Config{})
-	deps := api.Dependencies{
-		DB:       database,
-		Cloud115: c115,
-		Logs:     logMgr,
-	}
-	mcpAuth := mcp.NewAuthenticator(mcp.AuthConfig{
-		APITokenProvider: func() string { return "test-global-token" },
-		Superuser:        "admin",
-	})
-	mcpSrv := mcp.NewServer(mcpAuth, api.NewMCPBackend(deps))
-
-	callTool := func(name string, args map[string]any) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": name, "arguments": args},
-		})
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", bytes.NewReader(body))
-		req.Header.Set("X-API-KEY", "test-global-token")
-		rr := httptest.NewRecorder()
-		mcpSrv.ServeHTTP(rr, req)
-		return rr
-	}
-
-	// 1. cloud_offline_submit 显式透传 wp_path_id 与 target_cid，且重复提交归入 duplicated
-	mag := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample.Movie"
-	rrSub1 := callTool("cloud_offline_submit", map[string]any{
-		"url":        mag,
-		"wp_path_id": "3000",
-		"target_cid": "2001",
-	})
-	if rrSub1.Code != http.StatusOK || !strings.Contains(rrSub1.Body.String(), `"submitted":[{`) {
-		t.Fatalf("首次 cloud_offline_submit 应成功: code=%d body=%s", rrSub1.Code, rrSub1.Body.String())
-	}
-	mu.Lock()
-	gotWP := lastAddWPPath
-	mu.Unlock()
-	if gotWP != "3000" {
-		t.Fatalf("115 AddOfflineTask 必须透传 wp_path_id=3000，实际 %q", gotWP)
-	}
-	rrSub2 := callTool("cloud_offline_submit", map[string]any{"url": mag, "wp_path_id": "3000"})
-	if rrSub2.Code != http.StatusOK || !strings.Contains(rrSub2.Body.String(), `"duplicated":[{`) {
-		t.Fatalf("重复提交应归类到 duplicated: code=%d body=%s", rrSub2.Code, rrSub2.Body.String())
-	}
-
-	// 2. cloud_offline_tasks refresh=true 节流保护（30s 内连续两次仅触发 1 次 PollOfflineTasks）
-	rrPoll1 := callTool("cloud_offline_tasks", map[string]any{"refresh": true, "status": "completed"})
-	if rrPoll1.Code != http.StatusOK || !strings.Contains(rrPoll1.Body.String(), `"refreshed":true`) || !strings.Contains(rrPoll1.Body.String(), `"Sample.Movie"`) {
-		t.Fatalf("首次 refresh=true 应同步远端任务: code=%d body=%s", rrPoll1.Code, rrPoll1.Body.String())
-	}
-	rrPoll2 := callTool("cloud_offline_tasks", map[string]any{"refresh": true})
-	if rrPoll2.Code != http.StatusOK || !strings.Contains(rrPoll2.Body.String(), `"refreshed":false`) {
-		t.Fatalf("30 秒内再次 refresh=true 必须命中节流返回 refreshed=false: code=%d body=%s", rrPoll2.Code, rrPoll2.Body.String())
-	}
-	if pollCalls.Load() != 1 {
-		t.Fatalf("30 秒节流期内 PollOfflineTasks 仅应调用 1 次，实际 %d", pollCalls.Load())
-	}
-
-	// 3. cloud_files_list 列出目录并写入 cloud_file_cache
-	_ = database.UpsertCloudFileCache(ctx, db.CloudFileCacheRecord{
-		StorageSlug: "u115", RemoteFileID: "3000", ParentCID: "0", CloudPath: "/Temp", IsDir: true, UpdatedAt: time.Now(),
-	})
-	rrList := callTool("cloud_files_list", map[string]any{"storage": "u115", "fileid": "3000", "limit": 50})
-	if rrList.Code != http.StatusOK || !strings.Contains(rrList.Body.String(), `"clip.mkv"`) {
-		t.Fatalf("cloud_files_list 查询失败: code=%d body=%s", rrList.Code, rrList.Body.String())
-	}
-
-	// 4. cloud_files_delete 严禁删除配置媒体库根 /Media/Movies（2001）及其祖先目录 /Media（2000）
-	for _, protectedID := range []string{"2001", "2000"} {
-		rrProt := callTool("cloud_files_delete", map[string]any{
-			"storage": "u115", "fileid": protectedID, "allow_dir": true, "dry_run": true,
-		})
-		if !strings.Contains(rrProt.Body.String(), `"isError":true`) && rrProt.Code == http.StatusOK {
-			t.Fatalf("受保护配置媒体库根/祖先目录 fileid=%s 必须拒绝删除，实际 body=%s", protectedID, rrProt.Body.String())
-		}
-	}
-
-	// 5. cloud_files_delete 正常两阶段删除普通文件 /Temp/clip.mkv（3001）并同步清理本地 cloud_file_cache
-	rrPrev := callTool("cloud_files_delete", map[string]any{
-		"storage": "u115", "fileid": "3001", "dry_run": true,
-	})
-	if rrPrev.Code != http.StatusOK || strings.Contains(rrPrev.Body.String(), `"isError":true`) {
-		t.Fatalf("普通文件预览应成功: code=%d body=%s", rrPrev.Code, rrPrev.Body.String())
-	}
-	var prevResp struct {
-		Result struct {
-			StructuredContent struct {
-				ConfirmToken string `json:"confirm_token"`
-				Path         string `json:"path"`
-			} `json:"structuredContent"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(rrPrev.Body.Bytes(), &prevResp); err != nil || prevResp.Result.StructuredContent.ConfirmToken == "" {
-		t.Fatalf("解析预览 confirm_token 失败: err=%v body=%s", err, rrPrev.Body.String())
-	}
-	rrDel := callTool("cloud_files_delete", map[string]any{
-		"storage":       "u115",
-		"fileid":        "3001",
-		"path":          prevResp.Result.StructuredContent.Path,
-		"dry_run":       false,
-		"confirm_token": prevResp.Result.StructuredContent.ConfirmToken,
-	})
-	if rrDel.Code != http.StatusOK || strings.Contains(rrDel.Body.String(), `"isError":true`) {
-		t.Fatalf("二阶段执行删除失败: code=%d body=%s", rrDel.Code, rrDel.Body.String())
-	}
-	mu.Lock()
-	gotDeleted := append([]string(nil), deletedFileIDs...)
-	mu.Unlock()
-	if len(gotDeleted) != 1 || gotDeleted[0] != "3001" {
-		t.Fatalf("期望 115 删除 fileid=3001，实际 %v", gotDeleted)
-	}
-	if cachedAfter, _ := database.GetCloudFileCacheByID(ctx, "u115", "3001"); cachedAfter != nil {
-		t.Fatalf("删除 115 文件后必须同步清理本地 cloud_file_cache，实际仍存在: %+v", cachedAfter)
 	}
 }

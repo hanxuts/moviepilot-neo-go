@@ -3,14 +3,14 @@ import { SETTINGS_DOMAINS, SETTINGS_MODULES, searchSettingsModules } from '@/fea
 import { LEGACY_REDIRECTS } from '@/app/router'
 import { PWA_NAVIGATE_FALLBACK_DENYLIST, isNetworkOnlyRequest } from '@/app/pwaDenylist'
 
-describe('五域十五模块设置中心、旧路由重定向与 PWA 安全隔离', () => {
-  it('严格包含 5 大业务域 × 15 个高内聚设置模块', () => {
-    expect(SETTINGS_DOMAINS).toHaveLength(5)
-    expect(SETTINGS_MODULES).toHaveLength(15)
+describe('四域十一个模块设置中心、旧路由重定向与 PWA 安全隔离', () => {
+  it('严格包含 4 大业务域与 11 个高内聚设置模块', () => {
+    expect(SETTINGS_DOMAINS).toHaveLength(4)
+    expect(SETTINGS_MODULES).toHaveLength(11)
   })
 
   it('设置即时搜索支持中文、拼音与 Env 键名定位', () => {
-    expect(searchSettingsModules('预热').some(m => m.id === 'neowarp-preheat')).toBe(true)
+    expect(searchSettingsModules('存储').some(m => m.id === 'storage-instances')).toBe(true)
     expect(searchSettingsModules('tslm').some(m => m.id === 'tslm-gateway')).toBe(true)
     expect(searchSettingsModules('COOKIECLOUD_HOST').some(m => m.id === 'site-auth')).toBe(true)
     expect(searchSettingsModules('category.yaml').some(m => m.id === 'metadata-category')).toBe(true)

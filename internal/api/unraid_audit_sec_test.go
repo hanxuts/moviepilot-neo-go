@@ -21,7 +21,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/notify"
 )
 
@@ -77,10 +76,6 @@ func newAuditSecServer(t *testing.T, apiToken string, rawLegacyEnv map[string]st
 		t.Fatal(err)
 	}
 
-	webhookProc := &mediaserver.WebhookProcessor{
-		Publisher: bus,
-	}
-
 	srv := api.NewServer(api.Dependencies{
 		Config:          cfgMgr,
 		DB:              database,
@@ -88,7 +83,6 @@ func newAuditSecServer(t *testing.T, apiToken string, rawLegacyEnv map[string]st
 		Cache:           cache.NewShardedLRU(128, 4),
 		Bus:             bus,
 		Auth:            authSvc,
-		WebhookProc:     webhookProc,
 		TelegramClient:  tgCli,
 		TelegramHandler: tgHandler,
 	})
@@ -399,4 +393,3 @@ func TestBuildImageProxyCandidatesDoubanFallback(t *testing.T) {
 		t.Fatalf("非豆瓣域名不应改写: %v", tmdb)
 	}
 }
-

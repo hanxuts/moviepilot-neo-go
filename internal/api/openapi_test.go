@@ -23,7 +23,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/mcp"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
 
 type openAPITestEnv struct {
@@ -132,7 +131,6 @@ func newOpenAPITestEnv(t *testing.T, withOptionalHandlers bool) *openAPITestEnv 
 	}
 	if withOptionalHandlers {
 		deps.MCPServer = mcp.NewServer(nil, nil)
-		deps.RedirectHandler = strm.NewRedirectHandler(nil, nil, nil, resSecret)
 	}
 
 	srv := NewServer(deps)
@@ -185,7 +183,7 @@ func TestOpenAPIRouteDriftGuard(t *testing.T) {
 	for _, withOpt := range []bool{false, true} {
 		name := "core"
 		if withOpt {
-			name = "with_mcp_and_redirect"
+			name = "with_mcp"
 		}
 		t.Run(name, func(t *testing.T) {
 			env := newOpenAPITestEnv(t, withOpt)
@@ -255,12 +253,11 @@ func TestOpenAPIRouteDriftGuard(t *testing.T) {
 
 			// 3. 确认可选挂载路由按实际实例状态精准同步（绝不产生幽灵）
 			_, hasMCP := rawPaths["/api/v1/mcp"]
-			_, hasRedirect := rawPaths["/redirect"]
-			if withOpt && (!hasMCP || !hasRedirect) {
-				t.Errorf("启用 MCP/Redirect 后应自动收录，实际 hasMCP=%v hasRedirect=%v", hasMCP, hasRedirect)
+			if withOpt && !hasMCP {
+				t.Errorf("启用 MCP 后应自动收录 /api/v1/mcp")
 			}
-			if !withOpt && (hasMCP || hasRedirect) {
-				t.Errorf("未启用 MCP/Redirect 时不应出现幽灵路径，实际 hasMCP=%v hasRedirect=%v", hasMCP, hasRedirect)
+			if !withOpt && hasMCP {
+				t.Errorf("未启用 MCP 时不应出现幽灵路径 /api/v1/mcp")
 			}
 		})
 	}
@@ -545,7 +542,7 @@ func TestOpenAPIAuthLevelMatchesRuntimeBehavior(t *testing.T) {
 			method:      http.MethodPost,
 			specPath:    "/api/v1/storage/delete",
 			reqPath:     "/api/v1/storage/delete",
-			body:        `{"storage":"u115"}`, // 缺 path 参数，鉴权通过后应落入 400 而非 401/403
+			body:        `{"storage":"local"}`, // 缺 path 参数，鉴权通过后应落入 400 而非 401/403
 			wantLevel:   string(authLevelAdminOrAPIKey),
 			wantSchemes: []string{"BearerAuth", "ApiKeyHeader", "ApiKeyQuery"},
 			expect:      authExpect{anonPass: false, userPass: false, apiKeyPass: true, adminPass: true},
@@ -726,7 +723,7 @@ func TestOpenAPICoreEndpointSchemas(t *testing.T) {
 		path       string
 		wantFields []string
 	}{
-		{http.MethodPost, "/api/v1/storage/list", []string{"storage", "path", "fileid"}},
+		{http.MethodPost, "/api/v1/storage/list", []string{"storage", "path"}},
 		{http.MethodPost, "/api/v1/storage/mkdir", []string{"storage", "path", "name"}},
 		{http.MethodPost, "/api/v1/storage/delete", []string{"storage", "path", "items", "only_empty_dir"}},
 		{http.MethodPost, "/api/v1/storage/rename", []string{"storage", "path", "new_name", "recursive"}},

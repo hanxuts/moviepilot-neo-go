@@ -32,39 +32,39 @@ func TestNeoLogV2CoreCapabilities(t *testing.T) {
 	}
 	defer mgr.Close(context.Background())
 
-	// 1. 验证 13 核心板块数量与全局摘要镜像规则（metadata 仅 WARN/ERROR 进 all；mediaproxy 与其他业务板块 INFO/WARN/ERROR 均进 all）
+	// 1. 验证 11 核心板块数量与全局摘要镜像规则（metadata 仅 WARN/ERROR 进 all；其他业务板块 INFO/WARN/ERROR 均进 all）
 	statuses := mgr.ScopesStatus()
-	if len(statuses) != 13 {
-		t.Fatalf("核心板块必须精确为 13 个，实际=%d", len(statuses))
+	if len(statuses) != 11 {
+		t.Fatalf("核心板块必须精确为 11 个，实际=%d", len(statuses))
 	}
 
-	mpLog := mgr.Logger(domain.ScopeMediaProxy)
+	wfLog := mgr.Logger(domain.ScopeWorkflow)
 	metaLog := mgr.Logger(domain.ScopeMetadata)
 	subLog := mgr.Logger(domain.ScopeSubscribe)
 
 	ctx := logging.WithTraceID(context.Background(), "trace-abc-001")
 	ctx = logging.WithSpanStart(ctx, time.Now().Add(-25*time.Millisecond))
 
-	mpLog.InfoContext(ctx, "302 direct url issued", "pick_code", "pk999")
+	wfLog.InfoContext(ctx, "workflow node started", "pick_code", "pk999")
 	metaLog.InfoContext(ctx, "tmdb cache hit", "site", "tmdb")
-	mpLog.WarnContext(ctx, "115 downurl slow", "pick_code", "pk999")
+	wfLog.WarnContext(ctx, "workflow node retried", "pick_code", "pk999")
 	subLog.InfoContext(ctx, "订阅命中新种", "sub_id", 7, "site", "mteam")
 
 	allRes, err := mgr.Query(domain.LogQueryParams{Scope: domain.ScopeAll, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundMediaProxyInfo := false
+	foundWorkflowInfo := false
 	for _, rec := range allRes.Items {
 		if rec.Scope == domain.ScopeMetadata && rec.Level == "INFO" {
 			t.Fatalf("高频元数据板块 %s 的 INFO 日志不应进入 all 板块: %+v", rec.Scope, rec)
 		}
-		if rec.Scope == domain.ScopeMediaProxy && rec.Level == "INFO" && rec.Message == "302 direct url issued" {
-			foundMediaProxyInfo = true
+		if rec.Scope == domain.ScopeWorkflow && rec.Level == "INFO" && rec.Message == "workflow node started" {
+			foundWorkflowInfo = true
 		}
 	}
-	if !foundMediaProxyInfo {
-		t.Fatalf("mediaproxy 的 INFO 日志应正常镜像进 all 板块: %+v", allRes.Items)
+	if !foundWorkflowInfo {
+		t.Fatalf("workflow 的 INFO 日志应正常镜像进 all 板块: %+v", allRes.Items)
 	}
 	// 验证 trace_id 跨板块聚合与 span_ms 穿透
 	traceItems := mgr.QueryByTraceID("trace-abc-001", 50)
@@ -76,13 +76,13 @@ func TestNeoLogV2CoreCapabilities(t *testing.T) {
 	}
 
 	// 2. 验证免重启单板块动态调级 + TTL 自动回落
-	c115Log := mgr.Logger(domain.ScopeCloud115)
-	c115Log.Debug("should be dropped before debug override")
-	if _, err := mgr.SetScopeLevel(domain.ScopeCloud115, "DEBUG", 80*time.Millisecond); err != nil {
+	dlLogDbg := mgr.Logger(domain.ScopeDownload)
+	dlLogDbg.Debug("should be dropped before debug override")
+	if _, err := mgr.SetScopeLevel(domain.ScopeDownload, "DEBUG", 80*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	c115Log.Debug("visible during debug ttl")
-	resDbg, _ := mgr.Query(domain.LogQueryParams{Scope: domain.ScopeCloud115, Level: "DEBUG", Limit: 20})
+	dlLogDbg.Debug("visible during debug ttl")
+	resDbg, _ := mgr.Query(domain.LogQueryParams{Scope: domain.ScopeDownload, Level: "DEBUG", Limit: 20})
 	foundVisible := false
 	for _, r := range resDbg.Items {
 		if strings.Contains(r.Message, "visible during debug ttl") {
@@ -96,7 +96,7 @@ func TestNeoLogV2CoreCapabilities(t *testing.T) {
 		t.Fatalf("动态开启 DEBUG 后应可见 DEBUG 日志")
 	}
 	time.Sleep(110 * time.Millisecond)
-	effLvl, _ := mgr.EffectiveLevel(domain.ScopeCloud115)
+	effLvl, _ := mgr.EffectiveLevel(domain.ScopeDownload)
 	if effLvl.String() != "INFO" {
 		t.Fatalf("TTL 到期后应自动回落为 INFO，实际=%s", effLvl.String())
 	}
@@ -457,7 +457,7 @@ func TestAckScopeClearsRedDotWhilePreservingLogsAndPersisting(t *testing.T) {
 	}
 }
 
-func TestAllScopeMirrorsMediaProxyAndPluginInfo(t *testing.T) {
+func TestAllScopeMirrorsPluginInfo(t *testing.T) {
 	mgr, err := logging.NewManager(logging.Config{
 		LogDir:         t.TempDir(),
 		DefaultLevel:   "INFO",
@@ -471,27 +471,24 @@ func TestAllScopeMirrorsMediaProxyAndPluginInfo(t *testing.T) {
 	defer func() { _ = mgr.Close(context.Background()) }()
 
 	// 为全部待测板块开启临时 DEBUG，确保 DEBUG 仅留本板块而不污染 all
-	for _, sc := range []string{domain.ScopeMediaProxy, domain.ScopePlugin, "plugin:AutoSign", domain.ScopeMetadata, domain.ScopeSubscribe} {
+	for _, sc := range []string{domain.ScopePlugin, "plugin:AutoSign", domain.ScopeMetadata, domain.ScopeSubscribe} {
 		if _, err := mgr.SetScopeLevel(sc, "DEBUG", time.Minute); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	mpLog := mgr.Logger(domain.ScopeMediaProxy)
 	plugHostLog := mgr.Logger(domain.ScopePlugin)
 	plugChildLog := mgr.Logger("plugin:AutoSign")
 	metaLog := mgr.Logger(domain.ScopeMetadata)
 	subLog := mgr.Logger(domain.ScopeSubscribe)
 
 	// 写入 DEBUG（均不应进 all）
-	mpLog.Debug("302 cache hit debug")
 	plugHostLog.Debug("plugin host debug")
 	plugChildLog.Debug("plugin child debug")
 	metaLog.Debug("metadata debug")
 	subLog.Debug("subscribe debug")
 
-	// 写入 INFO（mediaproxy / plugin / plugin:* 应进 all，metadata INFO 不进 all）
-	mpLog.Info("302 upstream redirect signed", "pick_code", "abc123")
+	// 写入 INFO（plugin / plugin:* 应进 all，metadata INFO 不进 all）
 	plugHostLog.Info("plugin worker started")
 	plugChildLog.Info("auto sign completed", "site", "mteam")
 	metaLog.Info("tmdb metadata cached")
@@ -514,7 +511,6 @@ func TestAllScopeMirrorsMediaProxyAndPluginInfo(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"302 upstream redirect signed",
 		"plugin worker started",
 		"auto sign completed",
 		"tmdb api slow",

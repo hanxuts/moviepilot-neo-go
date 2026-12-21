@@ -146,10 +146,8 @@ type pluginLibraryAdapter struct {
 }
 
 type authorizedLibraryRoot struct {
-	Storage    string
-	RootPath   string
-	MediaType  domain.MediaType
-	IsStrmRoot bool
+	RootPath  string
+	MediaType domain.MediaType
 }
 
 type aggregatedLibraryWork struct {
@@ -163,57 +161,33 @@ func buildAuthorizedLibraryRoots(dirs []pluginsdk.DirectoryMapping) []authorized
 	if len(dirs) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(dirs)*2)
-	roots := make([]authorizedLibraryRoot, 0, len(dirs)*2)
-	addRoot := func(storage, rawPath string, mt domain.MediaType, isStrm bool) {
-		normPath, ok := normalizeLibraryPath(rawPath)
-		if !ok {
-			return
-		}
-		normStorage := normalizeLibraryStorage(storage)
-		key := normStorage + "\x00" + normPath + "\x00" + strconv.FormatBool(isStrm)
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		roots = append(roots, authorizedLibraryRoot{
-			Storage:    normStorage,
-			RootPath:   normPath,
-			MediaType:  mt,
-			IsStrmRoot: isStrm,
-		})
-	}
+	seen := make(map[string]struct{}, len(dirs))
+	roots := make([]authorizedLibraryRoot, 0, len(dirs))
 	for _, d := range dirs {
-		mt := domain.NormalizeMediaType(d.MediaType)
-		libStorage := strings.TrimSpace(d.LibraryStorage)
-		if libStorage == "" {
-			libStorage = strings.TrimSpace(d.Storage)
+		normPath, ok := normalizeLibraryPath(d.LibraryPath)
+		if !ok {
+			continue
 		}
-		if strings.TrimSpace(d.LibraryPath) != "" {
-			addRoot(libStorage, d.LibraryPath, mt, false)
+		if _, dup := seen[normPath]; dup {
+			continue
 		}
-		if strings.TrimSpace(d.StrmPath) != "" {
-			addRoot("local", d.StrmPath, mt, true)
-		}
+		seen[normPath] = struct{}{}
+		roots = append(roots, authorizedLibraryRoot{
+			RootPath:  normPath,
+			MediaType: domain.NormalizeMediaType(d.MediaType),
+		})
 	}
 	return roots
 }
 
-func matchAuthorizedRoot(roots []authorizedLibraryRoot, storage, rawPath string, wantStrmOnly bool) (authorizedLibraryRoot, string, bool) {
+func matchAuthorizedRoot(roots []authorizedLibraryRoot, rawPath string) (authorizedLibraryRoot, string, bool) {
 	normPath, ok := normalizeLibraryPath(rawPath)
 	if !ok {
 		return authorizedLibraryRoot{}, "", false
 	}
-	normStorage := normalizeLibraryStorage(storage)
 	var best authorizedLibraryRoot
 	bestLen := -1
 	for _, r := range roots {
-		if wantStrmOnly && !r.IsStrmRoot {
-			continue
-		}
-		if r.Storage != normStorage {
-			continue
-		}
 		if !isPathWithinLibraryRoot(normPath, r.RootPath) {
 			continue
 		}
@@ -228,62 +202,15 @@ func matchAuthorizedRoot(roots []authorizedLibraryRoot, storage, rawPath string,
 	return best, normPath, true
 }
 
-func sanitizePluginPickCode(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 128 {
-		return ""
+func resolveAuthorizedTarget(roots []authorizedLibraryRoot, rec db.TransferLibraryFileRecord) (normPath string, dirType domain.MediaType, ok bool) {
+	if !isLocalStorageLabel(rec.DestStorage) || strings.TrimSpace(rec.Dest) == "" {
+		return "", domain.MediaTypeUnknown, false
 	}
-	low := strings.ToLower(s)
-	if strings.Contains(low, "://") || strings.Contains(low, "cookie") || strings.Contains(low, "token=") || strings.ContainsAny(s, " \t\r\n;?") {
-		return ""
+	root, matchedPath, matched := matchAuthorizedRoot(roots, rec.Dest)
+	if !matched {
+		return "", domain.MediaTypeUnknown, false
 	}
-	return s
-}
-
-func resolveAuthorizedTarget(roots []authorizedLibraryRoot, rec db.TransferLibraryFileRecord) (storage, normPath, pickCode string, isStrm bool, dirType domain.MediaType, ok bool) {
-	destStorage := normalizeLibraryStorage(rec.DestStorage)
-	strmStorage := normalizeLibraryStorage(rec.StrmStorageSlug)
-	safePick := sanitizePluginPickCode(rec.PickCode)
-
-	isCloudDest := destStorage != "local"
-	isCloudStrm := rec.StrmStorageSlug != "" && strmStorage != "local"
-
-	// 1. 云盘记录：优先匹配已授权云盘媒体库目录，若未授权云盘目录则回落检查已授权 STRM 目录
-	if isCloudDest || isCloudStrm {
-		cloudStorage := destStorage
-		if !isCloudDest && isCloudStrm {
-			cloudStorage = strmStorage
-		}
-		cloudPath := strings.TrimSpace(rec.CloudPath)
-		if cloudPath == "" {
-			cloudPath = strings.TrimSpace(rec.Dest)
-		}
-		if root, matchedPath, matched := matchAuthorizedRoot(roots, cloudStorage, cloudPath, false); matched {
-			return cloudStorage, matchedPath, safePick, strings.EqualFold(path.Ext(matchedPath), ".strm"), root.MediaType, true
-		}
-		if strings.TrimSpace(rec.StrmPath) != "" {
-			if root, matchedStrm, matched := matchAuthorizedRoot(roots, "local", rec.StrmPath, true); matched {
-				return "local", matchedStrm, safePick, true, root.MediaType, true
-			}
-		}
-		return "", "", "", false, domain.MediaTypeUnknown, false
-	}
-
-	// 2. 本地记录：严格检查 dest 落在本地授权目录或 STRM 目录内
-	if strings.TrimSpace(rec.Dest) != "" {
-		destIsStrm := strings.EqualFold(path.Ext(strings.TrimSpace(rec.Dest)), ".strm")
-		if root, matchedPath, matched := matchAuthorizedRoot(roots, "local", rec.Dest, false); matched {
-			if destIsStrm || !root.IsStrmRoot {
-				return "local", matchedPath, safePick, destIsStrm, root.MediaType, true
-			}
-		}
-	}
-	if strings.TrimSpace(rec.StrmPath) != "" {
-		if root, matchedStrm, matched := matchAuthorizedRoot(roots, "local", rec.StrmPath, true); matched {
-			return "local", matchedStrm, safePick, true, root.MediaType, true
-		}
-	}
-	return "", "", "", false, domain.MediaTypeUnknown, false
+	return matchedPath, root.MediaType, true
 }
 
 func buildStableLibraryMediaID(typeKey string, tmdbID int, title, year string) string {
@@ -298,8 +225,8 @@ func buildStableLibraryMediaID(typeKey string, tmdbID int, title, year string) s
 	return fmt.Sprintf("work:%s:%s", typeKey, hex.EncodeToString(sum[:8]))
 }
 
-func buildStableLibraryFileID(storage, normPath string) string {
-	sum := sha256.Sum256([]byte(normalizeLibraryStorage(storage) + "\x00" + normPath))
+func buildStableLibraryFileID(normPath string) string {
+	sum := sha256.Sum256([]byte("local\x00" + normPath))
 	return "file:" + hex.EncodeToString(sum[:8])
 }
 
@@ -421,7 +348,7 @@ func (a *pluginLibraryAdapter) buildAuthorizedWorks(ctx context.Context, allowed
 	byTitle := make(map[string]*aggregatedLibraryWork)
 
 	for _, tr := range transfers {
-		storage, normPath, pickCode, isStrm, dirType, allowed := resolveAuthorizedTarget(roots, tr)
+		normPath, dirType, allowed := resolveAuthorizedTarget(roots, tr)
 		if !allowed {
 			continue
 		}
@@ -508,18 +435,16 @@ func (a *pluginLibraryAdapter) buildAuthorizedWorks(ctx context.Context, allowed
 			}
 		}
 
-		targetKey := storage + "\x00" + normPath
+		targetKey := "local\x00" + normPath
 		targetItem := pluginsdk.LibraryTargetItem{
-			FileID:     buildStableLibraryFileID(storage, normPath),
-			Storage:    storage,
+			FileID:     buildStableLibraryFileID(normPath),
+			Storage:    "local",
 			Path:       normPath,
-			PickCode:   pickCode,
 			FileName:   path.Base(normPath),
 			Size:       tr.Size,
 			Season:     seasonPtr,
 			Episode:    epPtr,
 			TransferID: tr.ID,
-			IsSTRM:     isStrm,
 			UpdatedAt:  strings.TrimSpace(tr.Date),
 		}
 		if prev, exists := work.targetsByKey[targetKey]; !exists ||

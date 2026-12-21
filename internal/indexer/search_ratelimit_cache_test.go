@@ -15,7 +15,7 @@ type countingStubSpider struct {
 	fn     func(call int32, kw string) SpiderResult
 }
 
-func (s *countingStubSpider) Name() string { return s.schema }
+func (s *countingStubSpider) Name() string  { return s.schema }
 func (s *countingStubSpider) PageSize() int { return 50 }
 func (s *countingStubSpider) Match(site *ResolvedSite) bool {
 	return site != nil && site.Def.Schema == s.schema

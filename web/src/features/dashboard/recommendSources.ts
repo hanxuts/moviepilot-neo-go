@@ -396,8 +396,6 @@ function normalizeLibraryFallbackType(raw?: string): '电影' | '电视剧' | un
 
 function formatLibraryStorageShort(storage?: string): string {
   const s = (storage || '').trim().toLowerCase()
-  if (s === 'u115' || s === '115') return '115'
-  if (s === 'u139' || s === '139' || s === '139yun' || s === 'cloud139') return '移动云盘'
   if (!s || s === 'local' || s === '本地') return '本地'
   return storage?.trim() || ''
 }

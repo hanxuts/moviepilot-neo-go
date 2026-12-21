@@ -132,7 +132,7 @@ func TestTelegramGateway404CircuitBreakerAndBidirectionalInteraction(t *testing.
 	msgID, err := tg.Send(ctx, domain.NotificationMessage{
 		Title:   "测试卡片",
 		Text:    "站点：演示站\n大小：1.2 GB\n错误：模拟详情",
-		Buttons: BuildDeleteConfirmButtons("emby-42"),
+		Buttons: BuildRequestApprovalButtons("emby-42"),
 	})
 	if err != nil || msgID != "1001" {
 		t.Fatalf("TG 降级发送失败: id=%q err=%v", msgID, err)
@@ -154,7 +154,7 @@ func TestTelegramGateway404CircuitBreakerAndBidirectionalInteraction(t *testing.
 	}
 	mu.Unlock()
 
-	// 验证磁力 / ed2k / 115 / 115cdn / anxia 链接自动识别触发入库回调
+	// 验证磁力 / ed2k 链接自动识别触发入库回调
 	var gotIngest IngestEvent
 	rawMsgUpdate, _ := json.Marshal(TelegramUpdate{
 		UpdateID: 1,
@@ -164,27 +164,13 @@ func TestTelegramGateway404CircuitBreakerAndBidirectionalInteraction(t *testing.
 			Chat:      TelegramChat{ID: 999001},
 			Text: "请帮我入库：\n" +
 				"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\n" +
-				"ed2k://|file|Movie.mkv|123456|ABCDEF0123456789ABCDEF0123456789|/\n" +
-				"https://115.com/s/sw3a1b2c3d4?password=ab12\n" +
-				"https://115cdn.com/s/sw9z8y7x6w5 访问码：cd34\n" +
-				"https://anxia.com/s/sw555666777?password=ef56",
+				"ed2k://|file|Movie.mkv|123456|ABCDEF0123456789ABCDEF0123456789|/",
 		},
 	})
 	handler := TelegramInteractionHandler{
 		OnIngestLink: func(_ context.Context, ev IngestEvent) error {
 			gotIngest = ev
 			return nil
-		},
-		OnDeleteConfirm: func(_ context.Context, ev DeleteConfirmEvent) (*CallbackResponse, error) {
-			if ev.ItemID != "emby-42" || !ev.Confirmed {
-				t.Errorf("删片确认回调参数异常: %+v", ev)
-			}
-			return &CallbackResponse{
-				ToastText:    "已删除",
-				UpdateCard:   true,
-				UpdatedTitle: "删片已完成",
-				UpdatedText:  "条目 emby-42 已被确认删除。",
-			}, nil
 		},
 		OnRequestApproval: func(_ context.Context, ev RequestApprovalEvent) (*CallbackResponse, error) {
 			if ev.RequestID != "req-99" || !ev.Approved {
@@ -202,21 +188,12 @@ func TestTelegramGateway404CircuitBreakerAndBidirectionalInteraction(t *testing.
 	if err := tg.HandleWebhookUpdate(ctx, rawMsgUpdate, "wh-secret", handler); err != nil {
 		t.Fatalf("处理入库消息 Update 失败: %v", err)
 	}
-	if len(gotIngest.Links) != 5 {
-		t.Fatalf("期望识别 5 条入库链接 (magnet+ed2k+3个115域名)，实际=%d (%+v)", len(gotIngest.Links), gotIngest.Links)
-	}
-	shareCodes := map[string]string{}
-	for _, l := range gotIngest.Links {
-		if l.Kind == "share115" {
-			shareCodes[l.ShareCode] = l.ReceiveCode
-		}
-	}
-	if shareCodes["sw3a1b2c3d4"] != "ab12" || shareCodes["sw9z8y7x6w5"] != "cd34" || shareCodes["sw555666777"] != "ef56" {
-		t.Fatalf("115 分享码/访问码解析不完整: %+v", shareCodes)
+	if len(gotIngest.Links) != 2 {
+		t.Fatalf("期望识别 2 条入库链接 (magnet+ed2k)，实际=%d (%+v)", len(gotIngest.Links), gotIngest.Links)
 	}
 
-	// 验证删片二次确认与求片审批 inline callback 并自动原地 Edit 更新卡片与按钮状态
-	for _, cbData := range []string{"del:confirm:emby-42", "req:approve:req-99"} {
+	// 验证求片审批 inline callback 并自动原地 Edit 更新卡片与按钮状态
+	for _, cbData := range []string{"req:approve:req-99"} {
 		cbBytes, _ := json.Marshal(TelegramUpdate{
 			UpdateID: 2,
 			CallbackQuery: &TelegramCallbackQuery{
@@ -231,8 +208,8 @@ func TestTelegramGateway404CircuitBreakerAndBidirectionalInteraction(t *testing.
 		}
 	}
 	mu.Lock()
-	if answerCalls != 2 || editCalls != 2 {
-		t.Fatalf("期望 answerCalls=2 editCalls=2，实际 answer=%d edit=%d", answerCalls, editCalls)
+	if answerCalls != 1 || editCalls != 1 {
+		t.Fatalf("期望 answerCalls=1 editCalls=1，实际 answer=%d edit=%d", answerCalls, editCalls)
 	}
 	if txt, _ := lastEditBody["text"].(string); !strings.Contains(txt, "求片已批准") {
 		t.Fatalf("原地 Edit 未更新卡片正文: %+v", lastEditBody)

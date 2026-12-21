@@ -222,16 +222,16 @@ type mockPluginRuntime struct {
 	token  string
 }
 
-func (m *mockPluginRuntime) Kind() string                  { return "mock" }
-func (m *mockPluginRuntime) PID() int                      { return 0 }
-func (m *mockPluginRuntime) PGID() int                     { return 0 }
-func (m *mockPluginRuntime) Client() *http.Client          { return m.client }
-func (m *mockPluginRuntime) Transport() http.RoundTripper  { return m.client.Transport }
-func (m *mockPluginRuntime) SocketPath() string            { return "" }
-func (m *mockPluginRuntime) Token() string                 { return m.token }
+func (m *mockPluginRuntime) Kind() string                                    { return "mock" }
+func (m *mockPluginRuntime) PID() int                                        { return 0 }
+func (m *mockPluginRuntime) PGID() int                                       { return 0 }
+func (m *mockPluginRuntime) Client() *http.Client                            { return m.client }
+func (m *mockPluginRuntime) Transport() http.RoundTripper                    { return m.client.Transport }
+func (m *mockPluginRuntime) SocketPath() string                              { return "" }
+func (m *mockPluginRuntime) Token() string                                   { return m.token }
 func (m *mockPluginRuntime) Stop(context.Context, time.Duration, chan error) {}
-func (m *mockPluginRuntime) Kill()                         {}
-func (m *mockPluginRuntime) CloseStdin()                   {}
+func (m *mockPluginRuntime) Kill()                                           {}
+func (m *mockPluginRuntime) CloseStdin()                                     {}
 
 type rewriteHostTransport struct {
 	target string

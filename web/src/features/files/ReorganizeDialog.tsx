@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Cloud,
   Copy,
   Eye,
   FileVideo,
@@ -147,7 +146,6 @@ const TRANSFER_TYPE_OPTIONS = [
   { value: 'link', label: '硬链接' },
   { value: 'rclone_copy', label: 'Rclone 复制' },
   { value: 'rclone_move', label: 'Rclone 移动' },
-  { value: 'strm', label: '生成 STRM' },
 ]
 
 function normalizeTransferType(raw?: string): string {
@@ -174,8 +172,6 @@ function normalizeTransferType(raw?: string): string {
       return 'rclone_copy'
     case 'rclone_move':
       return 'rclone_move'
-    case 'strm':
-      return 'strm'
     default:
       return ''
   }
@@ -322,8 +318,6 @@ function formatStorageDisplayName(slug?: string): string {
   const k = (slug || '').trim().toLowerCase()
   if (!k) return '自动存储'
   if (k === 'local') return '本地存储'
-  if (k === 'u115' || k === '115') return '115 网盘'
-  if (k === 'u139' || k === '139' || k === '139yun') return '中国移动云盘'
   if (k === 'alipan') return '阿里云盘'
   if (k === 'openlist') return 'OpenList'
   if (k === 'alist') return 'Alist'
@@ -337,7 +331,7 @@ const EMPTY_HISTORY_ITEMS: ReorganizeHistorySeed[] = []
 
 /**
  * 通用全功能手动整理与重新整理弹窗（文件管理 & 整理历史共用）：
- * - 左侧配置：目标存储、目标目录（支持真实本地/115 目录树选择与配置目录联想）、整理方式、
+ * - 左侧配置：目标存储、目标目录（支持真实本地目录树选择与配置目录联想）、整理方式、
  *   媒体类型、4 大数据源 + MediaIdSelector 搜索 ID、剧集组自动加载与选择、季号/集数/偏移/格式、
  *   Part/最小体积、按类型/二级分类/刮削/从历史读取开关；
  * - 右侧分栏：分层式实时重命名预览（媒体身份头 + 源文件路径 → 整理策略流 → 目标目录层级链 + 独立高亮规范文件名），
@@ -403,14 +397,13 @@ export function ReorganizeDialog({
   const firstHistory = historyItems[0]
   const isBatchHistory = isFromHistory && historyItems.length > 1
 
-  // 表单字段（默认「自动（按系统目录规则）」，避免硬编码移动或特定云盘导致保种误删）
+  // 表单字段（默认「自动（按系统目录规则）」，避免硬编码移动或特定存储导致保种误删）
   const [targetStorage, setTargetStorage] = useState('')
   const [targetPath, setTargetPath] = useState('')
   const [pathPickerOpen, setPathPickerOpen] = useState(false)
   const [dirSuggestOpen, setDirSuggestOpen] = useState(false)
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1)
   const [transferType, setTransferType] = useState('')
-  const [nonRapidStrategy, setNonRapidStrategy] = useState<'' | 'direct' | 'delay_then_upload' | 'rapid_only'>('')
   const [mediaType, setMediaType] = useState<'' | '电影' | '电视剧'>('')
   const [mediaSource, setMediaSource] = useState<MediaDataSource>('themoviedb')
   const [mediaId, setMediaId] = useState('')
@@ -468,7 +461,6 @@ export function ReorganizeDialog({
     setDryRunList(null)
     setDryRunOnlyFailed(false)
     setPosterBroken(false)
-    setNonRapidStrategy('')
     setRemovedIndices([])
     setSampleIndex(0)
     setRightTab('preview')
@@ -572,7 +564,6 @@ export function ReorganizeDialog({
     const byType = new Map<string, string>([
       ['', '自动（按目录规则）'],
       ['local', '本地存储'],
-      ['u115', '115 网盘'],
     ])
     for (const s of storagesQ.data || []) {
       const k = (s.type || '').toLowerCase()
@@ -778,7 +769,6 @@ export function ReorganizeDialog({
         min_filesize: Number.isFinite(parsedMinSize) && parsedMinSize > 0 ? parsedMinSize : 0,
         library_type_folder: folderFlagsTouched ? libraryTypeFolder : undefined,
         library_category_folder: folderFlagsTouched ? libraryCategoryFolder : undefined,
-        non_rapid_strategy: nonRapidStrategy || undefined,
         scrape: scrapeEnabled,
         from_history: fromHistory,
         reorganize: isFromHistory,
@@ -972,20 +962,14 @@ export function ReorganizeDialog({
             <div className="grid grid-cols-1 lg:grid-cols-12 lg:flex-1 lg:min-h-0 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
               {/* ==================== 左栏：严格统一 2 列轴线，高频直出一屏无滚，低频参数按需折叠 ==================== */}
               <div className="lg:col-span-7 px-5 py-4 space-y-4 min-w-0 lg:min-h-0 lg:overflow-y-auto">
-                {/* 组 1：目标存储 / 整理方式 / 目标目录 / 115 策略 */}
+                {/* 组 1：目标存储 / 整理方式 / 目标目录 */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
                   <div>
                     <Label htmlFor={`${idPrefix}-target-storage`}>目标存储</Label>
                     <Select
                       id={`${idPrefix}-target-storage`}
                       value={targetStorage}
-                      onValueChange={v => {
-                        setTargetStorage(v)
-                        // 切换到 115 等云存储时，若原方式是本地专属硬/软链接则平滑切回自动规则，避免非法组合或误删源文件
-                        if ((v === 'u115' || v === 'u139') && (transferType === 'link' || transferType === 'softlink')) {
-                          setTransferType('')
-                        }
-                      }}
+                      onValueChange={setTargetStorage}
                       options={storageSelectOptions}
                     />
                   </div>
@@ -1134,26 +1118,6 @@ export function ReorganizeDialog({
                     </div>
                   </div>
 
-                  {(targetStorage === 'u115' || targetStorage === 'u139') && (firstItem?.storage || 'local') !== targetStorage && (
-                    <div className="sm:col-span-2">
-                      <Label htmlFor={`${idPrefix}-non-rapid`}>
-                        {targetStorage === 'u139' ? '移动云盘秒传未命中方案' : '115 秒传未命中方案'}
-                      </Label>
-                      <Select
-                        id={`${idPrefix}-non-rapid`}
-                        value={nonRapidStrategy}
-                        onValueChange={v =>
-                          setNonRapidStrategy(v as '' | 'direct' | 'delay_then_upload' | 'rapid_only')
-                        }
-                        options={[
-                          { value: '', label: '跟随全局策略（云盘与 STRM → 参数设置）' },
-                          { value: 'direct', label: '未命中立即上传（带实时进度条）' },
-                          { value: 'delay_then_upload', label: '延迟等待并轮询秒传，超时再上传' },
-                          { value: 'rapid_only', label: '仅允许秒传（未命中跳过，不占上行）' },
-                        ]}
-                      />
-                    </div>
-                  )}
                 </div>
 
                 {/* 组 2：媒体识别绑定与季集定位（全 2 列轴线齐平） */}
@@ -1295,7 +1259,7 @@ export function ReorganizeDialog({
                   {isFromHistory && (
                     <label
                       className="flex items-center justify-between gap-2 text-xs text-[var(--fg-secondary)] cursor-pointer"
-                      title="成功后删除旧目标与旧 STRM"
+                      title="成功后删除旧目标"
                     >
                       <span>清理原目标</span>
                       <Switch checked={cleanupOldDest} onCheckedChange={setCleanupOldDest} />
@@ -1746,11 +1710,7 @@ export function ReorganizeDialog({
                             源文件
                           </span>
                           <span className="inline-flex items-center gap-1 mp-text-ui">
-                            {['u115', 'u139'].includes((activeSampleItem?.storage || firstItem?.storage || 'local').toLowerCase()) ? (
-                              <Cloud className="h-3 w-3 text-[var(--accent-text)]" />
-                            ) : (
-                              <HardDrive className="h-3 w-3" />
-                            )}
+                            <HardDrive className="h-3 w-3" />
                             {srcStorageDisplay}
                           </span>
                         </div>
@@ -1952,7 +1912,7 @@ export function ReorganizeDialog({
         </DialogContent>
       </Dialog>
 
-      {/* 目标目录实时树形选择器（本地存储 / 115 网盘通用） */}
+      {/* 目标目录实时树形选择器 */}
       <StoragePathPickerDialog
         open={pathPickerOpen}
         onOpenChange={setPathPickerOpen}
@@ -1964,9 +1924,6 @@ export function ReorganizeDialog({
           setTargetPath(pickedPath)
           if (pickedStorage) {
             setTargetStorage(pickedStorage)
-            if ((pickedStorage === 'u115' || pickedStorage === 'u139') && (transferType === 'link' || transferType === 'softlink')) {
-              setTransferType('')
-            }
           }
         }}
       />

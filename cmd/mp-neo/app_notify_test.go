@@ -167,9 +167,9 @@ func TestBusinessEventsRenderNotificationTemplatesAndRespectSwitches(t *testing.
 
 	// 保存自定义 NotificationTemplates（带 telegram_rich_html）
 	customTemplates := map[string]any{
-		"subscribeAdded": "{'title': '定制订阅 {{ title_year }}', 'text': '类型：{{ type }}', 'telegram_rich_html': '<p><b>🌟 定制Rich订阅 {{ title_year | e }}</b></p>'}",
+		"subscribeAdded":  "{'title': '定制订阅 {{ title_year }}', 'text': '类型：{{ type }}', 'telegram_rich_html': '<p><b>🌟 定制Rich订阅 {{ title_year | e }}</b></p>'}",
 		"organizeSuccess": "{'title': '定制入库 {{ title_year }}', 'text': '已入库', 'telegram_rich_html': '<p><b>🎉 定制Rich入库 {{ title_year | e }} {{ season_episode | e }}</b></p>'}",
-		"downloadAdded": "{'title': '定制下载 {{ title_year }}', 'text': '站点：{{ site_name }}', 'telegram_rich_html': '<p><b>⬇️ 定制Rich下载 {{ title_year | e }}</b></p>'}",
+		"downloadAdded":   "{'title': '定制下载 {{ title_year }}', 'text': '站点：{{ site_name }}', 'telegram_rich_html': '<p><b>⬇️ 定制Rich下载 {{ title_year | e }}</b></p>'}",
 	}
 	tplRes := authReq(http.MethodPost, "/api/v1/system/setting/NotificationTemplates", customTemplates)
 	if tplRes.StatusCode != http.StatusOK {
@@ -359,8 +359,8 @@ func TestMetadataClientsProxyDomainInjectionAndHotReload(t *testing.T) {
 	defer cleanup()
 
 	var (
-		mu       sync.Mutex
-		proxied  []string
+		mu      sync.Mutex
+		proxied []string
 	)
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -445,8 +445,8 @@ type stubWFDownloadDriver struct {
 	alreadyExists bool
 }
 
-func (d *stubWFDownloadDriver) Name() string                      { return "Main" }
-func (d *stubWFDownloadDriver) Type() string                      { return downloader.TypeQBittorrent }
+func (d *stubWFDownloadDriver) Name() string                         { return "Main" }
+func (d *stubWFDownloadDriver) Type() string                         { return downloader.TypeQBittorrent }
 func (d *stubWFDownloadDriver) Ping(context.Context) (string, error) { return "v5.0.0", nil }
 func (d *stubWFDownloadDriver) ListTorrents(context.Context, downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	return nil, nil
@@ -624,4 +624,3 @@ tv:
 		t.Fatalf("期望《火场追凶》命中二级分类「国产剧」，实际=%q", got)
 	}
 }
-

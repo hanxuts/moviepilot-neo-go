@@ -26,15 +26,9 @@ func (d *mockDirectories) ListDirectories(_ context.Context) ([]pluginsdk.Direct
 	return d.dirs, nil
 }
 
-type mockStorage struct {
-	mu          sync.Mutex
-	cloudWrites []pluginhost.StorageWriteFileRequest
-}
+type mockStorage struct{}
 
-func (s *mockStorage) ListFiles(_ context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error) {
-	if storage == "u115" {
-		return []pluginsdk.StorageEntry{{Name: "movie.mkv", Path: dirPath + "/movie.mkv", Storage: "u115", PickCode: "pc123"}}, nil
-	}
+func (s *mockStorage) ListFiles(_ context.Context, dirPath string) ([]pluginsdk.StorageEntry, error) {
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		return nil, err
@@ -42,21 +36,12 @@ func (s *mockStorage) ListFiles(_ context.Context, storage, dirPath string) ([]p
 	out := make([]pluginsdk.StorageEntry, 0, len(entries))
 	for _, e := range entries {
 		fi, _ := e.Info()
-		out = append(out, pluginsdk.StorageEntry{Name: e.Name(), Path: filepath.Join(dirPath, e.Name()), IsDir: e.IsDir(), Size: fi.Size(), Storage: "local"})
+		out = append(out, pluginsdk.StorageEntry{Name: e.Name(), Path: filepath.Join(dirPath, e.Name()), IsDir: e.IsDir(), Size: fi.Size()})
 	}
 	return out, nil
 }
 
 func (s *mockStorage) OpenRead(_ context.Context, req pluginhost.StorageReadRequest) (*pluginhost.StorageReadResult, error) {
-	if req.Storage == "u115" && req.Mode == "url" {
-		return &pluginhost.StorageReadResult{
-			ShortURL: &pluginsdk.StorageReadURLResponse{
-				URL:       "http://127.0.0.1:3001/api/v1/stream/neo-warp?token=ephemeral5m&pc=" + req.PickCode,
-				ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
-				Storage:   "u115",
-			},
-		}, nil
-	}
 	f, err := os.Open(req.Path)
 	if err != nil {
 		return nil, err
@@ -78,12 +63,6 @@ func (s *mockStorage) WriteFile(_ context.Context, req pluginhost.StorageWriteFi
 	data, err := io.ReadAll(content)
 	if err != nil {
 		return nil, err
-	}
-	if req.Target == pluginsdk.StorageWriteTargetCloud {
-		s.mu.Lock()
-		s.cloudWrites = append(s.cloudWrites, req)
-		s.mu.Unlock()
-		return &pluginsdk.StorageWriteResponse{Success: true, Path: req.Path, Target: req.Target, Size: int64(len(data))}, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(req.Path), 0o755); err != nil {
 		return nil, err
@@ -157,12 +136,8 @@ func TestPhaseB_HyruleCapabilitiesEventsCrossPluginRPCAndDeps(t *testing.T) {
 
 	baseTmp := t.TempDir()
 	libRoot := filepath.Join(baseTmp, "media_lib")
-	strmRoot := filepath.Join(baseTmp, "strm_root")
 	outsideRoot := filepath.Join(baseTmp, "outside_secret")
 	if err := os.MkdirAll(filepath.Join(libRoot, "Movies"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(strmRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(outsideRoot, 0o755); err != nil {
@@ -258,37 +233,30 @@ func (h *hyrule) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		var body map[string]any
 		_ = req.DecodeJSON(&body)
 		tStr, _ := body["target"].(string)
-		sStr, _ := body["storage"].(string)
 		pStr, _ := body["path"].(string)
 		cStr, _ := body["content"].(string)
-		res, err := h.host.WriteStorageFile(ctx, tStr, sStr, pStr, []byte(cStr), true)
+		res, err := h.host.WriteStorageFile(ctx, tStr, pStr, []byte(cStr), true)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(res)
 	case "/write-oversize":
 		big := make([]byte, 21*1024*1024)
-		res, err := h.host.WriteStorageFile(ctx, pluginsdk.StorageWriteTargetLibraryLocal, "local", req.Query["path"], big, true)
+		res, err := h.host.WriteStorageFile(ctx, pluginsdk.StorageWriteTargetLibraryLocal, req.Query["path"], big, true)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(res)
 	case "/read-range":
-		resp, err := h.host.ReadStorageStream(ctx, "local", req.Query["path"], "", "bytes=10-19")
+		resp, err := h.host.ReadStorageStream(ctx, req.Query["path"], "bytes=10-19")
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
 		return pluginsdk.OK(map[string]any{"status": resp.StatusCode, "data": string(raw)})
-	case "/read-115-url":
-		res, err := h.host.GetStorageReadURL(ctx, "u115", "/movies/a.mkv", "pc999")
-		if err != nil {
-			return pluginsdk.Fail(err.Error())
-		}
-		return pluginsdk.OK(res)
 	case "/list-dir":
-		entries, err := h.host.ListStorageFiles(ctx, "local", req.Query["path"])
+		entries, err := h.host.ListStorageFiles(ctx, req.Query["path"])
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
@@ -459,7 +427,6 @@ requires:
 	bus := eventbus.New(64)
 	defer bus.Close()
 
-	storageMock := &mockStorage{}
 	refreshMock := &mockRefresh{}
 	histMock := &mockTransferHist{
 		items: []pluginsdk.TransferHistoryEntry{
@@ -474,8 +441,8 @@ requires:
 	}, pluginhost.Capabilities{
 		EventBus:           bus,
 		Events:             bus,
-		Directories:        &mockDirectories{dirs: []pluginsdk.DirectoryMapping{{Name: "主库", Storage: "local", LibraryStorage: "local", LibraryPath: libRoot, StrmPath: strmRoot}}},
-		Storage:            storageMock,
+		Directories:        &mockDirectories{dirs: []pluginsdk.DirectoryMapping{{Name: "主库", LibraryPath: libRoot}}},
+		Storage:            &mockStorage{},
 		MediaRecognize:     mockRecognize{},
 		Metadata:           mockMetadata{},
 		TransferHistory:    histMock,
@@ -534,8 +501,7 @@ requires:
 		{"拒绝通过符号链接逃逸根外", map[string]any{"target": "library_local", "path": filepath.Join(libRoot, "escape_link/escape.srt"), "content": "hi"}, false},
 		{"拒绝非法 target", map[string]any{"target": "host_root", "path": filepath.Join(libRoot, "Movies/a.srt"), "content": "hi"}, false},
 		{"允许合法 .ass 写入 library_local", map[string]any{"target": "library_local", "path": filepath.Join(libRoot, "Movies/sample.zh.ass"), "content": "[Script Info]\nTitle: OK"}, true},
-		{"允许合法 .srt 写入 strm_dir", map[string]any{"target": "strm_dir", "path": filepath.Join(strmRoot, "Show/S01E01.srt"), "content": "1\n00:00:01,000 --> 00:00:02,000\n你好"}, true},
-		{"允许合法 .nfo 写入 cloud", map[string]any{"target": "cloud", "storage": "u115", "path": "/Media/Movies/movie.nfo", "content": "<movie/>"}, true},
+		{"允许合法 .nfo 写入 library_local", map[string]any{"target": "library_local", "path": filepath.Join(libRoot, "Movies/movie.nfo"), "content": "<movie/>"}, true},
 	}
 	for _, tc := range writeCases {
 		raw, _ := json.Marshal(tc.payload)
@@ -552,16 +518,13 @@ requires:
 	if rawAss, err := os.ReadFile(filepath.Join(libRoot, "Movies/sample.zh.ass")); err != nil || !strings.Contains(string(rawAss), "Title: OK") {
 		t.Fatalf("合法字幕未正确落盘: %v", err)
 	}
-	if len(storageMock.cloudWrites) != 1 {
-		t.Fatalf("cloud 写入未路由到 StorageGateway: %d", len(storageMock.cloudWrites))
-	}
 	// 超过 20 MB 写入必须被拒绝（413）
 	_, bigResp, _, err := mgr.InvokeAction(ctx, "HyrulePlug", "/write-oversize", http.MethodPost, nil, map[string]string{"path": filepath.Join(libRoot, "Movies/huge.srt")})
 	if err != nil || strings.Contains(string(bigResp), `"success":true`) || !strings.Contains(string(bigResp), "413") {
 		t.Fatalf("超过 20MB 的 storage:write 必须返回 413 被拦截: err=%v body=%s", err, string(bigResp))
 	}
 
-	// -------- 3. B storage:read Range 206 & 115 短时 URL & storage/list --------
+	// -------- 3. B storage:read Range 206 & storage/list --------
 	_, rngBody, _, err := mgr.InvokeAction(ctx, "HyrulePlug", "/read-range", http.MethodGet, nil, map[string]string{"path": sampleMedia})
 	if err != nil || !strings.Contains(string(rngBody), `"status":206`) || !strings.Contains(string(rngBody), `"data":"ABCDEFGHIJ"`) {
 		t.Fatalf("本地 Range 读取失败: %v %s", err, string(rngBody))
@@ -570,11 +533,6 @@ requires:
 	if strings.Contains(string(outListBody), `"success":true`) {
 		t.Fatalf("媒体库根外 storage/list 必须被拦截: %s", string(outListBody))
 	}
-	_, u115Body, _, err := mgr.InvokeAction(ctx, "HyrulePlug", "/read-115-url", http.MethodGet, nil, nil)
-	if err != nil || !strings.Contains(string(u115Body), "neo-warp") || strings.Contains(strings.ToLower(string(u115Body)), "cookie") {
-		t.Fatalf("115 短时 Range 流 URL 响应异常: %v %s", err, string(u115Body))
-	}
-
 	// -------- 4. B site:read 严禁含任何凭据字段 + recognize + tmdb + mediaserver/refresh --------
 	_, sitesBody, _, err := mgr.InvokeAction(ctx, "HyrulePlug", "/sites-raw", http.MethodGet, nil, nil)
 	if err != nil || !strings.Contains(string(sitesBody), "pta.example.org") {

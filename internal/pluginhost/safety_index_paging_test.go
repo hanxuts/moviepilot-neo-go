@@ -223,11 +223,11 @@ permissions:
 
 	t.Run("小批量正常过滤与向后兼容无分页", func(t *testing.T) {
 		safety.Set([]domain.TransferSafetyItem{
-			{TransferID: 10, DownloadHash: "hash_ok_1", SrcPath: "/downloads/example/1.mkv", DestStorage: "u115", CloudUploaded: true, Status: true},
-			{TransferID: 20, DownloadHash: "hash_ok_2", SrcPath: "/downloads/example/2.mkv", DestStorage: "u139", CloudUploaded: false, Status: true},
-			{TransferID: 30, DownloadHash: "hash_ok_3", SrcPath: "/downloads/example/3.mkv", DestStorage: "local", CloudUploaded: true, CloudPath: "/cloud/example/3.mkv", Status: true},
-			{TransferID: 40, DownloadHash: "hash_bad_status", SrcPath: "/downloads/example/4.mkv", DestStorage: "u115", CloudUploaded: true, Status: false},
-			{TransferID: 50, DownloadHash: "hash_not_cloud", SrcPath: "/downloads/example/5.mkv", DestStorage: "local", CloudUploaded: false, Status: true},
+			{TransferID: 10, DownloadHash: "hash_ok_1", SrcPath: "/downloads/example/1.mkv", DestPath: "/media/example/1.mkv", DestStorage: "local", Status: true},
+			{TransferID: 20, DownloadHash: "hash_ok_2", SrcPath: "/downloads/example/2.mkv", DestPath: "/media/example/2.mkv", DestStorage: "local", Status: true},
+			{TransferID: 30, DownloadHash: "hash_ok_3", SrcPath: "/downloads/example/3.mkv", DestPath: "/media/example/3.mkv", DestStorage: "local", Status: true},
+			{TransferID: 40, DownloadHash: "hash_bad_status", SrcPath: "/downloads/example/4.mkv", DestPath: "/media/example/4.mkv", DestStorage: "local", Status: false},
+			{TransferID: 50, DownloadHash: "hash_ok_4", SrcPath: "/downloads/example/5.mkv", DestPath: "/media/example/5.mkv", DestStorage: "local", Status: true},
 		}, nil)
 
 		status, body, _, err := mgr.InvokeAction(ctx, "SafetyProbe", "/probe/safety-all", http.MethodGet, nil, nil)
@@ -244,13 +244,13 @@ permissions:
 		if err := json.Unmarshal(body, &res); err != nil {
 			t.Fatal(err)
 		}
-		if !res.OK || res.Count != 3 || res.Dup != 0 || res.FirstID != 10 || res.LastID != 30 {
+		if !res.OK || res.Count != 4 || res.Dup != 0 || res.FirstID != 10 || res.LastID != 50 {
 			t.Fatalf("小批量结果异常: %+v", res)
 		}
 
 		// 向后兼容无分页参数
 		status, body, _, err = mgr.InvokeAction(ctx, "SafetyProbe", "/probe/safety-legacy-unpaged", http.MethodGet, nil, nil)
-		if err != nil || status != http.StatusOK || !strings.Contains(string(body), `"count":3`) {
+		if err != nil || status != http.StatusOK || !strings.Contains(string(body), `"count":4`) {
 			t.Fatalf("向后兼容无分页请求失败: status=%d err=%v body=%s", status, err, string(body))
 		}
 	})
@@ -261,15 +261,12 @@ permissions:
 		var encodedBytes int
 		for i := 0; i < totalItems; i++ {
 			item := domain.TransferSafetyItem{
-				TransferID:    int64(i + 1),
-				DownloadHash:  fmt.Sprintf("0123456789abcdef0123456789abcdef%08d", i),
-				SrcPath:       fmt.Sprintf("/downloads/example/series/Season_01/Example.Show.S01E%05d.2160p.WEB-DL.mkv", i),
-				DestPath:      fmt.Sprintf("/media/example/series/Season_01/Example.Show.S01E%05d.2160p.WEB-DL.mkv", i),
-				DestStorage:   "u115",
-				CloudUploaded: true,
-				CloudPath:     fmt.Sprintf("/cloud/example/series/Season_01/Example.Show.S01E%05d.mkv", i),
-				StrmPath:      fmt.Sprintf("/strm/example/series/Season_01/Example.Show.S01E%05d.strm", i),
-				Status:        true,
+				TransferID:   int64(i + 1),
+				DownloadHash: fmt.Sprintf("0123456789abcdef0123456789abcdef%08d", i),
+				SrcPath:      fmt.Sprintf("/downloads/example/series/Season_01/Example.Show.S01E%05d.2160p.WEB-DL.mkv", i),
+				DestPath:     fmt.Sprintf("/media/example/series/Season_01/Example.Show.S01E%05d.2160p.WEB-DL.mkv", i),
+				DestStorage:  "local",
+				Status:       true,
 			}
 			big[i] = item
 			if i == 0 {
@@ -311,12 +308,11 @@ permissions:
 		items := make([]domain.TransferSafetyItem, 30)
 		for i := range items {
 			items[i] = domain.TransferSafetyItem{
-				TransferID:    int64(i + 1),
-				DownloadHash:  fmt.Sprintf("hash_large_%03d", i),
-				SrcPath:       "/downloads/example/" + strings.Repeat("x", 120) + fmt.Sprintf("_%03d.mkv", i),
-				DestStorage:   "u115",
-				CloudUploaded: true,
-				Status:        true,
+				TransferID:   int64(i + 1),
+				DownloadHash: fmt.Sprintf("hash_large_%03d", i),
+				SrcPath:      "/downloads/example/" + strings.Repeat("x", 120) + fmt.Sprintf("_%03d.mkv", i),
+				DestStorage:  "local",
+				Status:       true,
 			}
 		}
 		safety.Set(items, nil)
@@ -344,7 +340,7 @@ permissions:
 		for i := range items {
 			items[i] = domain.TransferSafetyItem{
 				TransferID: int64(i + 1), DownloadHash: fmt.Sprintf("hash_%02d", i),
-				SrcPath: "/downloads/example/item.mkv", DestStorage: "u115", CloudUploaded: true, Status: true,
+				SrcPath: "/downloads/example/item.mkv", DestPath: "/media/example/item.mkv", DestStorage: "local", Status: true,
 			}
 		}
 		safety.Set(items, nil)

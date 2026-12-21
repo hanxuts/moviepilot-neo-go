@@ -1,5 +1,5 @@
 import type React from 'react'
-import { Activity, BookText, Clock, Cloud, Database, FlaskConical, ScanText, Wifi } from 'lucide-react'
+import { Activity, BookText, Clock, Database, FlaskConical, ScanText, Wifi } from 'lucide-react'
 import type { ActiveShortcutModal } from './ShortcutModals'
 
 /**
@@ -75,14 +75,6 @@ export const SHORTCUT_TOOLS: ShortcutTool[] = [
     icon: Activity,
     keywords: ['健康', '系统健康', '自检', '风控', '模块', 'health'],
     action: { kind: 'modal', modal: 'health' },
-  },
-  {
-    id: 'cloud',
-    label: '云盘 STRM',
-    desc: '多云盘（115 / 移动云盘）STRM 生成与 302 播放',
-    icon: Cloud,
-    keywords: ['云盘', '115', '139', 'u139', '移动云盘', 'strm', '302', '网盘'],
-    action: { kind: 'route', to: '/cloud' },
   },
 ]
 

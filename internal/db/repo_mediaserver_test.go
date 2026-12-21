@@ -185,25 +185,25 @@ func TestQueryVerifiedTransferPresenceVariantAndLocalIsolation(t *testing.T) {
 		}
 	}
 
-	// QueryVerifiedTransferPresence：含在盘本地 E01/E07(.strm) 与云端正片 E04，排除衍生变体 E02/E05/E06、已删本地 E03 及失败 E08
+	// QueryVerifiedTransferPresence：仅包含在盘本地目标 E01/E07(.strm)，排除非本地存储、衍生变体 E02/E05/E06、已删本地 E03 及失败 E08
 	allPres, err := d.QueryVerifiedTransferPresence(ctx, domain.MediaTypeTV, 700101)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(allPres.SeasonEpisodes[1], []int{1, 4, 7}) {
-		t.Fatalf("QueryVerifiedTransferPresence 期望 [1 4 7]，实际=%v", allPres.SeasonEpisodes[1])
+	if !reflect.DeepEqual(allPres.SeasonEpisodes[1], []int{1, 7}) {
+		t.Fatalf("QueryVerifiedTransferPresence 期望 [1 7]，实际=%v", allPres.SeasonEpisodes[1])
 	}
 
-	// QueryVerifiedLocalTransferPresence：仅含在盘本地实体正片 E01，排除云端 E04/E05、孤立 .strm E07、衍生变体 E02/E06、已删本地 E03 及失败 E08
+	// QueryVerifiedLocalTransferPresence：同样仅信任磁盘上存在的本地目标
 	localPres, err := d.QueryVerifiedLocalTransferPresence(ctx, domain.MediaTypeTV, 700101)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(localPres.SeasonEpisodes[1], []int{1}) {
-		t.Fatalf("QueryVerifiedLocalTransferPresence 期望 [1]，实际=%v", localPres.SeasonEpisodes[1])
+	if !reflect.DeepEqual(localPres.SeasonEpisodes[1], []int{1, 7}) {
+		t.Fatalf("QueryVerifiedLocalTransferPresence 期望 [1 7]，实际=%v", localPres.SeasonEpisodes[1])
 	}
 
-	// 电影场景：云端电影仅在 QueryVerifiedTransferPresence 命中，QueryVerifiedLocalTransferPresence 不得误复活
+	// 电影场景：非本地存储的电影记录不得被校验为存在
 	if _, err := d.Exec(ctx,
 		`INSERT INTO transferhistory (src, src_storage, dest, dest_storage, mode, type, title, tmdbid, status, date) VALUES ('/dl/m.mkv', 'local', '/115/Movie/M.mkv', 'u115', 'copy', '电影', 'Cloud Movie', 700102, ?, '2026-12-01 00:00:00')`,
 		true,
@@ -211,11 +211,11 @@ func TestQueryVerifiedTransferPresenceVariantAndLocalIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	mvAll, err := d.QueryVerifiedTransferPresence(ctx, domain.MediaTypeMovie, 700102)
-	if err != nil || !mvAll.MovieExists {
-		t.Fatalf("云端电影 QueryVerifiedTransferPresence 应命中: pres=%+v err=%v", mvAll, err)
+	if err != nil || mvAll.MovieExists {
+		t.Fatalf("非本地存储电影不应被 QueryVerifiedTransferPresence 校验命中: pres=%+v err=%v", mvAll, err)
 	}
 	mvLocal, err := d.QueryVerifiedLocalTransferPresence(ctx, domain.MediaTypeMovie, 700102)
 	if err != nil || mvLocal.MovieExists {
-		t.Fatalf("云端电影 QueryVerifiedLocalTransferPresence 不应命中: pres=%+v err=%v", mvLocal, err)
+		t.Fatalf("非本地存储电影不应被 QueryVerifiedLocalTransferPresence 校验命中: pres=%+v err=%v", mvLocal, err)
 	}
 }

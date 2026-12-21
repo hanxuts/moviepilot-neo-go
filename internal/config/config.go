@@ -33,18 +33,18 @@ type BootstrapConfig struct {
 	ConfigDir   string
 	LogDir      string
 
-	DBType         string
-	DBSQLitePath   string
-	DBWALEnable    bool
-	DBPGHost       string
-	DBPGPort       int
-	DBPGDatabase   string
-	DBPGUsername   string
-	DBPGPassword   string
-	DBPGSSLMode    string
-	DBPoolSize     int
-	DBMaxOverflow  int
-	DBPoolRecycle  int
+	DBType        string
+	DBSQLitePath  string
+	DBWALEnable   bool
+	DBPGHost      string
+	DBPGPort      int
+	DBPGDatabase  string
+	DBPGUsername  string
+	DBPGPassword  string
+	DBPGSSLMode   string
+	DBPoolSize    int
+	DBMaxOverflow int
+	DBPoolRecycle int
 
 	SecretKey                        string
 	ResourceSecretKey                string
@@ -268,7 +268,7 @@ func LoadBootstrap(explicitConfigDir string) (*BootstrapConfig, error) {
 	resourceSecretKey := lookup("RESOURCE_SECRET_KEY", "")
 	if resourceSecretKey == "" {
 		// 未显式配置 RESOURCE_SECRET_KEY 时，基于持久化 SECRET_KEY 确定性派生，
-		// 避免容器重启后密钥漂移导致磁盘上已有 .strm 的 /redirect HMAC 签名全线失效（403）。
+		// 避免容器重启后密钥漂移导致既有资源签名失效。
 		sum := sha256.Sum256([]byte("mp-neo-resource-v1:" + secretKey))
 		resourceSecretKey = base64.RawURLEncoding.EncodeToString(sum[:])
 	}

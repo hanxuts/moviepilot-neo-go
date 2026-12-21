@@ -190,7 +190,7 @@ func TestTelegramThreeLayerFallbackAndRateLimitProtection(t *testing.T) {
 			Title:   "测试三层降级",
 			Text:    "站点：示例站点\n大小：1.2 GB",
 			Image:   imgSrv.URL + "/a.jpg",
-			Buttons: BuildDeleteConfirmButtons("item-1"),
+			Buttons: BuildRequestApprovalButtons("item-1"),
 		})
 		if err != nil || id != "808" {
 			t.Fatalf("期望第 3 次去图纯 Rich 重试成功，实际 id=%q err=%v calls=%d", id, err, calls)

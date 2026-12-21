@@ -52,7 +52,6 @@ import {
   SegmentedControl,
   Select,
   Skeleton,
-  StatusDot,
   Switch,
   Tabs,
   TabsContent,
@@ -1550,7 +1549,7 @@ function SchedulerModal({ open, onOpenChange }: { open: boolean; onOpenChange: (
 
 /**
  * 系统健康双 Tab 弹窗：
- * - Tab 1：完整保留新版 Go 运行时与 115 CloudGuard 风控状态卡片
+ * - Tab 1：完整保留新版 Go 运行时状态卡片
  * - Tab 2：8 大核心模块逐项自检与进度条
  */
 function SystemHealthModal({
@@ -1587,57 +1586,7 @@ function SystemHealthModal({
     enabled: open && tab === 'runtime',
   })
 
-  const guardQ = useQuery({
-    queryKey: ['cloud', 'guard', 'modal'],
-    queryFn: () => api.get<{ tripped?: boolean; reason?: string; cooldown_end?: string }>('cloud/guard'),
-    enabled: open && tab === 'runtime',
-    retry: false,
-  })
-
-  const cloud139Q = useQuery({
-    queryKey: ['cloud', '139', 'status', 'modal'],
-    queryFn: () =>
-      api.get<{ configured?: boolean; logged_in?: boolean; expired?: boolean; account_name?: string; phone_masked?: string }>(
-        'cloud/139/status',
-      ),
-    enabled: open && tab === 'runtime',
-    retry: false,
-  })
-
   const sys = sysQ.data
-  const guardStatus: 'ok' | 'warn' | 'idle' = guardQ.isLoading
-    ? 'idle'
-    : guardQ.isError
-      ? 'warn'
-      : guardQ.data?.tripped
-        ? 'warn'
-        : 'ok'
-  const guardLabel = guardQ.isLoading
-    ? '检测中...'
-    : guardQ.isError
-      ? '获取失败'
-      : guardQ.data?.tripped
-        ? guardQ.data.reason || '熔断冷却中'
-        : '正常'
-
-  const u139Status: 'ok' | 'warn' | 'idle' = cloud139Q.isLoading
-    ? 'idle'
-    : cloud139Q.isError
-      ? 'warn'
-      : cloud139Q.data?.configured
-        ? cloud139Q.data?.logged_in && !cloud139Q.data?.expired
-          ? 'ok'
-          : 'warn'
-        : 'idle'
-  const u139Label = cloud139Q.isLoading
-    ? '检测中...'
-    : cloud139Q.isError
-      ? '获取失败'
-      : cloud139Q.data?.configured
-        ? cloud139Q.data?.logged_in && !cloud139Q.data?.expired
-          ? '已授权正常'
-          : '凭据过期或待重登'
-        : '未配置'
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1683,16 +1632,6 @@ function SystemHealthModal({
                   ))}
                 </Well>
               )}
-              <Well padding="sm" className="divide-y divide-[var(--mp-hairline)] text-xs">
-                <div className="py-1.5 first:pt-0 flex items-center justify-between gap-2">
-                  <span className="text-[var(--fg-secondary)]">115 云盘 CloudGuard 风控</span>
-                  <StatusDot status={guardStatus} label={guardLabel} />
-                </div>
-                <div className="py-1.5 last:pb-0 flex items-center justify-between gap-2">
-                  <span className="text-[var(--fg-secondary)]">移动云盘（u139）连通态</span>
-                  <StatusDot status={u139Status} label={u139Label} />
-                </div>
-              </Well>
             </TabsContent>
 
             <TabsContent value="modules" className="mt-3.5">
@@ -1707,8 +1646,6 @@ function SystemHealthModal({
               size="sm"
               onClick={() => {
                 void sysQ.refetch()
-                void guardQ.refetch()
-                void cloud139Q.refetch()
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" />

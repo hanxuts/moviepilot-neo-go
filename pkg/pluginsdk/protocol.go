@@ -9,7 +9,7 @@ const (
 	EnvHostSocket    = "MP_HOST_SOCKET"
 	EnvHostToken     = "MP_HOST_TOKEN"
 	EnvPluginDir     = "MP_PLUGIN_DIR"
-	EnvParentWatch   = "MP_PARENT_WATCH"   // 宿主设为 "stdin" 时，SDK 监听 stdin EOF 自动优雅退出
+	EnvParentWatch   = "MP_PARENT_WATCH"    // 宿主设为 "stdin" 时，SDK 监听 stdin EOF 自动优雅退出
 	EnvPluginDataDir = "MP_PLUGIN_DATA_DIR" // 插件持久化私有目录 <CONFIG_DIR>/plugin_data/<id>
 	EnvPluginTempDir = "MP_PLUGIN_TEMP_DIR" // 插件临时工作目录 <CONFIG_DIR>/plugin_tmp/<id>（启动时清 24h 前文件）
 	EnvCoreVersion   = "MP_CORE_VERSION"    // 当前宿主核心版本号（如 v2.0.0-go）
@@ -18,12 +18,12 @@ const (
 
 // 内部 HTTP 头名称（所有入站 X-MP-* 与 Authorization/Cookie 均由宿主透明代理清洗后重新注入）。
 const (
-	HeaderPluginToken   = "X-Plugin-Token"
-	HeaderMPPluginToken = "X-MP-Plugin-Token"
-	HeaderActor         = "X-MP-Actor"
-	HeaderRole          = "X-MP-Role" // admin | user
-	HeaderIsSuperuser   = "X-MP-Is-Superuser"
-	HeaderTraceID       = "X-MP-Trace-ID"
+	HeaderPluginToken      = "X-Plugin-Token"
+	HeaderMPPluginToken    = "X-MP-Plugin-Token"
+	HeaderActor            = "X-MP-Actor"
+	HeaderRole             = "X-MP-Role" // admin | user
+	HeaderIsSuperuser      = "X-MP-Is-Superuser"
+	HeaderTraceID          = "X-MP-Trace-ID"
 	HeaderCallerPlugin     = "X-MP-Caller-Plugin"
 	HeaderCallDepth        = "X-MP-Call-Depth"
 	HeaderHostRejectReason = "X-MP-Host-Reject-Reason" // 区分宿主 403 拒绝类型：auth（权限/令牌）| policy（SSRF/安全策略）
@@ -286,17 +286,14 @@ type DeleteTorrentResponse struct {
 	Message string `json:"message,omitempty"`
 }
 
-// TransferSafetyItem 表示宿主单次 SQL（transferhistory LEFT JOIN strm_record）返回的已整理安全记录。
+// TransferSafetyItem 表示宿主返回的已整理安全记录。
 type TransferSafetyItem struct {
-	TransferID    int64  `json:"transfer_id"`
-	DownloadHash  string `json:"download_hash,omitempty"`
-	SrcPath       string `json:"src_path"`
-	DestPath      string `json:"dest_path,omitempty"`
-	DestStorage   string `json:"dest_storage"`
-	CloudUploaded bool   `json:"cloud_uploaded"`
-	CloudPath     string `json:"cloud_path,omitempty"`
-	StrmPath      string `json:"strm_path,omitempty"`
-	Status        bool   `json:"status"`
+	TransferID   int64  `json:"transfer_id"`
+	DownloadHash string `json:"download_hash,omitempty"`
+	SrcPath      string `json:"src_path"`
+	DestPath     string `json:"dest_path,omitempty"`
+	DestStorage  string `json:"dest_storage"`
+	Status       bool   `json:"status"`
 }
 
 // TransferSafetyPage 表示 /host/v1/transfer/safety-index 分页与一致快照响应。
@@ -544,12 +541,12 @@ type MediaLibraryExistsRequest struct {
 
 // MediaLibraryExistsResponse 返回媒体库存在性详情。
 type MediaLibraryExistsResponse struct {
-	Exists           bool   `json:"exists"`                     // 电影已存在，或剧集目标季已有至少 1 集入库
-	Complete         bool   `json:"complete"`                   // 电影已存在，或剧集目标季已完整覆盖 total_episode
+	Exists           bool   `json:"exists"`   // 电影已存在，或剧集目标季已有至少 1 集入库
+	Complete         bool   `json:"complete"` // 电影已存在，或剧集目标季已完整覆盖 total_episode
 	ExistingEpisodes []int  `json:"existing_episodes,omitempty"`
-	Verified         bool   `json:"verified"`                   // 本次是否真正完成了可信媒体库核验（实时媒体服可达或本地快照非空）
-	LibrarySource    string `json:"library_source,omitempty"`   // mediaserver_live | mediaserver_cache | transfer_history | unavailable
-	Reason           string `json:"reason,omitempty"`           // 核验结果或不可用原因说明
+	Verified         bool   `json:"verified"`                 // 本次是否真正完成了可信媒体库核验（实时媒体服可达或本地快照非空）
+	LibrarySource    string `json:"library_source,omitempty"` // mediaserver_live | mediaserver_cache | transfer_history | unavailable
+	Reason           string `json:"reason,omitempty"`         // 核验结果或不可用原因说明
 }
 
 // MetadataOptionsResponse 返回插件配置弹窗所需的宿主只读选项（不含任何凭据）。
@@ -682,52 +679,34 @@ type CheckTGApproverResponse struct {
 
 // ---------------- 阶段 B：海拉鲁级能力桥 DTO ----------------
 
-// DirectoryMapping 表示宿主已配置的下载/媒体库/STRM 目录映射（只含路径与存储类型，不含任何凭据）。
+// DirectoryMapping 表示宿主已配置的本地下载/媒体库目录映射（只含路径，不含任何凭据）。
 type DirectoryMapping struct {
-	Name            string `json:"name"`
-	Storage         string `json:"storage"`                   // local | u115 | ...
-	LibraryStorage  string `json:"library_storage,omitempty"` // local | u115 | ...
-	DownloadPath    string `json:"download_path,omitempty"`
-	LibraryPath     string `json:"library_path,omitempty"`
-	StrmPath        string `json:"strm_path,omitempty"`
-	MediaType       string `json:"media_type,omitempty"`
-	MediaCategory   string `json:"media_category,omitempty"`
-	MonitorType     string `json:"monitor_type,omitempty"`
-	TransferType    string `json:"transfer_type,omitempty"`
+	Name          string `json:"name"`
+	DownloadPath  string `json:"download_path,omitempty"`
+	LibraryPath   string `json:"library_path,omitempty"`
+	MediaType     string `json:"media_type,omitempty"`
+	MediaCategory string `json:"media_category,omitempty"`
+	MonitorType   string `json:"monitor_type,omitempty"`
+	TransferType  string `json:"transfer_type,omitempty"`
 }
 
 // StorageEntry 表示媒体库/存储目录中的单个文件或目录条目。
 type StorageEntry struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	IsDir    bool   `json:"is_dir"`
-	Size     int64  `json:"size,omitempty"`
-	ModTime  int64  `json:"mod_time,omitempty"` // Unix 秒
-	Storage  string `json:"storage,omitempty"`
-	FileID   string `json:"file_id,omitempty"`
-	PickCode string `json:"pick_code,omitempty"`
-}
-
-// StorageReadURLResponse 表示 115 等云端存储由宿主签发的短时 Range 流 URL（有效期 ≤ 5 分钟，经 Neo-Warp 转发，不含 Cookie）。
-type StorageReadURLResponse struct {
-	URL         string `json:"url"`
-	ExpiresAt   int64  `json:"expires_at"` // Unix 秒
-	ContentType string `json:"content_type,omitempty"`
-	Size        int64  `json:"size,omitempty"`
-	Storage     string `json:"storage,omitempty"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir"`
+	Size    int64  `json:"size,omitempty"`
+	ModTime int64  `json:"mod_time,omitempty"` // Unix 秒
 }
 
 // StorageWriteTarget 枚举。
 const (
 	StorageWriteTargetLibraryLocal = "library_local"
-	StorageWriteTargetStrmDir      = "strm_dir"
-	StorageWriteTargetCloud        = "cloud"
 )
 
-// StorageWriteRequest 表示向媒体库根目录写入字幕、封面或 NFO 的请求（扩展名白名单 + ≤20MB + 根内校验）。
+// StorageWriteRequest 表示向本地媒体库根目录写入字幕、封面或 NFO 的请求（扩展名白名单 + ≤20MB + 根内校验）。
 type StorageWriteRequest struct {
-	Target        string `json:"target"`                   // library_local | strm_dir | cloud
-	Storage       string `json:"storage,omitempty"`        // cloud 写入时可选存储 slug（如 u115）
+	Target        string `json:"target"`                   // library_local
 	Path          string `json:"path"`                     // 目标绝对路径（必须位于已配置对应根内且禁止 ..）
 	ContentBase64 string `json:"content_base64,omitempty"` // JSON 模式传入内容
 	Overwrite     bool   `json:"overwrite,omitempty"`
@@ -861,26 +840,23 @@ type RSSFetchResponse struct {
 
 // TransferHistoryEntry 表示整理历史游标分页的单条记录（供事件丢失补偿）。
 type TransferHistoryEntry struct {
-	ID            int64  `json:"id"`
-	SrcPath       string `json:"src_path"`
-	SrcStorage    string `json:"src_storage,omitempty"`
-	DestPath      string `json:"dest_path,omitempty"`
-	DestStorage   string `json:"dest_storage,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	Type          string `json:"type,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Year          string `json:"year,omitempty"`
-	TMDBID        int    `json:"tmdb_id,omitempty"`
-	IMDBID        string `json:"imdb_id,omitempty"`
-	Season        string `json:"season,omitempty"`
-	Episode       string `json:"episode,omitempty"`
-	Status        bool   `json:"status"`
-	ErrMsg        string `json:"errmsg,omitempty"`
-	Date          string `json:"date,omitempty"`
-	DownloadHash  string `json:"download_hash,omitempty"`
-	StrmPath      string `json:"strm_path,omitempty"`
-	CloudPath     string `json:"cloud_path,omitempty"`
-	CloudUploaded bool   `json:"cloud_uploaded,omitempty"`
+	ID           int64  `json:"id"`
+	SrcPath      string `json:"src_path"`
+	SrcStorage   string `json:"src_storage,omitempty"`
+	DestPath     string `json:"dest_path,omitempty"`
+	DestStorage  string `json:"dest_storage,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Type         string `json:"type,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Year         string `json:"year,omitempty"`
+	TMDBID       int    `json:"tmdb_id,omitempty"`
+	IMDBID       string `json:"imdb_id,omitempty"`
+	Season       string `json:"season,omitempty"`
+	Episode      string `json:"episode,omitempty"`
+	Status       bool   `json:"status"`
+	ErrMsg       string `json:"errmsg,omitempty"`
+	Date         string `json:"date,omitempty"`
+	DownloadHash string `json:"download_hash,omitempty"`
 }
 
 // TransferHistoryPage 是 GET /host/v1/transfer/history?since_id= 的分页响应。
@@ -968,8 +944,8 @@ type LibraryMediaQuery struct {
 
 // LibraryMediaItem 表示按作品聚合的只读媒体摘要（严禁包含任何物理文件路径）。
 type LibraryMediaItem struct {
-	MediaID     string `json:"media_id"`               // 宿主稳定作品 ID（优先 tmdb:<type>:<id>，无 TMDB ID 时按类型+规范化标题+年份确定性生成）
-	Type        string `json:"type"`                   // movie | tv
+	MediaID     string `json:"media_id"` // 宿主稳定作品 ID（优先 tmdb:<type>:<id>，无 TMDB ID 时按类型+规范化标题+年份确定性生成）
+	Type        string `json:"type"`     // movie | tv
 	Title       string `json:"title"`
 	Year        string `json:"year,omitempty"`
 	TMDBID      int    `json:"tmdb_id,omitempty"`
@@ -1003,16 +979,14 @@ type LibraryTargetQuery struct {
 
 // LibraryTargetItem 表示单部作品下位于当前授权目录内的文件目标（可直接传给 HostClient.ReadStorageStream）。
 type LibraryTargetItem struct {
-	FileID     string `json:"file_id"`               // 确定性稳定文件标识
-	Storage    string `json:"storage"`               // local | u115 | u139 | ...
-	Path       string `json:"path"`                  // 仅限授权目录内路径
-	PickCode   string `json:"pick_code,omitempty"`   // 云盘句柄（绝不含 Cookie/Token/长期直链）
+	FileID     string `json:"file_id"` // 确定性稳定文件标识
+	Storage    string `json:"storage"` // local
+	Path       string `json:"path"`    // 仅限授权目录内路径
 	FileName   string `json:"file_name"`
 	Size       int64  `json:"size,omitempty"`
 	Season     *int   `json:"season,omitempty"`
 	Episode    *int   `json:"episode,omitempty"`
 	TransferID int64  `json:"transfer_id,omitempty"`
-	IsSTRM     bool   `json:"is_strm,omitempty"`
 	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 

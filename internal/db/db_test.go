@@ -3,18 +3,15 @@ package db_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
-	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
 
 func TestLegacySQLiteTakeoverBackupAndRollingLimit(t *testing.T) {
@@ -101,110 +98,6 @@ func TestLegacySQLiteTakeoverBackupAndRollingLimit(t *testing.T) {
 	if err := d.WALTruncate(ctx); err != nil {
 		t.Fatalf("WALTruncate 失败: %v", err)
 	}
-}
-
-func TestStrmRecordMediaInfoZstdAndSafetyLock(t *testing.T) {
-	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "neo.db")
-	d, err := db.Open(ctx, db.Config{Type: "sqlite", SQLitePath: dbPath, WALEnable: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-
-	// 1. 强断言：cloud_path 严禁写入 HTTP URL
-	err = d.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:     "/strm/Movies/Dune.strm",
-		MediaRelPath: "Movies/Dune.mkv",
-		CloudPath:    "https://cdn.115.com/bad",
-	})
-	if !errors.Is(err, domain.ErrHTTPURLAsCloudPath) {
-		t.Fatalf("应拦截 HTTP URL 写入 cloud_path，实际 err=%v", err)
-	}
-
-	// 2. 插入 transferhistory（未改列）+ strm_record(cloud_uploaded=true) 验证单次 SQL 保种安全锁
-	res, err := d.Exec(ctx,
-		`INSERT INTO transferhistory (src, dest, dest_storage, type, title, status, date) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		"/downloads/Dune.mkv", "/media/Movies/Dune.mkv", "local", string(domain.MediaTypeMovie), "沙丘", true, time.Now().Format("2006-01-02 15:04:05"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tid, _ := res.LastInsertId()
-
-	if err := d.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:         "/strm/Movies/Dune.strm",
-		MediaRelPath:     "Movies/Dune.mkv",
-		StorageSlug:      "u115",
-		PickCode:         "abc123pick",
-		ShareCode:        "sw1234",
-		ShareReceiveCode: "xy99",
-		CloudPath:        "/media/Movies/Dune.mkv",
-		FileSize:         45000000000,
-		Source:           "organize",
-		TransferID:       &tid,
-		CloudUploaded:    true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	safeItems, err := d.ListSafeTransferredItems(ctx)
-	if err != nil || len(safeItems) != 1 || !safeItems[0].CloudUploaded || safeItems[0].StrmPath != "/strm/Movies/Dune.strm" {
-		t.Fatalf("保种安全锁 JOIN 校验失败: items=%+v err=%v", safeItems, err)
-	}
-
-	// 3. 验证 strm_mediainfo_cache zstd 压缩率与无损还原
-	streams := []domain.MediaStream{
-		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, VideoRange: "HDR", VideoRangeType: "DOVIWithHDR10", DVProfile: 8},
-		{Index: 1, Type: "Audio", Codec: "truehd", Language: "eng", Channels: 8, ChannelLayout: "7.1", IsDefault: true},
-		{Index: 2, Type: "Subtitle", Codec: "ass", Language: "chi", Title: "简体特效"},
-	}
-	compressed, err := db.CompressMediaStreams(streams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(compressed) >= 400 {
-		t.Fatalf("精简 MediaStreams 经 zstd 压缩后期望 <400B，实际=%dB", len(compressed))
-	}
-
-	if err := d.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-		StorageSlug:  "u115",
-		MediaKey:     "abc123pick",
-		MediaRelPath: "Movies/Dune.mkv",
-		PickCode:     "abc123pick",
-		FileSize:     45000000000,
-		Container:    "mkv",
-		RuntimeTicks: 93000000000,
-		VideoRange:   "DoVi",
-		DVProfile:    "8",
-		Streams:      streams,
-		ProbedSource: "local_ingest",
-		ProbeStatus:  "ready",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	gotMI, err := d.GetStrmMediaInfo(ctx, "u115", "abc123pick")
-	if err != nil || gotMI == nil || len(gotMI.Streams) != 3 || gotMI.Streams[0].DVProfile != 8 {
-		t.Fatalf("MediaInfo 缓存解压还原异常: got=%+v err=%v", gotMI, err)
-	}
-
-	// 4. 验证读写分离双池并发零 SQLITE_BUSY
-	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			for j := 0; j < 20; j++ {
-				if idx%2 == 0 {
-					_ = d.SetConfig(ctx, "concurrent_key", map[string]int{"i": idx, "j": j})
-				} else {
-					_, _, _ = d.GetConfig(ctx, "concurrent_key")
-					_, _ = d.GetStrmByPickCode(ctx, "u115", "abc123pick")
-				}
-			}
-		}(i)
-	}
-	wg.Wait()
 }
 
 func TestPostgresRebind(t *testing.T) {

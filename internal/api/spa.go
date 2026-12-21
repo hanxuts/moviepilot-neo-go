@@ -13,7 +13,7 @@ import (
 var nonSPAPrefixes = []string{
 	"/api/",
 	"/openapi.json",
-	"/redirect",
+	"/redirect", // 已移除的旧 STRM 重定向路径，保留 404 防止 SPA 回退
 	"/emby",
 	"/Videos/",
 	"/Items/",

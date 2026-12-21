@@ -669,14 +669,12 @@ export function MediaServerCard({
 export function StorageCard({
   storage,
   usage,
-  account,
   dragProps,
   onEdit,
   onDelete,
 }: {
   storage: StorageConf
   usage?: { total?: number; available?: number; used?: number }
-  account?: { user_name?: string; vip_level?: string; vip_expire?: number; avatar?: string }
   dragProps?: CardDragProps
   onEdit: () => void
   onDelete: () => void
@@ -686,7 +684,7 @@ export function StorageCard({
   const isLocal = typeKey === 'local'
   const isConfigured =
     isLocal ||
-    Boolean(account?.user_name || (usage?.total && usage.total > 0)) ||
+    Boolean(usage?.total && usage.total > 0) ||
     Object.keys(storage.config || {}).some(k => Boolean(storage.config?.[k]))
   const total = usage?.total || 0
   const used = usage?.used !== undefined ? usage.used : total > 0 && usage?.available !== undefined ? Math.max(0, total - usage.available) : 0
@@ -716,7 +714,7 @@ export function StorageCard({
             meta.toneClass,
           )}
         >
-          {typeKey === 'u115' || typeKey === 'u139' || typeKey === 'alipan' ? (
+          {typeKey === 'alipan' ? (
             <Cloud className="h-[18px] w-[18px]" aria-hidden="true" />
           ) : (
             <HardDrive className="h-[18px] w-[18px]" aria-hidden="true" />
@@ -735,11 +733,6 @@ export function StorageCard({
               <span className="text-sm font-semibold text-[var(--fg-primary)] truncate" title={storage.name}>
                 {storage.name}
               </span>
-              {typeKey === 'u115' && account?.vip_level && (
-                <span className="px-1.5 py-0.5 rounded-md mp-text-ui font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
-                  {account.vip_level}
-                </span>
-              )}
             </div>
 
             <CardHoverActions>
@@ -756,12 +749,6 @@ export function StorageCard({
             {total > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 tabular-nums">
                 <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[var(--fg-secondary)]">
-                  {(typeKey === 'u115' || typeKey === 'u139') && account?.user_name ? (
-                    <>
-                      <span className="mp-privacy text-[var(--fg-muted)]">{account.user_name}</span>
-                      <span aria-hidden="true" className="text-[var(--fg-muted)]">·</span>
-                    </>
-                  ) : null}
                   <span className="mp-privacy">
                     {formatBytes(used)} / {formatBytes(total)}
                   </span>
@@ -770,9 +757,7 @@ export function StorageCard({
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <span className={cn('shrink-0', (typeKey === 'u115' || typeKey === 'u139') && account?.user_name && 'mp-privacy')}>
-                  {(typeKey === 'u115' || typeKey === 'u139') && account?.user_name ? account.user_name : meta.label}
-                </span>
+                <span className="shrink-0">{meta.label}</span>
                 <span>·</span>
                 <span className={cn('break-all mp-text-ui mp-privacy', pathHint && 'font-mono')}>
                   {pathHint || (isConfigured ? '已就绪' : '点击配置授权')}
@@ -1075,7 +1060,7 @@ export function CustomRuleCard({
 
 /**
  * 7. 折叠展开式目录整理卡片（DirectoryCard）
- * 默认折叠为高密度单行流水线卡片，点击展开编辑完整目录/监控/刮削/重命名与 115 STRM 联动配置。
+ * 默认折叠为高密度单行流水线卡片，点击展开编辑完整目录/监控/刮削/重命名配置。
  */
 export function DirectoryCard({
   directory,
@@ -1105,7 +1090,7 @@ export function DirectoryCard({
   const [expanded, setExpanded] = useState(defaultExpanded)
   const [draft, setDraft] = useState<TransferDirectoryConf>(() => structuredClone(directory))
   const [submitting, setSubmitting] = useState(false)
-  const [pathPickerField, setPathPickerField] = useState<'download_path' | 'library_path' | 'strm_output_dir' | null>(null)
+  const [pathPickerField, setPathPickerField] = useState<'download_path' | 'library_path' | null>(null)
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
   const prevDirectoryJsonRef = useRef(JSON.stringify(directory))
@@ -1145,11 +1130,7 @@ export function DirectoryCard({
 
   const storageOptions = (storages.length > 0
     ? storages
-    : [
-        { name: '本地存储', type: 'local' },
-        { name: '115 网盘', type: 'u115' },
-        { name: '中国移动云盘', type: 'u139' },
-      ]
+    : [{ name: '本地存储', type: 'local' }]
   ).map(st => ({
     value: st.type,
     label: `${st.name} (${st.type})`,
@@ -1536,30 +1517,6 @@ export function DirectoryCard({
                     </Button>
                   </div>
                 </div>
-                {(draft.library_storage === 'u115' || draft.library_storage === 'u139') && (
-                  <div className="sm:col-span-2">
-                    <Label htmlFor={`dir-${index}-strm-dir`}>联动 STRM 输出目录</Label>
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        id={`dir-${index}-strm-dir`}
-                        value={draft.strm_output_dir || ''}
-                        onChange={e => updateDraft('strm_output_dir', e.target.value)}
-                        placeholder="/media/strm"
-                        className="font-mono text-xs flex-1 mp-privacy"
-                      />
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="icon"
-                        aria-label="浏览选择联动 STRM 输出目录"
-                        title="浏览选择联动 STRM 输出目录"
-                        onClick={() => setPathPickerField('strm_output_dir')}
-                      >
-                        <FolderOpen className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -1641,49 +1598,25 @@ export function DirectoryCard({
           onOpenChange={open => {
             if (!open) setPathPickerField(null)
           }}
-          storage={
-            pathPickerField === 'strm_output_dir'
-              ? 'local'
-              : pathPickerField === 'download_path'
-                ? draft.storage || 'local'
-                : draft.library_storage || 'local'
-          }
+          storage={pathPickerField === 'download_path' ? draft.storage || 'local' : draft.library_storage || 'local'}
           initialPath={
             pathPickerField === 'download_path'
               ? draft.download_path || '/'
-              : pathPickerField === 'library_path'
-                ? draft.library_path || '/'
-                : draft.strm_output_dir || '/media/strm'
+              : draft.library_path || '/'
           }
-          storageOptions={
-            pathPickerField === 'strm_output_dir'
-              ? [{ value: 'local', label: '本地存储 (local)' }]
-              : storageOptions
-          }
-          title={
-            pathPickerField === 'download_path'
-              ? '选择源目录路径'
-              : pathPickerField === 'library_path'
-                ? '选择目标媒体库路径'
-                : '选择联动 STRM 输出目录'
-          }
-          description={
-            pathPickerField === 'strm_output_dir'
-              ? '选择本地 STRM 文件生成目录，单击选中文件夹，双击进入下级目录。'
-              : '浏览本地存储或云盘目录，单击选中文件夹，双击进入下级目录。'
-          }
+          storageOptions={storageOptions}
+          title={pathPickerField === 'download_path' ? '选择源目录路径' : '选择目标媒体库路径'}
+          description="浏览本地存储或其他已配置存储目录，单击选中文件夹，双击进入下级目录。"
           allowClear={false}
           onSelect={({ storage: pickedStorage, path: pickedPath }) => {
             if (pathPickerField === 'download_path') {
               setDraft(prev => ({ ...prev, storage: pickedStorage || prev.storage, download_path: pickedPath }))
-            } else if (pathPickerField === 'library_path') {
+            } else {
               setDraft(prev => ({
                 ...prev,
                 library_storage: pickedStorage || prev.library_storage,
                 library_path: pickedPath,
               }))
-            } else {
-              setDraft(prev => ({ ...prev, strm_output_dir: pickedPath }))
             }
             setPathPickerField(null)
           }}

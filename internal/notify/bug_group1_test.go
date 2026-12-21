@@ -30,7 +30,7 @@ func TestBug093_TelegramWhitelistBlocksStrangerIngestAndCallback(t *testing.T) {
 			ingestCalled = true
 			return nil
 		},
-		OnDeleteConfirm: func(_ context.Context, _ DeleteConfirmEvent) (*CallbackResponse, error) {
+		OnRequestApproval: func(_ context.Context, _ RequestApprovalEvent) (*CallbackResponse, error) {
 			cbCalled = true
 			return &CallbackResponse{ToastText: "ok"}, nil
 		},
@@ -77,14 +77,14 @@ func TestBug093_TelegramWhitelistBlocksStrangerIngestAndCallback(t *testing.T) {
 			ID:      "cb-stranger",
 			From:    TelegramUser{ID: 999999},
 			Message: &TelegramMessage{MessageID: 12, Chat: TelegramChat{ID: 888888, Type: "private"}},
-			Data:    "del:confirm:item-1",
+			Data:    "req:approve:item-1",
 		},
 	})
 	if err := tg.HandleVerifiedWebhookUpdate(ctx, strangerCB, handler); !errors.Is(err, ErrUnauthorizedTelegramSender) {
 		t.Fatalf("陌生人回调必须被拒绝，实际 err=%v", err)
 	}
 	if cbCalled {
-		t.Fatal("陌生人绝不能触发 OnDeleteConfirm")
+		t.Fatal("陌生人绝不能触发 OnRequestApproval")
 	}
 
 	// 4. 未配置任何 chat_id / allowed_users / admins 时必须 fail-closed 拒绝

@@ -227,7 +227,6 @@ func TestPostgresDualSchemaIntegration(t *testing.T) {
 		assertSubscribeAndHistoryPG(t, ctx, d, false)
 		assertPluginDataPG(t, ctx, d)
 		assertAtomicUpsertAndConcurrencyPG(t, ctx, d, false)
-		assertExtensionTablesPG(t, ctx, d)
 	})
 
 	t.Run("LegacyPythonMigratedSchema", func(t *testing.T) {
@@ -274,7 +273,6 @@ func TestPostgresDualSchemaIntegration(t *testing.T) {
 		assertSubscribeAndHistoryPG(t, ctx, d, true)
 		assertPluginDataPG(t, ctx, d)
 		assertAtomicUpsertAndConcurrencyPG(t, ctx, d, true)
-		assertExtensionTablesPG(t, ctx, d)
 	})
 }
 
@@ -1236,7 +1234,7 @@ func assertTransferHistoryPG(t *testing.T, ctx context.Context, d *DB, legacy bo
 	}
 
 	view, err := d.GetTransferHistoryByID(ctx, okCloudID)
-	if err != nil || view == nil || !view.Status || !view.CloudUploaded || view.Size != 4194304 {
+	if err != nil || view == nil || !view.Status || view.Size != 4194304 {
 		t.Fatalf("GetTransferHistoryByID 投影异常: view=%+v err=%v", view, err)
 	}
 
@@ -1546,163 +1544,5 @@ func assertAtomicUpsertAndConcurrencyPG(t *testing.T, ctx context.Context, d *DB
 	}
 	if err := d.QueryRow(ctx, `SELECT COUNT(1), COALESCE(SUM(success),0), COALESCE(SUM(fail),0) FROM sitestatistic WHERE domain = 'batch-race.example.com'`).Scan(&cnt, &succ, &fail); err != nil || cnt != 1 || succ != 32 || fail != 16 {
 		t.Fatalf("BatchRecordSiteStatistics 并发统计异常: cnt=%d succ=%d fail=%d err=%v", cnt, succ, fail, err)
-	}
-}
-
-func assertExtensionTablesPG(t *testing.T, ctx context.Context, d *DB) {
-	t.Helper()
-
-	// strm_record + strm_mediainfo_cache
-	if err := d.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:      "/strm/u115/SignalZero.strm",
-		MediaRelPath:  "Movies/SignalZero/SignalZero.mkv",
-		StorageSlug:   "u115",
-		PickCode:      "pc_pg_001",
-		CloudPath:     "/media/SignalZero.mkv",
-		FileSize:      1048576,
-		CloudUploaded: true,
-	}); err != nil {
-		t.Fatalf("UpsertStrmRecord 失败: %v", err)
-	}
-	pending, err := d.ListPendingMediaInfoStrms(ctx, 20)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("ListPendingMediaInfoStrms 异常: len=%d err=%v", len(pending), err)
-	}
-	if err := d.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-		StorageSlug:  "u115",
-		MediaKey:     "pc_pg_001",
-		MediaRelPath: "Movies/SignalZero/SignalZero.mkv",
-		PickCode:     "pc_pg_001",
-		FileSize:     1048576,
-		Container:    "mkv",
-		ProbeStatus:  "ready",
-	}); err != nil {
-		t.Fatalf("UpsertStrmMediaInfo 失败: %v", err)
-	}
-	readyCnt, pendCnt, failCnt, err := d.CountStrmRecordMediaInfoStats(ctx)
-	if err != nil || readyCnt != 1 || pendCnt != 0 || failCnt != 0 {
-		t.Fatalf("CountStrmRecordMediaInfoStats 异常: ready=%d pend=%d fail=%d err=%v", readyCnt, pendCnt, failCnt, err)
-	}
-
-	// cloud_file_cache 批量 upsert
-	if err := d.UpsertCloudFileCacheBatch(ctx, []CloudFileCacheRecord{
-		{
-			StorageSlug:  "u139",
-			RemoteFileID: "fid_001",
-			ParentCID:    "root",
-			CloudPath:    "/media/SignalZero.mkv",
-			FileSize:     1048576,
-			IsDir:        false,
-		},
-	}); err != nil {
-		t.Fatalf("UpsertCloudFileCacheBatch 失败: %v", err)
-	}
-	children, err := d.ListCloudFileCacheChildren(ctx, "u139", "root")
-	if err != nil || len(children) != 1 {
-		t.Fatalf("ListCloudFileCacheChildren 异常: len=%d err=%v", len(children), err)
-	}
-
-	// offline_task_track
-	if err := d.UpsertOfflineTaskTrack(ctx, OfflineTaskTrackRecord{
-		StorageSlug:   "u115",
-		InfoHash:      "11223344556677889900aabbccddeeff00112233",
-		Name:          "SignalZero",
-		FileID:        "f_999",
-		Status:        "running",
-		Percent:       50.0,
-		TransferState: "pending",
-	}); err != nil {
-		t.Fatalf("UpsertOfflineTaskTrack 失败: %v", err)
-	}
-	if err := d.UpdateOfflineTaskTrackState(ctx, "u115", "11223344556677889900aabbccddeeff00112233", "transferred", "", 0, "f_999", "wp_1"); err != nil {
-		t.Fatalf("UpdateOfflineTaskTrackState 失败: %v", err)
-	}
-	track, err := d.GetOfflineTaskTrack(ctx, "u115", "11223344556677889900aabbccddeeff00112233")
-	if err != nil || track == nil || track.TransferState != "transferred" {
-		t.Fatalf("GetOfflineTaskTrack 异常: track=%+v err=%v", track, err)
-	}
-
-	// emby_delete_confirm
-	confirmID, err := d.CreateEmbyDeleteConfirm(ctx, &EmbyDeleteConfirmRecord{
-		ServerName: "EmbyMain",
-		ItemID:     "item-del-1",
-		ItemName:   "Signal Zero",
-		ItemPath:   "/media/movies/SignalZero.mkv",
-		CloudPath:  "/cloud/SignalZero.mkv",
-		StrmPath:   "/strm/u115/SignalZero.strm",
-		Status:     "pending",
-	})
-	if err != nil || confirmID <= 0 {
-		t.Fatalf("CreateEmbyDeleteConfirm 失败: id=%d err=%v", confirmID, err)
-	}
-	claimed, err := d.ClaimEmbyDeleteConfirm(ctx, confirmID, "pending", "executed")
-	if err != nil || !claimed {
-		t.Fatalf("ClaimEmbyDeleteConfirm 失败: claimed=%v err=%v", claimed, err)
-	}
-
-	// Issue #182/#184 PG17 验证：同 (storage_slug, remote_file_id) 非分享迁移 Upsert 零 23505 冲突 + executing_at / last_error / persist_failed 保护
-	if err := d.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:     "/strm/u115/OldPath/SignalZero.strm",
-		MediaRelPath: "OldPath/SignalZero.mkv",
-		StorageSlug:  "u115",
-		RemoteFileID: "pg-fid-shared-01",
-		PickCode:     "pg-pc-01",
-		CloudPath:    "/media/OldPath/SignalZero.mkv",
-		Source:       "organize",
-	}); err != nil {
-		t.Fatalf("PG17 首次写入 strm_record 失败: %v", err)
-	}
-	if err := d.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:     "/strm/u115/NewPath/SignalZero.strm",
-		MediaRelPath: "NewPath/SignalZero.mkv",
-		StorageSlug:  "u115",
-		RemoteFileID: "pg-fid-shared-01",
-		PickCode:     "pg-pc-01",
-		CloudPath:    "/media/NewPath/SignalZero.mkv",
-		Source:       "life_event",
-	}); err != nil {
-		t.Fatalf("PG17 同 remote_file_id 迁新路径 Upsert 不应触发 23505: %v", err)
-	}
-	sharedList, err := d.ListStrmsByRemoteFileID(ctx, "u115", "pg-fid-shared-01")
-	if err != nil || len(sharedList) != 1 || sharedList[0].StrmPath != "/strm/u115/NewPath/SignalZero.strm" {
-		t.Fatalf("PG17 同 remote_file_id 应收敛为唯一新路径: list=%+v err=%v", sharedList, err)
-	}
-
-	confirmID2, err := d.CreateEmbyDeleteConfirm(ctx, &EmbyDeleteConfirmRecord{
-		ServerName: "EmbyMain",
-		ItemID:     "item-del-2",
-		ItemName:   "Signal Zero 2",
-		Status:     "pending",
-	})
-	if err != nil || confirmID2 <= 0 {
-		t.Fatalf("PG17 CreateEmbyDeleteConfirm 失败: id=%d err=%v", confirmID2, err)
-	}
-	if ok, err := d.ClaimEmbyDeleteConfirm(ctx, confirmID2, "pending", "executing"); err != nil || !ok {
-		t.Fatalf("PG17 ClaimEmbyDeleteConfirm(executing) 失败: ok=%v err=%v", ok, err)
-	}
-	gotExec, err := d.GetEmbyDeleteConfirmByID(ctx, confirmID2)
-	if err != nil || gotExec == nil || gotExec.ExecutingAt == nil {
-		t.Fatalf("PG17 executing_at 应已落库: rec=%+v err=%v", gotExec, err)
-	}
-	if err := d.UpdateEmbyDeleteConfirmLastError(ctx, confirmID2, EmbyDeletePersistFailedPrefix+" pg test"); err != nil {
-		t.Fatalf("PG17 UpdateEmbyDeleteConfirmLastError 失败: %v", err)
-	}
-	if resetN, err := d.ResetExecutingEmbyDeleteConfirms(ctx); err != nil || resetN != 0 {
-		t.Fatalf("PG17 [persist_failed] 记录不应被 ResetExecutingEmbyDeleteConfirms 复位: resetN=%d err=%v", resetN, err)
-	}
-
-	// Audit Batch 3 (B-11) PG17 验证：5 处前缀 LIKE 对应 *_pattern_ops 索引与 pending_mi_slug 联合索引全部就位
-	for _, wantIdx := range []string{
-		"idx_strm_record_strm_path_pattern",
-		"idx_strm_record_storage_cloud_path_pattern",
-		"idx_strm_record_cloud_path_pattern",
-		"idx_cloud_file_cache_storage_cloud_path_pattern",
-		"ix_transferhistory_src_pattern",
-		"ix_strm_record_pending_mi_slug",
-	} {
-		var idxName string
-		if err := d.QueryRow(ctx, `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`, wantIdx).Scan(&idxName); err != nil || idxName != wantIdx {
-			t.Fatalf("PG17 缺少 B-11 性能索引 %s: got=%q err=%v", wantIdx, idxName, err)
-		}
 	}
 }

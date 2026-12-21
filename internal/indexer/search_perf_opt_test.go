@@ -292,9 +292,11 @@ type funcSpider struct {
 	fn     func(ctx context.Context, site *ResolvedSite, kw string, mtype domain.MediaType, category string, page int) (SpiderResult, error)
 }
 
-func (s *funcSpider) Name() string                  { return s.schema }
-func (s *funcSpider) PageSize() int                 { return 50 }
-func (s *funcSpider) Match(site *ResolvedSite) bool { return site != nil && site.Def.Schema == s.schema }
+func (s *funcSpider) Name() string  { return s.schema }
+func (s *funcSpider) PageSize() int { return 50 }
+func (s *funcSpider) Match(site *ResolvedSite) bool {
+	return site != nil && site.Def.Schema == s.schema
+}
 func (s *funcSpider) Search(ctx context.Context, site *ResolvedSite, kw string, mtype domain.MediaType, category string, page int) (SpiderResult, error) {
 	return s.fn(ctx, site, kw, mtype, category, page)
 }

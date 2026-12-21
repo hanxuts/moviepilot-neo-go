@@ -33,14 +33,14 @@ type b12FakeRuntime struct {
 	stdinClosed atomic.Bool
 }
 
-func (r *b12FakeRuntime) Kind() string               { return "binary" }
-func (r *b12FakeRuntime) PID() int                   { return 10001 }
-func (r *b12FakeRuntime) PGID() int                  { return 10001 }
-func (r *b12FakeRuntime) Client() *http.Client       { return r.client }
+func (r *b12FakeRuntime) Kind() string                 { return "binary" }
+func (r *b12FakeRuntime) PID() int                     { return 10001 }
+func (r *b12FakeRuntime) PGID() int                    { return 10001 }
+func (r *b12FakeRuntime) Client() *http.Client         { return r.client }
 func (r *b12FakeRuntime) Transport() http.RoundTripper { return r.client.Transport }
-func (r *b12FakeRuntime) SocketPath() string         { return r.socketPath }
-func (r *b12FakeRuntime) Token() string              { return r.token }
-func (r *b12FakeRuntime) CloseStdin()                { r.stdinClosed.Store(true) }
+func (r *b12FakeRuntime) SocketPath() string           { return r.socketPath }
+func (r *b12FakeRuntime) Token() string                { return r.token }
+func (r *b12FakeRuntime) CloseStdin()                  { r.stdinClosed.Store(true) }
 func (r *b12FakeRuntime) Kill() {
 	if r.client != nil {
 		r.client.CloseIdleConnections()

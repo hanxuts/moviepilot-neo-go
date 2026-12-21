@@ -42,7 +42,7 @@ export const NOTIFICATION_TEMPLATE_METAS: NotificationTemplateMeta[] = [
   {
     key: 'downloadAdded',
     label: '添加下载',
-    desc: '命中种子推送至下载器或 115 离线时发送',
+    desc: '命中种子推送至下载器时发送',
     defaultTitle: '{{ title_year }}{% if season_episode %} {{ season_episode }}{% endif %} 开始下载',
     defaultText:
       '站点：{{ site_name }}\n质量：{{ resource_term }}\n大小：{{ size }}\n做种：{{ seeders }}\n种子：{{ torrent_title }}',

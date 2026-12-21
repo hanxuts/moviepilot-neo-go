@@ -228,9 +228,9 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 
 	// 5. Mock qBittorrent 下载器（校验 Base64 torrent_content 与 multipart .torrent 上传）
 	var (
-		qbMu         sync.Mutex
-		qbUploaded   [][]byte
-		qbFileNames  []string
+		qbMu        sync.Mutex
+		qbUploaded  [][]byte
+		qbFileNames []string
 	)
 	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -410,9 +410,9 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 			t.Fatalf("GET /media/group/seasons/eg-001?tmdbid=1399 失败: status=%d body=%s", resp.StatusCode, string(body))
 		}
 		var grpSeasons []struct {
-			SeasonNumber int `json:"season_number"`
+			SeasonNumber int    `json:"season_number"`
 			Name         string `json:"name"`
-			EpisodeCount int `json:"episode_count"`
+			EpisodeCount int    `json:"episode_count"`
 			Episodes     []struct {
 				EpisodeNumber int    `json:"episode_number"`
 				Name          string `json:"name"`
@@ -750,7 +750,7 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /system/modulelist 失败: %d %s", resp.StatusCode, string(body))
 		}
-		for _, modID := range []string{"database", "metadata", "downloader", "mediaserver", "cloud115", "mediaproxy", "indexer", "pluginhost"} {
+		for _, modID := range []string{"database", "metadata", "downloader", "mediaserver", "indexer", "pluginhost"} {
 			if !strings.Contains(string(body), `"`+modID+`"`) {
 				t.Fatalf("modulelist 缺少核心模块 %s: %s", modID, string(body))
 			}
@@ -762,19 +762,13 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 			}
 		}
 
-		// 5c. Cache stats & prefix clear（覆盖 core / metadata / mediaproxy / cloud115 / 大小写前缀 / ClearRuntimeCaches）
-		uploadCache := api.NewDBUploadCacheStore(ctx, database, nil)
-		_ = uploadCache.Set("hash_http_1", []byte(`{"sha1":"h1"}`), time.Hour)
-		_ = uploadCache.Set("resume_http_active", []byte(`{"upload_id":"u-live","pick_code":"pc-live"}`), time.Hour)
-		unregUpload := cacheReg.Register(uploadCache.AsBucket("cloud115:upload", "115 上传哈希与续传缓存"))
-		defer unregUpload()
-
+		// 5c. Cache stats & prefix clear（覆盖 core / metadata / 运行时缓存 / 大小写前缀 / ClearRuntimeCaches）
 		fakeEdge := cache.NewWeightedCache[string, []byte](4096, func(k string, v []byte) uint32 {
 			return cache.ClampWeight(int64(len(k) + len(v)))
 		})
 		defer fakeEdge.Close()
 		fakeEdge.Set("img:1", make([]byte, 256), time.Hour)
-		unregEdge := cacheReg.Register(fakeEdge.AsBucket("mediaproxy:images", "Neo-Warp 图片边缘缓存"))
+		unregEdge := cacheReg.Register(fakeEdge.AsBucket("metadata:test", "运行时测试缓存"))
 		defer unregEdge()
 
 		lru.Set("recog:item1", "v1", time.Minute)
@@ -783,28 +777,17 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 		_, _ = lru.Get("recog:item1")
 
 		resp, body = doAuthedJSON(t, http.MethodGet, ts.URL+"/api/v1/system/cache/stats", adminTok, nil)
-		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"hits":`) || !strings.Contains(string(body), `"size":`) || !strings.Contains(string(body), `"otter/v2`) || !strings.Contains(string(body), `"metadata:tmdb"`) || !strings.Contains(string(body), `"mediaproxy:images"`) || !strings.Contains(string(body), `"cloud115:upload"`) {
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"hits":`) || !strings.Contains(string(body), `"size":`) || !strings.Contains(string(body), `"otter/v2`) || !strings.Contains(string(body), `"metadata:tmdb"`) || !strings.Contains(string(body), `"metadata:test"`) {
 			t.Fatalf("GET /system/cache/stats 异常: status=%d body=%s", resp.StatusCode, string(body))
 		}
 
-		// 大小写混合的 bucket 名与 mediaproxy 分区清理
-		resp, body = doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/system/cache/clear?prefix=Cloud115:upload", adminTok, nil)
+		// 元数据缓存分区清理
+		resp, body = doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/system/cache/clear?prefix=metadata:", adminTok, nil)
 		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"success":true`) {
-			t.Fatalf("DELETE /system/cache/clear?prefix=Cloud115:upload 失败: status=%d body=%s", resp.StatusCode, string(body))
-		}
-		if _, hit := uploadCache.Get("hash_http_1"); hit {
-			t.Fatalf("Cloud115:upload 大小写混合清理未清掉 hash_http_1")
-		}
-		if _, hit := uploadCache.Get("resume_http_active"); !hit {
-			t.Fatalf("清理 cloud115:upload 不得误删活跃 resume_http_active")
-		}
-
-		resp, body = doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/system/cache/clear?prefix=mediaproxy", adminTok, nil)
-		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"success":true`) {
-			t.Fatalf("DELETE /system/cache/clear?prefix=mediaproxy 失败: status=%d body=%s", resp.StatusCode, string(body))
+			t.Fatalf("DELETE /system/cache/clear?prefix=metadata: 失败: status=%d body=%s", resp.StatusCode, string(body))
 		}
 		if _, hit := fakeEdge.Get("img:1"); hit {
-			t.Fatalf("mediaproxy 清理未清掉 mediaproxy:images")
+			t.Fatalf("metadata: 清理未清掉 metadata:test")
 		}
 
 		resp, body = doAuthedJSON(t, http.MethodDelete, ts.URL+"/api/v1/system/cache/clear?prefix=recog:", adminTok, nil)
@@ -825,17 +808,14 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 		if _, hit := lru.Get("cal:keep"); hit {
 			t.Fatalf("全量清空缓存后 cal:keep 仍存在")
 		}
-		if _, hit := uploadCache.Get("resume_http_active"); !hit {
-			t.Fatalf("全量清空缓存不得误删活跃 resume_http_active")
-		}
 
 		// ClearRuntimeCaches（Telegram /clear_cache 入口）应联动清空 CacheRegistry
 		fakeEdge.Set("img:tg", make([]byte, 128), time.Hour)
 		if cleared := srv.ClearRuntimeCaches(); cleared < 1 {
-			t.Fatalf("ClearRuntimeCaches 应清理 mediaproxy:images，实际 cleared=%d", cleared)
+			t.Fatalf("ClearRuntimeCaches 应清理 metadata:test，实际 cleared=%d", cleared)
 		}
 		if _, hit := fakeEdge.Get("img:tg"); hit {
-			t.Fatalf("ClearRuntimeCaches 后 mediaproxy:images 未清空")
+			t.Fatalf("ClearRuntimeCaches 后 metadata:test 未清空")
 		}
 	})
 
@@ -1204,7 +1184,7 @@ func TestLegacyParityAllEndpoints(t *testing.T) {
 			bpp  uint16
 			data []byte
 		}{
-			{w: 48, h: 48, bpp: 32, data: corruptPNG},                 // 残缺 PNG：应被跳过
+			{w: 48, h: 48, bpp: 32, data: corruptPNG},                  // 残缺 PNG：应被跳过
 			{w: 1, h: 1, bpp: 8, data: bytes.Repeat([]byte{0x11}, 64)}, // 同尺寸 8-bit BMP
 			{w: 1, h: 1, bpp: 0, data: valid48PNG},                     // 合法 PNG 且 bpp=0：默认 32-bit 胜出
 		})

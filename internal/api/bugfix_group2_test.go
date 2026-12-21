@@ -8,17 +8,13 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/api"
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
@@ -31,7 +27,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/filter"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaproxy"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 )
 
@@ -102,7 +97,6 @@ type group2TestEnv struct {
 	bus        *eventbus.Bus
 	filterEng  *filter.Engine
 	catMatcher *metainfo.CategoryMatcher
-	proxyCtrl  *mediaproxy.Controller
 	subRepo    *chain.DBSubscribeRepository
 	configDir  string
 	cleanup    func()
@@ -178,10 +172,6 @@ func newGroup2TestEnv(t *testing.T) *group2TestEnv {
 		Filter:     filterEng,
 		Events:     bus,
 	})
-	proxyCtrl := mediaproxy.NewController(mediaproxy.ControllerDeps{
-		SigningSecret: boot.ResourceSecretKey,
-	})
-
 	srv := api.NewServer(api.Dependencies{
 		Config:          cfgMgr,
 		DB:              database,
@@ -198,7 +188,6 @@ func newGroup2TestEnv(t *testing.T) *group2TestEnv {
 		MediaChain:      mediaChain,
 		SubscribeChain:  subChain,
 		SubscribeRepo:   subRepo,
-		MediaProxyCtrl:  proxyCtrl,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	tok := loginTestToken(t, ts.URL, "admin", "Admin@2026!")
@@ -210,11 +199,9 @@ func newGroup2TestEnv(t *testing.T) *group2TestEnv {
 		bus:        bus,
 		filterEng:  filterEng,
 		catMatcher: catMatcher,
-		proxyCtrl:  proxyCtrl,
 		subRepo:    subRepo,
 		configDir:  tmpDir,
 		cleanup: func() {
-			_ = proxyCtrl.Stop(context.Background())
 			ts.Close()
 			bus.Close()
 			_ = logMgr.Close(context.Background())
@@ -526,54 +513,7 @@ func TestGroup2_NeoWarpAtomicReloadTMDBTypeAndUserValidation(t *testing.T) {
 	env := newGroup2TestEnv(t)
 	defer env.cleanup()
 
-	// 1. BUG-022: Neo-Warp 启动后提交坏配置或占用端口 -> 返回 400、不写 DB、不停旧反代
-	mockEmby := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"ServerName":"LiveEmby"}`))
-	}))
-	defer mockEmby.Close()
-
-	startResp, startBody := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/mediaproxy/start", env.token, map[string]any{
-		"listen_addr":  "127.0.0.1:0",
-		"server_type":  "emby",
-		"upstream_url": mockEmby.URL,
-	})
-	if startResp.StatusCode != http.StatusOK {
-		t.Fatalf("启动 Neo-Warp 失败: %d %s", startResp.StatusCode, string(startBody))
-	}
-	liveAddr, _ := env.proxyCtrl.Status()["listen_addr"].(string)
-	if liveAddr == "" {
-		t.Fatal("Neo-Warp 未返回有效监听地址")
-	}
-
-	blocker, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer blocker.Close()
-
-	for _, badCfg := range []map[string]any{
-		{"listen_addr": "not-an-addr"},
-		{"upstream_url": "file:///etc/passwd"},
-		{"listen_addr": blocker.Addr().String()},
-	} {
-		resp, _ := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/mediaproxy/config", env.token, badCfg)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("非法或冲突的 Neo-Warp 配置 %+v 应返回 400，实际=%d", badCfg, resp.StatusCode)
-		}
-	}
-
-	// 验证 DB 未被污染且原反代端口仍正常响应
-	_, cfgRaw := doAuthedJSON(t, http.MethodGet, env.ts.URL+"/api/v1/mediaproxy/config", env.token, nil)
-	if strings.Contains(string(cfgRaw), "not-an-addr") || strings.Contains(string(cfgRaw), "file:///etc/passwd") {
-		t.Fatalf("非法 Neo-Warp 配置不应落盘: %s", string(cfgRaw))
-	}
-	embyCheck, err := http.Get("http://" + liveAddr + "/System/Info/Public")
-	if err != nil || embyCheck.StatusCode != http.StatusOK {
-		t.Fatalf("坏配置被拒后原 Neo-Warp 反代实例应继续存活: resp=%v err=%v", embyCheck, err)
-	}
-	embyCheck.Body.Close()
-
-	// 2. BUG-035: TMDB credits/recommend/similar 及 media 详情对非法媒体类型返回 400
+	// 1. BUG-035: TMDB credits/recommend/similar 及 media 详情对非法媒体类型返回 400
 	for _, badPath := range []string{
 		"/api/v1/tmdb/credits/550/bogus",
 		"/api/v1/tmdb/recommend/550/bogus",
@@ -670,56 +610,5 @@ func TestGroup2_NeoWarpAtomicReloadTMDBTypeAndUserValidation(t *testing.T) {
 	_, getUCBody := doAuthedJSON(t, http.MethodGet, env.ts.URL+"/api/v1/user/config/BT_TEST_KEY", env.token, nil)
 	if !strings.Contains(string(getUCBody), `"velvet"`) {
 		t.Fatalf("非法/超限写入后原用户配置被破坏: %s", string(getUCBody))
-	}
-
-	// 5. 观察项-1: setup-wizard 前置校验拒绝非法模块参数，且合法保存触发 EventConfigUpdated
-	badWizResp, _ := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/system/setup-wizard", env.token, map[string]any{
-		"neowarp": map[string]any{"enabled": true, "port": 8199, "upstream_url": "file:///etc/passwd"},
-	})
-	if badWizResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("setup-wizard 非法 upstream_url 应前置拦截 400，实际=%d", badWizResp.StatusCode)
-	}
-
-	var (
-		evMu   sync.Mutex
-		evKeys []string
-	)
-	unsub := env.bus.Subscribe(domain.EventConfigUpdated, func(_ context.Context, ev domain.Event) {
-		if m, ok := ev.Payload.(map[string]any); ok {
-			if ks, ok := m["keys"].([]string); ok {
-				evMu.Lock()
-				evKeys = append(evKeys, ks...)
-				evMu.Unlock()
-			}
-		}
-	})
-	defer unsub()
-
-	wizOKResp, wizOKBody := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/system/setup-wizard", env.token, map[string]any{
-		"neowarp": map[string]any{
-			"enabled":      true,
-			"port":         strconv.IntSize*100 + 89,
-			"server_type":  "emby",
-			"upstream_url": mockEmby.URL,
-		},
-	})
-	if wizOKResp.StatusCode != http.StatusOK {
-		t.Fatalf("setup-wizard 合法保存失败: %d %s", wizOKResp.StatusCode, string(wizOKBody))
-	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		evMu.Lock()
-		ok := slices.Contains(evKeys, "NeoWarpConfig") && slices.Contains(evKeys, "SetupWizardState")
-		evMu.Unlock()
-		if ok {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	evMu.Lock()
-	hasReloadKeys := slices.Contains(evKeys, "NeoWarpConfig") && slices.Contains(evKeys, "SetupWizardState")
-	evMu.Unlock()
-	if !hasReloadKeys {
-		t.Fatalf("setup-wizard 未广播完整热重载事件: %v", evKeys)
 	}
 }

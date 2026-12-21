@@ -116,11 +116,11 @@ func TestIssue60_LegacyDoubanOnlySubscribeResolvesAliasesAndSelfHealsTMDBID(t *t
 	hotDir := t.TempDir()
 	_ = writeHotOverlayForTest(t, filepath.Join(hotDir, "sites"), map[string]*indexer.SiteDefinition{
 		"127.0.0.1": {
-			ID:     "testsite",
-			Name:   "TestSite",
-			Domain: "127.0.0.1",
-			URL:    ptSrv.URL,
-			Public: true,
+			ID:           "testsite",
+			Name:         "TestSite",
+			Domain:       "127.0.0.1",
+			URL:          ptSrv.URL,
+			Public:       true,
 			Schema:       "NexusPhp",
 			RSSSearchURL: ptSrv.URL + "/rss?q={keyword}",
 		},

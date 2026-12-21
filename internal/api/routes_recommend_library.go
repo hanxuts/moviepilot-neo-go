@@ -27,11 +27,11 @@ import (
 )
 
 const (
-	defaultLibraryRecommendCacheTTL    = 5 * time.Minute
-	maxLibraryRecommendCacheBuckets    = 64
-	defaultLibraryRecommendPageCount   = 20
-	maxLibraryRecommendPageCount       = 50
-	maxLibraryRecommendBackdropEnrich  = 20
+	defaultLibraryRecommendCacheTTL   = 5 * time.Minute
+	maxLibraryRecommendCacheBuckets   = 64
+	defaultLibraryRecommendPageCount  = 20
+	maxLibraryRecommendPageCount      = 50
+	maxLibraryRecommendBackdropEnrich = 20
 )
 
 // LibraryRecommendSource 对外暴露的安全本地媒体库推荐源描述（严禁包含宿主机物理路径）。
@@ -114,10 +114,6 @@ func normalizeLibraryStorage(raw string) string {
 	switch s {
 	case "", "local", "本地":
 		return "local"
-	case "115", "u115", "115网盘":
-		return "u115"
-	case "139", "u139", "139yun", "cloud139", "移动云盘":
-		return "u139"
 	default:
 		return s
 	}
@@ -813,7 +809,7 @@ func resolveCandidateMediaType(rawType string, dirType domain.MediaType) domain.
 }
 
 // isLocalLibraryStorage 仅当整理记录与命中的白名单目录均为本地存储时才允许执行本机磁盘 stat 校验，
-// 严禁对 u115/u139/alipan 等非本地云盘路径调用 os.Stat。
+// 严禁对非本地存储路径调用 os.Stat。
 func isLocalLibraryStorage(transferStorage, dirStorage string) bool {
 	return normalizeLibraryStorage(transferStorage) == "local" && dirStorage == "local"
 }
@@ -1117,7 +1113,7 @@ func aggregateLibraryRecommendItemsWithStat(
 			continue
 		}
 
-		// 1b. 本地存储存在性校验（仅对 local 存储执行，严禁对 u115/u139/alipan 等非本地云盘调用 os.Stat）：
+		// 1b. 本地存储存在性校验（仅对 local 存储执行，严禁对非本地存储调用 os.Stat）：
 		// 挂载点/单测兼容护栏：先校验库根目录 dir.LibraryPath 是否真实存在于本机磁盘；
 		// 仅当根目录存在时校验 tr.Dest，若文件已移走/删除则跳过该条历史记录；
 		// 若根目录本身不存在（纯内存单测虚拟路径或容器外挂盘临时未就绪），不因磁盘检查误清空整库，

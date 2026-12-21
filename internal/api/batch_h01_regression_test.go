@@ -162,12 +162,12 @@ func TestLoop7_01_SearchRoutesMaskPTCredentialsForNonAdmin(t *testing.T) {
 	searchEng := indexer.NewSearchEngine(spiders, nil)
 	searchChain := chain.NewSearchChain(siteChain, searchEng, nil, nil)
 	srv = NewServer(Dependencies{
-		Config:      cfgMgr,
-		DB:          database,
-		Auth:        srv.deps.Auth,
-		SiteChain:   siteChain,
+		Config:       cfgMgr,
+		DB:           database,
+		Auth:         srv.deps.Auth,
+		SiteChain:    siteChain,
 		SearchEngine: searchEng,
-		SearchChain: searchChain,
+		SearchChain:  searchChain,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

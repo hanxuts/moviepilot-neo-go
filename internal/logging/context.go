@@ -1,5 +1,5 @@
 // Package logging 实现 NeoLog v2 结构化可观测日志引擎：
-// Go slog NDJSON + zstd 归档轮转、13 隔离板块（metadata/mediaproxy 高频降噪）、
+// Go slog NDJSON + zstd 归档轮转、13 隔离板块（metadata 高频降噪）、
 // 免重启分板块动态调级（自动 TTL 回落）、5s 突发重复折叠（Burst Guard）、
 // context trace_id/span_ms 穿透、出口深度脱敏、事件驱动 SSE 订阅与诊断包导出。
 // 本包属于 L1 基础设施层，仅依赖标准库、klauspost/compress/zstd 与 L0 internal/domain。

@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { AppErrorBoundary } from './RouteErrorBoundary'
-import { TransferQueueNavbarIndicator, useTransferQueue } from '@/features/history/TransferQueuePanel'
 import { ACTIVE_DOWNLOADS_QUERY_KEY, LOGGING_SCOPES_QUERY_KEY } from '@/lib/api/queryInvalidation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -12,7 +11,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Cloud,
   Code2,
   Compass,
   CornerDownLeft,
@@ -173,7 +171,6 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/downloads', label: '下载管理', icon: Download },
       { to: '/history', label: '整理历史', icon: Clapperboard },
       { to: '/files', label: '文件管理', icon: FolderOpen },
-      { to: '/cloud', label: '云盘与 STRM', icon: Cloud },
     ],
   },
   {
@@ -208,7 +205,6 @@ const MOBILE_MORE_TASK_ITEMS: Array<NavItem & { desc: string }> = [
   { to: '/downloads', label: '下载管理', desc: '活跃任务与队列', icon: Download },
   { to: '/history', label: '整理历史', desc: '入库记录与重试', icon: Clapperboard },
   { to: '/files', label: '文件管理', desc: '本地与网盘', icon: FolderOpen },
-  { to: '/cloud', label: '云盘与 STRM', desc: '多云盘与直链', icon: Cloud },
 ]
 
 // 移动端「更多」抽屉第二分组：发现与订阅（剔除底部主导航已直达的订阅/搜索/仪表板/日历）
@@ -591,7 +587,6 @@ const NAV_ITEM_KEYWORDS: Record<string, string[]> = {
   '/downloads': ['下载', '下载管理', '下载器', '任务', 'download'],
   '/history': ['整理', '媒体整理', '整理历史', '历史', '转移', 'history'],
   '/files': ['文件', '文件管理', '目录', 'files'],
-  '/cloud': ['云盘', 'strm', '115', '139', 'u139', '移动云盘', '网盘', 'cloud'],
   '/plugins': ['插件', '扩展', 'plugin'],
   '/sites': ['站点', '索引', 'pt', 'site'],
   '/settings': ['设定', '设置', '系统设置', '配置', '规则', 'setting'],
@@ -842,7 +837,6 @@ function NavbarInlineSearch({
     { to: '/subscribe/tv', label: '剧集订阅', icon: Tv },
     { to: '/downloads', label: '下载管理', icon: Download },
     { to: '/history', label: '整理历史', icon: Clapperboard },
-    { to: '/cloud', label: '云盘与 STRM', icon: Cloud },
   ] as const
 
   // 构建有序键盘候选项列表，驱动 ArrowDown / ArrowUp / Enter 与 aria-activedescendant
@@ -2676,13 +2670,8 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
     retry: false,
   })
 
-  // 共享活跃整理队列与移动端「更多」徽点按需探测：
-  // 1. 桌面端空队列不每 5s 轮询，仅首次探测并在出现活跃任务时自动 1.5s 高频刷新；
-  // 2. 活跃下载徽点仅在移动端视口或「更多」抽屉打开时启用，且复用 ['download', 'tasks', ''] 避免与下载页双发。
+  // 活跃下载徽点仅在移动端视口或「更多」抽屉打开时启用，且复用 ['download', 'tasks', ''] 避免与下载页双发。
   const mobileActivityEnabled = isAuthenticated && isSuperuser && (!isDesktopViewport || mobileMoreOpen)
-  const transferQueueQuery = useTransferQueue(isAuthenticated && isSuperuser, {
-    idlePollInterval: mobileActivityEnabled ? 30000 : false,
-  })
   const activeDownloadsQuery = useQuery({
     queryKey: ACTIVE_DOWNLOADS_QUERY_KEY,
     queryFn: async () => {
@@ -2699,9 +2688,8 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
     refetchIntervalInBackground: false,
     retry: false,
   })
-  const activeTransferCount = transferQueueQuery.data?.length ?? 0
   const activeDownloadCount = activeDownloadsQuery.data?.length ?? 0
-  const hasMoreActivity = activeDownloadCount > 0 || activeTransferCount > 0
+  const hasMoreActivity = activeDownloadCount > 0
 
   // 仅在打开用户菜单且为超管时惰性查询初始化向导状态（未登录/非超管或菜单关闭时不发请求）
   const setupWizardQuery = useQuery({
@@ -3202,11 +3190,6 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                 </button>
               </IconTooltip>
 
-              {/* 2.2 全局 115 上传与秒传进度胶囊（仅超管且活跃时显现） */}
-              {isAuthenticated && isSuperuser && (
-                <TransferQueueNavbarIndicator items={transferQueueQuery.data ?? []} />
-              )}
-
               {/* 3. 全局隐私高斯模糊开关（桌面/平板外显，移动端收纳于「更多」抽屉） */}
               <IconTooltip label={privacyMode ? '关闭隐私模式' : '开启隐私模式'}>
                 <button
@@ -3466,7 +3449,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                 onClick={() => setMobileMoreOpen(true)}
                 title={
                   hasMoreActivity
-                    ? `有 ${activeDownloadCount + activeTransferCount} 个活跃下载或整理任务`
+                    ? `有 ${activeDownloadCount} 个活跃下载任务`
                     : undefined
                 }
                 className={cn(
@@ -3543,12 +3526,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               {MOBILE_MORE_TASK_ITEMS.map(item => {
                 const Icon = item.icon
                 const active = isNavItemActive(item, location.pathname)
-                const badgeCount =
-                  item.to === '/downloads'
-                    ? activeDownloadCount
-                    : item.to === '/history'
-                      ? activeTransferCount
-                      : 0
+                const badgeCount = item.to === '/downloads' ? activeDownloadCount : 0
                 return (
                   <Link
                     key={item.to}
@@ -3678,7 +3656,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">快捷工具</div>
             <div className="grid grid-cols-2 gap-2">
-              {SHORTCUT_TOOLS.filter(t => t.id !== 'cloud').map(tool => {
+              {SHORTCUT_TOOLS.map(tool => {
                 const Icon = tool.icon
                 return (
                   <button

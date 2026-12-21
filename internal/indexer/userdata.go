@@ -84,21 +84,21 @@ var All24SiteSchemas = []string{
 
 // SiteUserData 对应存量 siteuserdata 表与前端展示投影。
 type SiteUserData struct {
-	Domain         string      `json:"domain"`
-	SiteName       string      `json:"name,omitempty"`
-	Schema         string      `json:"schema,omitempty"`
-	Username       string      `json:"username"`
-	UserID         string      `json:"userid"`
-	UserLevel      string      `json:"user_level"`
-	JoinAt         string      `json:"join_at"`
-	Bonus          float64     `json:"bonus"`
-	Upload         int64       `json:"upload"`
-	Download       int64       `json:"download"`
-	Ratio          float64     `json:"ratio"`
-	Seeding        int         `json:"seeding"`
-	Leeching       int         `json:"leeching"`
-	SeedingSize    int64       `json:"seeding_size"`
-	LeechingSize   int64       `json:"leeching_size"`
+	Domain                string      `json:"domain"`
+	SiteName              string      `json:"name,omitempty"`
+	Schema                string      `json:"schema,omitempty"`
+	Username              string      `json:"username"`
+	UserID                string      `json:"userid"`
+	UserLevel             string      `json:"user_level"`
+	JoinAt                string      `json:"join_at"`
+	Bonus                 float64     `json:"bonus"`
+	Upload                int64       `json:"upload"`
+	Download              int64       `json:"download"`
+	Ratio                 float64     `json:"ratio"`
+	Seeding               int         `json:"seeding"`
+	Leeching              int         `json:"leeching"`
+	SeedingSize           int64       `json:"seeding_size"`
+	LeechingSize          int64       `json:"leeching_size"`
 	SeedingInfo           [][]float64 `json:"seeding_info"` // API 投影二维数组 [[seeders, size], ...]
 	MessageUnread         int         `json:"message_unread"`
 	MessageUnreadContents [][]string  `json:"message_unread_contents,omitempty"` // 存量表契约 [[title, date, content], ...]
@@ -723,23 +723,23 @@ func buildUserDataRequest(site *ResolvedSite, schema string) (targetURL, method 
 }
 
 var (
-	reUserIDHref   = regexp.MustCompile(`userdetails\.php\?id=(\d+)`)
-	reUploadText   = regexp.MustCompile(`(?i)(?:上传量|上傳量|上传|上傳|Uploaded|UL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
-	reDownloadText = regexp.MustCompile(`(?i)(?:下载量|下載量|下载|下載|Downloaded|DL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
-	reRatioText    = regexp.MustCompile(`(?i)(?:分享率|比率|Ratio)\]?\s*[:：]?\s*(无限|無限|Inf|∞|[\d,.]+)`)
-	reSeedingText  = regexp.MustCompile(`(?i)(?:当前做种数|當前做種數|当前做种|當前做種|做种数|做種數|做种中|做種中|做种|做種|Torrents\s*seeding|Seeding|Active\s*Seed)\]?\s*[:：]?\s*([\d,]+)`)
-	reLeechingText = regexp.MustCompile(`(?i)(?:当前下载数|當前下載數|当前下载|當前下載|下载数|下載數|下载中|下載中|Torrents\s*leeching|Leeching)\]?\s*[:：]?\s*([\d,]+)`)
-	reUnreadText        = regexp.MustCompile(`(?i)(?:未读消息|未讀消息|新短讯|新短訊|Unread)\]?\s*[:：]?\s*([\d,]+)`)
-	reUnreadInboxNew    = regexp.MustCompile(`(?i)(?:inbox|收件箱)[^()\r\n]{0,40}\(\s*([\d,]+)\s*(?:新|new|未读|未讀)`)
-	reUnreadNoNew       = regexp.MustCompile(`(?i)(?:无新短讯|無新短訊|no\s+new\s+messages?)`)
-	reUnreadInbox       = regexp.MustCompile(`(?i)\binbox\s*[:：]?\s*([\d,]+)`)
-	reTTGArrowSeeding   = regexp.MustCompile(`(?i)<img\b[^>]*src=["']?/pic/arrowup\.gif["']?[^>]*>(?:(?:\s|&nbsp;|<[^>]+>)*?)([\d,]+)`)
-	reTTGArrowLeeching  = regexp.MustCompile(`(?i)<img\b[^>]*src=["']?/pic/arrowdown\.gif["']?[^>]*>(?:(?:\s|&nbsp;|<[^>]+>)*?)([\d,]+)`)
-	reLevelText         = regexp.MustCompile(`(?i)(?:等级|等級|用户组|用戶組|Class|Level)\]?\s*[:：]?\s*\[?([A-Za-z0-9_\-\s\p{Han}]{2,24})`)
-	reUsernameHTML = regexp.MustCompile(`userdetails\.php\?id=\d+(?:["']|\s)[^>]*>(?:<[^>]+>)*([^<]{1,40})`)
-	reScriptStyle  = regexp.MustCompile(`(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>`)
-	reImgAltTitle  = regexp.MustCompile(`(?i)<img\b[^>]*?\b(?:title|alt)="([^"]{1,32})"[^>]*>`)
-	reHTMLTags     = regexp.MustCompile(`<[^>]+>`)
+	reUserIDHref       = regexp.MustCompile(`userdetails\.php\?id=(\d+)`)
+	reUploadText       = regexp.MustCompile(`(?i)(?:上传量|上傳量|上传|上傳|Uploaded|UL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
+	reDownloadText     = regexp.MustCompile(`(?i)(?:下载量|下載量|下载|下載|Downloaded|DL)\]?\s*[:：]?\s*([\d,.]+\s*(?:PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|B))`)
+	reRatioText        = regexp.MustCompile(`(?i)(?:分享率|比率|Ratio)\]?\s*[:：]?\s*(无限|無限|Inf|∞|[\d,.]+)`)
+	reSeedingText      = regexp.MustCompile(`(?i)(?:当前做种数|當前做種數|当前做种|當前做種|做种数|做種數|做种中|做種中|做种|做種|Torrents\s*seeding|Seeding|Active\s*Seed)\]?\s*[:：]?\s*([\d,]+)`)
+	reLeechingText     = regexp.MustCompile(`(?i)(?:当前下载数|當前下載數|当前下载|當前下載|下载数|下載數|下载中|下載中|Torrents\s*leeching|Leeching)\]?\s*[:：]?\s*([\d,]+)`)
+	reUnreadText       = regexp.MustCompile(`(?i)(?:未读消息|未讀消息|新短讯|新短訊|Unread)\]?\s*[:：]?\s*([\d,]+)`)
+	reUnreadInboxNew   = regexp.MustCompile(`(?i)(?:inbox|收件箱)[^()\r\n]{0,40}\(\s*([\d,]+)\s*(?:新|new|未读|未讀)`)
+	reUnreadNoNew      = regexp.MustCompile(`(?i)(?:无新短讯|無新短訊|no\s+new\s+messages?)`)
+	reUnreadInbox      = regexp.MustCompile(`(?i)\binbox\s*[:：]?\s*([\d,]+)`)
+	reTTGArrowSeeding  = regexp.MustCompile(`(?i)<img\b[^>]*src=["']?/pic/arrowup\.gif["']?[^>]*>(?:(?:\s|&nbsp;|<[^>]+>)*?)([\d,]+)`)
+	reTTGArrowLeeching = regexp.MustCompile(`(?i)<img\b[^>]*src=["']?/pic/arrowdown\.gif["']?[^>]*>(?:(?:\s|&nbsp;|<[^>]+>)*?)([\d,]+)`)
+	reLevelText        = regexp.MustCompile(`(?i)(?:等级|等級|用户组|用戶組|Class|Level)\]?\s*[:：]?\s*\[?([A-Za-z0-9_\-\s\p{Han}]{2,24})`)
+	reUsernameHTML     = regexp.MustCompile(`userdetails\.php\?id=\d+(?:["']|\s)[^>]*>(?:<[^>]+>)*([^<]{1,40})`)
+	reScriptStyle      = regexp.MustCompile(`(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>`)
+	reImgAltTitle      = regexp.MustCompile(`(?i)<img\b[^>]*?\b(?:title|alt)="([^"]{1,32})"[^>]*>`)
+	reHTMLTags         = regexp.MustCompile(`<[^>]+>`)
 	// 适配新版 NexusPHP / Audiences 现代化顶部用户栏（指标封装在 data-uploader-* 属性与 mytorrent 链接中）
 	reDataUploaderStats = regexp.MustCompile(`(?i)data-uploader-stats="([^"]+)"`)
 	reDataUploaderLabel = regexp.MustCompile(`(?i)data-uploader-label="([^"]+)"`)

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
@@ -90,8 +89,6 @@ func TestBug004_CrossMountHardlinkFallbackRecordsCopyModeAndLogsWarn(t *testing.
 	tc := NewTransferChain(TransferChainDeps{
 		Projector: domain.PathProjector{
 			LocalRoot: filepath.Join(tmpDir, "library"),
-			CloudRoot: "/media",
-			StrmRoot:  filepath.Join(tmpDir, "strm"),
 		},
 		LocalExec:    localExec,
 		HistoryStore: histStore,
@@ -127,141 +124,5 @@ func TestBug004_CrossMountHardlinkFallbackRecordsCopyModeAndLogsWarn(t *testing.
 	logOutput := logBuf.String()
 	if !strings.Contains(logOutput, "level=WARN") || !strings.Contains(logOutput, "跨挂载点") {
 		t.Fatalf("应输出 WARN 日志明确提示硬链接降级为复制，实际日志=%s", logOutput)
-	}
-}
-
-type bugfixCloud139ProgressExec struct {
-	rapidHit bool
-	gate     chan struct{}
-}
-
-func (e *bugfixCloud139ProgressExec) UploadToCloud(ctx context.Context, storageSlug, localPath, targetCloudPath string) (*CloudUploadResult, error) {
-	return e.UploadToCloudWithOptions(ctx, storageSlug, localPath, targetCloudPath, CloudUploadOptions{})
-}
-
-func (e *bugfixCloud139ProgressExec) RenameCloudFile(context.Context, string, string, string) error {
-	return nil
-}
-
-func (e *bugfixCloud139ProgressExec) MoveCloudFile(context.Context, string, string, string) (*CloudUploadResult, error) {
-	return &CloudUploadResult{}, nil
-}
-
-func (e *bugfixCloud139ProgressExec) UploadToCloudWithOptions(_ context.Context, _ string, _ string, targetCloudPath string, opts CloudUploadOptions) (*CloudUploadResult, error) {
-	if opts.RapidOnly {
-		if e.rapidHit {
-			if opts.OnProgress != nil {
-				opts.OnProgress(UploadProgressSnapshot{Stage: "rapid_hit", Percent: 100})
-			}
-			return &CloudUploadResult{
-				RemoteFileID: "fid_139_rapid",
-				CloudPath:    targetCloudPath,
-				FileSize:     128,
-				Rapid:        true,
-			}, nil
-		}
-		return &CloudUploadResult{NeedUpload: true}, nil
-	}
-	if e.gate != nil {
-		<-e.gate
-	}
-	if opts.OnProgress != nil {
-		opts.OnProgress(UploadProgressSnapshot{Stage: "uploading", UploadedBytes: 64, TotalBytes: 128, Percent: 50})
-	}
-	return &CloudUploadResult{
-		RemoteFileID: "fid_139_upload",
-		CloudPath:    targetCloudPath,
-		FileSize:     128,
-		Rapid:        false,
-	}, nil
-}
-
-func TestBug039_Cloud139UploadAndRapidModesUse139Identifiers(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-	srcFile := filepath.Join(tmpDir, "Fight.Club.1999.1080p.mkv")
-	if err := os.WriteFile(srcFile, []byte("139-video-payload"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rel, err := domain.NewMediaRelPath("电影/搏击俱乐部 (1999)/搏击俱乐部 (1999).mkv")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. u139 秒传命中：ActualMode 与历史记录均为 rapid_139
-	histRapid := &bugfixMemHistoryStore{}
-	tcRapid := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{
-			LocalRoot: filepath.Join(tmpDir, "local"),
-			CloudRoot: "/media",
-			StrmRoot:  filepath.Join(tmpDir, "strm"),
-		},
-		CloudExec:    &bugfixCloud139ProgressExec{rapidHit: true},
-		HistoryStore: histRapid,
-	})
-	defer tcRapid.Close()
-
-	outRapid, err := tcRapid.Execute(ctx, TransferTask{
-		Mode:         TransferModeLocalUpload139,
-		SrcStorage:   "local",
-		SrcPath:      srcFile,
-		DestStorage:  "u139",
-		StorageSlug:  "u139",
-		MediaRelPath: rel,
-		AsyncUpload:  true,
-	})
-	if err != nil || !outRapid.Status || outRapid.ActualMode != TransferModeLocalRapid139 {
-		t.Fatalf("u139 秒传命中应返回 rapid_139，实际 out=%+v err=%v", outRapid, err)
-	}
-	if recs := histRapid.all(); len(recs) != 1 || recs[0].Mode != string(TransferModeLocalRapid139) {
-		t.Fatalf("u139 秒传历史应记录 rapid_139，实际=%+v", recs)
-	}
-
-	// 2. u139 未命中秒传转异步分片上传：入队返回 upload_139，队列快照与完成后历史记录均为 upload_139
-	gate := make(chan struct{})
-	doneCh := make(chan *TransferOutcome, 1)
-	histUpload := &bugfixMemHistoryStore{}
-	tcUpload := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{
-			LocalRoot: filepath.Join(tmpDir, "local2"),
-			CloudRoot: "/media",
-			StrmRoot:  filepath.Join(tmpDir, "strm2"),
-		},
-		CloudExec:    &bugfixCloud139ProgressExec{rapidHit: false, gate: gate},
-		HistoryStore: histUpload,
-	})
-	defer tcUpload.Close()
-
-	outQueued, err := tcUpload.Execute(ctx, TransferTask{
-		Mode:         TransferModeLocalUpload115, // 即使调用方误传 upload_115，只要目标为 u139 也必须自动规范化为 upload_139
-		SrcStorage:   "local",
-		SrcPath:      srcFile,
-		DestStorage:  "u139",
-		StorageSlug:  "u139",
-		MediaRelPath: rel,
-		AsyncUpload:  true,
-		OnAsyncComplete: func(_ context.Context, fin *TransferOutcome, _ error) {
-			doneCh <- fin
-		},
-	})
-	if err != nil || !outQueued.Queued || outQueued.ActualMode != TransferModeLocalUpload139 {
-		t.Fatalf("u139 异步上传入队应返回 ActualMode=upload_139，实际 out=%+v err=%v", outQueued, err)
-	}
-	active := tcUpload.ActiveTasks()
-	if len(active) != 1 || active[0].Mode != string(TransferModeLocalUpload139) {
-		t.Fatalf("活跃队列项 mode 应为 upload_139，实际=%+v", active)
-	}
-	close(gate)
-
-	select {
-	case fin := <-doneCh:
-		if fin == nil || !fin.Status || fin.ActualMode != TransferModeLocalUpload139 {
-			t.Fatalf("u139 异步分片上传完成后 ActualMode 应为 upload_139，实际=%+v", fin)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("等待 u139 异步上传完成超时")
-	}
-	if recs := histUpload.all(); len(recs) != 1 || recs[0].Mode != string(TransferModeLocalUpload139) {
-		t.Fatalf("u139 上传完成历史应记录 upload_139，实际=%+v", recs)
 	}
 }

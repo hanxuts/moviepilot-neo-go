@@ -51,7 +51,6 @@ type aggregatedTransferBatch struct {
 	FileCount      int
 	TotalSize      int64
 	HasLocal       bool
-	HasCloud       bool
 	timer          *time.Timer
 	timerGen       uint64
 }
@@ -79,7 +78,7 @@ func (b *aggregatedTransferBatch) anyDownloadHash() string {
 	return ""
 }
 
-// transferNotifyAggregator 将同一部剧同季（或同一部电影多文件）的密集入库与 115 排队上传入库事件
+// transferNotifyAggregator 将同一部剧同季（或同一部电影多文件）的密集入库事件
 // 智能聚合成单条汇总通知，彻底根治整季入库逐集刷屏，同时保证单集追更低延迟送达。
 type transferNotifyAggregator struct {
 	mu             sync.Mutex
@@ -257,11 +256,7 @@ func (a *transferNotifyAggregator) Add(p chain.TransferCompleteEventPayload) {
 	if sizeBytes > 0 {
 		b.TotalSize += sizeBytes
 	}
-	if p.CloudUploaded {
-		b.HasCloud = true
-	} else {
-		b.HasLocal = true
-	}
+	b.HasLocal = true
 
 	b.timerGen++
 	gen := b.timerGen
@@ -297,7 +292,7 @@ func (a *transferNotifyAggregator) onTimer(key string, batchRef *aggregatedTrans
 		a.mu.Unlock()
 		return
 	}
-	// 若同剧同季或同种子仍有活跃整理/115 上传任务尚未完成，且未到 maxWait 上限，继续等待聚合
+	// 若同剧同季或同种子仍有活跃整理任务尚未完成，且未到 maxWait 上限，继续等待聚合
 	if a.pendingChecker != nil && time.Since(b.FirstAt) < a.maxWait {
 		hasPending := false
 		if len(b.DownloadHashes) > 0 {
@@ -395,7 +390,7 @@ func (b *aggregatedTransferFailBatch) sortedEpisodes() []int {
 	return out
 }
 
-// transferFailNotifyAggregator 将同作品的批量整理失败事件（如 115 风控冷却导致整季 13 集同时失败）
+// transferFailNotifyAggregator 将同作品的批量整理失败事件
 // 在短滑动窗口内聚合成 1 条清晰汇总卡片，彻底杜绝整理失败刷屏。
 type transferFailNotifyAggregator struct {
 	mu           sync.Mutex

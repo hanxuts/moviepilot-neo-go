@@ -15,11 +15,11 @@ type blockingTestAction struct {
 	started chan struct{}
 }
 
-func (a *blockingTestAction) Type() string                { return "BlockingAction" }
-func (a *blockingTestAction) Name() string                { return "BlockingAction" }
-func (a *blockingTestAction) Description() string         { return "blocks until canceled" }
+func (a *blockingTestAction) Type() string                      { return "BlockingAction" }
+func (a *blockingTestAction) Name() string                      { return "BlockingAction" }
+func (a *blockingTestAction) Description() string               { return "blocks until canceled" }
 func (a *blockingTestAction) Contract() workflow.ActionContract { return workflow.ActionContract{} }
-func (a *blockingTestAction) DefaultData() map[string]any { return nil }
+func (a *blockingTestAction) DefaultData() map[string]any       { return nil }
 func (a *blockingTestAction) Execute(ctx context.Context, req workflow.ActionRequest) workflow.ActionResult {
 	select {
 	case a.started <- struct{}{}:
@@ -34,11 +34,11 @@ type mutateContextAction struct {
 	key      string
 }
 
-func (a *mutateContextAction) Type() string                { return a.typeName }
-func (a *mutateContextAction) Name() string                { return a.key }
-func (a *mutateContextAction) Description() string         { return "mutates snapshot context concurrently" }
+func (a *mutateContextAction) Type() string                      { return a.typeName }
+func (a *mutateContextAction) Name() string                      { return a.key }
+func (a *mutateContextAction) Description() string               { return "mutates snapshot context concurrently" }
 func (a *mutateContextAction) Contract() workflow.ActionContract { return workflow.ActionContract{} }
-func (a *mutateContextAction) DefaultData() map[string]any { return nil }
+func (a *mutateContextAction) DefaultData() map[string]any       { return nil }
 func (a *mutateContextAction) Execute(_ context.Context, req workflow.ActionRequest) workflow.ActionResult {
 	actCtx := req.Context
 	actCtx.EnsurePartitions()

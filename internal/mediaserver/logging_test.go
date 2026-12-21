@@ -14,7 +14,7 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 )
 
-func TestMediaServerDebounceRefreshAndWebhookDeleteLogging(t *testing.T) {
+func TestMediaServerDebounceRefreshLogging(t *testing.T) {
 	logMgr, err := logging.NewManager(logging.Config{LogDir: t.TempDir(), DefaultLevel: "INFO"})
 	if err != nil {
 		t.Fatal(err)
@@ -39,73 +39,18 @@ func TestMediaServerDebounceRefreshAndWebhookDeleteLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	proc := &WebhookProcessor{
-		DeleteConfirmEnabled: true,
-		ConfirmStore:         NewMemoryDeleteConfirmStore(),
-		Logger:               logMgr.Logger(domain.ScopeMediaServer),
-	}
-	// 1. 有效非删片 Webhook 事件（如 library.new）应输出 INFO
-	if _, err := proc.HandleWebhook(ctx, &WebhookEvent{
-		Channel:    ServerTypeEmby,
-		ServerName: "Emby-Main",
-		Event:      "library.new",
-		ItemName:   "新入库电影",
-		ItemPath:   "/media/Movies/New.mkv",
-	}); err != nil {
-		t.Fatalf("HandleWebhook library.new 失败: %v", err)
-	}
-	// 2. Emby 虚拟占位条目删片事件应保持 DEBUG 静默，不刷 INFO
-	if _, err := proc.HandleWebhook(ctx, &WebhookEvent{
-		Channel:    ServerTypeEmby,
-		ServerName: "Emby-Main",
-		Event:      "library.deleted",
-		ItemName:   "虚拟占位剧集",
-		ItemPath:   "/strm/TV/Virtual.strm",
-		Raw:        map[string]any{"item_isvirtual": true},
-	}); err != nil {
-		t.Fatalf("HandleWebhook virtual delete 失败: %v", err)
-	}
-	// 3. 真实删片事件进入待确认并二次审批
-	rec, err := proc.HandleWebhook(ctx, &WebhookEvent{
-		Channel:    ServerTypeEmby,
-		ServerName: "Emby-Main",
-		Event:      "library.deleted",
-		ItemName:   "Test Movie",
-		ItemPath:   "/strm/Movies/Test.strm",
-	})
-	if err != nil || rec == nil {
-		t.Fatalf("HandleWebhook 失败: %v", err)
-	}
-	if _, err := proc.ApproveDelete(ctx, rec.ID, true); err != nil {
-		t.Fatal(err)
-	}
-
 	res, _ := logMgr.Query(domain.LogQueryParams{Scope: domain.ScopeMediaServer, Limit: 30})
-	var hasRefresh, hasNewEventInfo, hasDeleteQueue, hasApprove bool
+	hasRefresh := false
 	for _, it := range res.Items {
 		if strings.Contains(it.Message, "secret_emby_key") {
 			t.Fatalf("泄露 Emby APIKey: %+v", it)
 		}
-		if strings.Contains(it.Message, "虚拟占位剧集") {
-			t.Fatalf("虚拟占位条目删片事件不应在默认 INFO 级别刷屏: %+v", it)
-		}
 		if it.Level == "INFO" && strings.Contains(it.Message, "防抖局部刷新完成（合并 2 条路径）") {
 			hasRefresh = true
 		}
-		if it.Level == "INFO" && strings.Contains(it.Message, "Webhook 事件：library.new") &&
-			it.Fields["path"] == "/media/Movies/New.mkv" && it.Fields["title"] == "新入库电影" {
-			hasNewEventInfo = true
-		}
-		if it.Level == "INFO" && strings.Contains(it.Message, "同步删除待确认") {
-			hasDeleteQueue = true
-		}
-		if it.Level == "INFO" && strings.Contains(it.Message, "删片二次审批已执行") {
-			hasApprove = true
-		}
 	}
-	if !hasRefresh || !hasNewEventInfo || !hasDeleteQueue || !hasApprove {
-		t.Fatalf("mediaserver 日志覆盖不足: refresh=%v newEvent=%v queue=%v approve=%v items=%+v",
-			hasRefresh, hasNewEventInfo, hasDeleteQueue, hasApprove, res.Items)
+	if !hasRefresh {
+		t.Fatalf("mediaserver 防抖刷新日志缺失: items=%+v", res.Items)
 	}
 }
 

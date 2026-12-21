@@ -11,11 +11,11 @@ import (
 type DVProfile string
 
 const (
-	DVNone  DVProfile = "NONE"  // 非杜比视界（或被 NegatedFeatures 明确否定）
-	DVGray  DVProfile = "GRAY"  // 确认是杜比视界但属灰区（如无显式标记的 Hybrid REMUX），归入 DOLBY 总集合
-	DVP8    DVProfile = "DVP8"  // 单层兼容 HDR10/HDR10+/HLG：显式 P8、流媒体+HDR/Hybrid、蓝光重编码
-	DVP7    DVProfile = "DVP7"  // 双层蓝光 BL+EL+RPU：显式 P7/FEL/MEL/双层、非 Hybrid Remux、蓝光原盘
-	DVP5    DVProfile = "DVP5"  // 纯流媒体无 HDR 回退：显式 P5、非 Hybrid 且无 HDR/HLG 兼容的 WEB-DL/Scene WEB
+	DVNone DVProfile = "NONE" // 非杜比视界（或被 NegatedFeatures 明确否定）
+	DVGray DVProfile = "GRAY" // 确认是杜比视界但属灰区（如无显式标记的 Hybrid REMUX），归入 DOLBY 总集合
+	DVP8   DVProfile = "DVP8" // 单层兼容 HDR10/HDR10+/HLG：显式 P8、流媒体+HDR/Hybrid、蓝光重编码
+	DVP7   DVProfile = "DVP7" // 双层蓝光 BL+EL+RPU：显式 P7/FEL/MEL/双层、非 Hybrid Remux、蓝光原盘
+	DVP5   DVProfile = "DVP5" // 纯流媒体无 HDR 回退：显式 P5、非 Hybrid 且无 HDR/HLG 兼容的 WEB-DL/Scene WEB
 )
 
 // IsDolby 返回该判别结果是否属于 DOLBY 总集合（DVP8 / DVP7 / DVP5 / GRAY 均属于 DOLBY）。
@@ -40,12 +40,12 @@ var (
 		`(?i)(?:^|[^A-Za-z0-9])WEB-?(?:DL|RIP)(?:$|[^A-Za-z0-9])|` +
 			`(?:^|[^A-Za-z0-9])WEB[\s._\-]+(?:H\.?265|H265|HEVC|x\.?265|x\.?264|H\.?264|AVC|DDP|DD\+|AAC|AC3|DTS|FLAC|DV|DoVi|HDR)(?:$|[^A-Za-z0-9])`,
 	)
-	reDVBDEncode   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:x\.?265|BDRip|BRRip|mUHD|Encode)(?:$|[^A-Za-z0-9])`)
-	reDVBluRay     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])Blu-?Ray(?:$|[^A-Za-z0-9])`)
-	reDVHEVC       = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:HEVC|H\.?265)(?:$|[^A-Za-z0-9])`)
-	reDVCompFull   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:COMPLETE|FULL)(?:$|[^A-Za-z0-9])`)
-	reDVBDDisc     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:BD66|BD100|BD50|BD25|BDMV|MiniBD)(?:$|[^A-Za-z0-9])`)
-	reDVBDGuard    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Blu-?Ray|BDMV|BD66|BD100)(?:$|[^A-Za-z0-9])`)
+	reDVBDEncode = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:x\.?265|BDRip|BRRip|mUHD|Encode)(?:$|[^A-Za-z0-9])`)
+	reDVBluRay   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])Blu-?Ray(?:$|[^A-Za-z0-9])`)
+	reDVHEVC     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:HEVC|H\.?265)(?:$|[^A-Za-z0-9])`)
+	reDVCompFull = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:COMPLETE|FULL)(?:$|[^A-Za-z0-9])`)
+	reDVBDDisc   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:BD66|BD100|BD50|BD25|BDMV|MiniBD)(?:$|[^A-Za-z0-9])`)
+	reDVBDGuard  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Blu-?Ray|BDMV|BD66|BD100)(?:$|[^A-Za-z0-9])`)
 
 	// 显式 Profile / 层级标记（严格绑定 DV/杜比/Profile/dvhe/BL+ 上下文，防止 P5 / Mel Gibson / 双层巴士误伤）
 	reDVExplicitP8 = regexp.MustCompile(

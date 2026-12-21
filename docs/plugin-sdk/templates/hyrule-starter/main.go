@@ -29,8 +29,6 @@ type queueEntry struct {
 	Year       string `json:"year,omitempty"`
 	TMDBID     int    `json:"tmdb_id,omitempty"`
 	Dest       string `json:"dest,omitempty"`
-	StrmPath   string `json:"strm_path,omitempty"`
-	CloudPath  string `json:"cloud_path,omitempty"`
 	Status     string `json:"status"`
 	UpdatedAt  string `json:"updated_at"`
 }
@@ -209,8 +207,6 @@ func (p *HyruleStarterPlugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEv
 		Year:       stringField(ev.Payload, "year"),
 		TMDBID:     int(toInt64Any(ev.Payload["tmdb_id"])),
 		Dest:       stringField(ev.Payload, "dest"),
-		StrmPath:   stringField(ev.Payload, "strm_path"),
-		CloudPath:  stringField(ev.Payload, "cloud_path"),
 		Status:     "queued_from_event",
 		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
@@ -257,8 +253,6 @@ func (p *HyruleStarterPlugin) catchupTransfers(ctx context.Context, limit int) (
 			Year:       it.Year,
 			TMDBID:     it.TMDBID,
 			Dest:       it.DestPath,
-			StrmPath:   it.StrmPath,
-			CloudPath:  it.CloudPath,
 			Status:     "queued_from_catchup",
 			UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 		})
@@ -437,20 +431,12 @@ func (p *HyruleStarterPlugin) handleProxyUpload(w http.ResponseWriter, r *http.R
 	_ = os.WriteFile(filepath.Join(uploadDir, safeName), data, 0o600)
 
 	// 2. 若前端指定了目标媒体目录与白名单字幕后缀，通过宿主 /host/v1/storage/write 受控写回媒体库
-	target := strings.ToLower(strings.TrimSpace(r.FormValue("target")))
-	if target == "" {
-		target = pluginsdk.StorageWriteTargetLibraryLocal
-	}
 	destDir := strings.TrimSpace(r.FormValue("dest_dir"))
 	writtenPath := ""
 	writeNote := "已保存在插件私有上传目录"
 	if host != nil && destDir != "" && isAllowedSubtitleExt(safeName) {
 		destPath := path.Join(destDir, safeName)
-		storage := ""
-		if target == pluginsdk.StorageWriteTargetCloud {
-			storage = "u115"
-		}
-		if wRes, wErr := host.WriteStorageFile(r.Context(), target, storage, destPath, data, true); wErr == nil && wRes != nil {
+		if wRes, wErr := host.WriteStorageFile(r.Context(), pluginsdk.StorageWriteTargetLibraryLocal, destPath, data, true); wErr == nil && wRes != nil {
 			writtenPath = wRes.Path
 			writeNote = fmt.Sprintf("已通过宿主安全写入媒体库: %s", writtenPath)
 			if autoRefresh {
@@ -467,7 +453,7 @@ func (p *HyruleStarterPlugin) handleProxyUpload(w http.ResponseWriter, r *http.R
 	rec := uploadRecord{
 		Name:       safeName,
 		Size:       int64(len(data)),
-		Target:     target,
+		Target:     pluginsdk.StorageWriteTargetLibraryLocal,
 		WrittenTo:  writtenPath,
 		UploadedAt: time.Now().UTC().Format(time.RFC3339),
 	}

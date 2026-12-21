@@ -210,16 +210,16 @@ func TestDirectoryMonitor_BDMVWholeDirStabilityMultiDiscAndVideoTS(t *testing.T)
 
 	if err := app.DB.SetConfig(ctx, "Directories", []map[string]any{
 		{
-			"name":                  "movie-monitor",
-			"storage":               "local",
-			"download_path":         monitorRoot,
-			"library_storage":       "local",
-			"library_path":          libRoot,
-			"monitor_type":          "monitor",
-			"transfer_type":         "copy",
-			"library_type_folder":   false,
+			"name":                    "movie-monitor",
+			"storage":                 "local",
+			"download_path":           monitorRoot,
+			"library_storage":         "local",
+			"library_path":            libRoot,
+			"monitor_type":            "monitor",
+			"transfer_type":           "copy",
+			"library_type_folder":     false,
 			"library_category_folder": true,
-			"enabled":               true,
+			"enabled":                 true,
 		},
 	}); err != nil {
 		t.Fatal(err)

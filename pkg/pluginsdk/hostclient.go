@@ -595,7 +595,7 @@ func (c *HostClient) EmitEvent(ctx context.Context, eventType string, payload ma
 
 // ---------------- 阶段 B：海拉鲁级能力桥客户端 ----------------
 
-// ListDirectories 获取宿主已配置的下载/媒体库/STRM 目录映射。
+// ListDirectories 获取宿主已配置的下载/媒体库目录映射。
 func (c *HostClient) ListDirectories(ctx context.Context) ([]DirectoryMapping, error) {
 	var out struct {
 		Directories []DirectoryMapping `json:"directories"`
@@ -606,12 +606,9 @@ func (c *HostClient) ListDirectories(ctx context.Context) ([]DirectoryMapping, e
 	return out.Directories, nil
 }
 
-// ListStorageFiles 列出已配置媒体库根目录下的文件（支持 local / u115 等存储）。
-func (c *HostClient) ListStorageFiles(ctx context.Context, storage, dirPath string) ([]StorageEntry, error) {
+// ListStorageFiles 列出已配置本地媒体库根目录下的文件。
+func (c *HostClient) ListStorageFiles(ctx context.Context, dirPath string) ([]StorageEntry, error) {
 	q := url.Values{}
-	if storage != "" {
-		q.Set("storage", storage)
-	}
 	if dirPath != "" {
 		q.Set("path", dirPath)
 	}
@@ -624,20 +621,14 @@ func (c *HostClient) ListStorageFiles(ctx context.Context, storage, dirPath stri
 	return out.Entries, nil
 }
 
-// ReadStorageStream 流式读取媒体库文件（支持 Range 头）；调用方须负责关闭返回的 ReadCloser。
-func (c *HostClient) ReadStorageStream(ctx context.Context, storage, filePath, pickCode, rangeHeader string) (*http.Response, error) {
+// ReadStorageStream 流式读取本地媒体库文件（支持 Range 头）；调用方须负责关闭返回的 ReadCloser。
+func (c *HostClient) ReadStorageStream(ctx context.Context, filePath, rangeHeader string) (*http.Response, error) {
 	if c == nil || c.socketPath == "" {
 		return nil, errors.New("宿主客户端未初始化")
 	}
 	q := url.Values{}
-	if storage != "" {
-		q.Set("storage", storage)
-	}
 	if filePath != "" {
 		q.Set("path", filePath)
-	}
-	if pickCode != "" {
-		q.Set("pick_code", pickCode)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://plugin-host/host/v1/storage/read?"+q.Encode(), nil)
 	if err != nil {
@@ -669,37 +660,14 @@ func (c *HostClient) ReadStorageStream(ctx context.Context, storage, filePath, p
 	return resp, nil
 }
 
-// GetStorageReadURL 请求宿主为 115 等云端文件签发 5 分钟短时 Range 流 URL（经 Neo-Warp 转发，不含 115 Cookie）。
-func (c *HostClient) GetStorageReadURL(ctx context.Context, storage, filePath, pickCode string) (*StorageReadURLResponse, error) {
-	q := url.Values{}
-	q.Set("mode", "url")
-	if storage != "" {
-		q.Set("storage", storage)
-	}
-	if filePath != "" {
-		q.Set("path", filePath)
-	}
-	if pickCode != "" {
-		q.Set("pick_code", pickCode)
-	}
-	var out StorageReadURLResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/storage/read?"+q.Encode(), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// WriteStorageFile 向已配置媒体库根目录写回字幕、封面或 NFO（使用流式 Multipart 上传，避免 base64 膨胀；宿主强校验扩展名白名单、≤20MB 与根内路径）。
-func (c *HostClient) WriteStorageFile(ctx context.Context, target, storage, destPath string, content []byte, overwrite bool) (*StorageWriteResponse, error) {
+// WriteStorageFile 向已配置本地媒体库根目录写回字幕、封面或 NFO（使用流式 Multipart 上传，避免 base64 膨胀；宿主强校验扩展名白名单、≤20MB 与根内路径）。
+func (c *HostClient) WriteStorageFile(ctx context.Context, target, destPath string, content []byte, overwrite bool) (*StorageWriteResponse, error) {
 	if c == nil || c.socketPath == "" {
 		return nil, errors.New("宿主客户端未初始化")
 	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("target", target)
-	if storage != "" {
-		_ = mw.WriteField("storage", storage)
-	}
 	_ = mw.WriteField("path", destPath)
 	if overwrite {
 		_ = mw.WriteField("overwrite", "true")

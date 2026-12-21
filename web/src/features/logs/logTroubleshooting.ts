@@ -16,62 +16,6 @@ export function resolveLogTroubleshootingHint(rec: NeoLogRecord): LogActionHint 
   const combined = `${msg} ${fieldsText}`
 
   if (
-    combined.includes('permission denied') ||
-    combined.includes('/media/strm') ||
-    combined.includes('strm')
-  ) {
-    return {
-      title: '本地 STRM 写入权限或路径投影异常，可在 STRM 工作台核对根目录与巡检自愈。',
-      actionLabel: '前往 STRM 维护',
-      to: '/cloud?tab=strm',
-    }
-  }
-
-  if (
-    combined.includes('u139') ||
-    combined.includes('cloud139') ||
-    combined.includes('移动云盘') ||
-    combined.includes('yun.139')
-  ) {
-    return {
-      title: '移动云盘（u139）授权或接口调用异常，请检查云盘凭据有效期与连接状态。',
-      actionLabel: '检查移动云盘',
-      to: '/cloud?tab=cloud139',
-    }
-  }
-
-  if (
-    combined.includes('115') ||
-    combined.includes('refresh_token') ||
-    combined.includes('pick_code') ||
-    combined.includes('40140137') ||
-    combined.includes('cloudguard') ||
-    combined.includes('lifeevent')
-  ) {
-    return {
-      title: '115 网盘授权或风控状态异常，请检查 OpenAPI / Cookie 通道状态并确认风控冷却。',
-      actionLabel: '检查 115 通道',
-      to: '/cloud?tab=cloud115',
-    }
-  }
-
-  if (scope === 'cloud115' || scope === 'cloud139') {
-    return {
-      title: '云盘通道授权、同步或风控状态异常，请检查 115 / 移动云盘连接状态与 STRM 配置。',
-      actionLabel: '检查云盘工作台',
-      to: '/cloud',
-    }
-  }
-
-  if (scope === 'mediaproxy' || combined.includes('mediaproxy') || combined.includes('302') || combined.includes('neowarp')) {
-    return {
-      title: 'Neo-Warp 302 反代请求异常，建议检查上游 Emby/Jellyfin 地址与直链预热参数。',
-      actionLabel: '检查 302 反代',
-      to: '/cloud?tab=neowarp',
-    }
-  }
-
-  if (
     scope === 'download' ||
     combined.includes('qbittorrent') ||
     combined.includes('transmission') ||

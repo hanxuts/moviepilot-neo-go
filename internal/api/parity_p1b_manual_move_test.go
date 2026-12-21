@@ -246,16 +246,22 @@ func (m *p1bAPIStubDownloader) SetTorrentTags(_ context.Context, hashes []string
 	}
 	return nil
 }
-func (m *p1bAPIStubDownloader) SetTorrentCategory(context.Context, []string, string) error { return nil }
-func (m *p1bAPIStubDownloader) SetSpeedLimit(context.Context, downloader.SpeedLimit) error  { return nil }
+func (m *p1bAPIStubDownloader) SetTorrentCategory(context.Context, []string, string) error {
+	return nil
+}
+func (m *p1bAPIStubDownloader) SetSpeedLimit(context.Context, downloader.SpeedLimit) error {
+	return nil
+}
 func (m *p1bAPIStubDownloader) GetTransferStats(context.Context) (*downloader.TransferStats, error) {
 	return &downloader.TransferStats{}, nil
 }
 func (m *p1bAPIStubDownloader) GetTorrentFiles(_ context.Context, hash string) ([]downloader.TorrentFile, error) {
 	return append([]downloader.TorrentFile(nil), m.files[hash]...), nil
 }
-func (m *p1bAPIStubDownloader) SetWantedFiles(context.Context, string, []int, []int) error { return nil }
-func (m *p1bAPIStubDownloader) Reannounce(context.Context, []string) error                  { return nil }
+func (m *p1bAPIStubDownloader) SetWantedFiles(context.Context, string, []int, []int) error {
+	return nil
+}
+func (m *p1bAPIStubDownloader) Reannounce(context.Context, []string) error { return nil }
 
 func TestParityP1B_D105_ManualMoveWithDownloadHashCleanupTagAndLease(t *testing.T) {
 	ctx := context.Background()

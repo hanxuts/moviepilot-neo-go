@@ -49,12 +49,11 @@ func TestHostClientResponseTooLargeExplicitError(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 			Items: []pluginsdk.TransferSafetyItem{{
-				TransferID:    1,
-				DownloadHash:  "hash_example_001",
-				SrcPath:       "/downloads/example/" + largePad + ".mkv",
-				DestStorage:   "u115",
-				CloudUploaded: true,
-				Status:        true,
+				TransferID:   1,
+				DownloadHash: "hash_example_001",
+				SrcPath:      "/downloads/example/" + largePad + ".mkv",
+				DestStorage:  "local",
+				Status:       true,
 			}},
 			HasMore: false,
 			Total:   1,
@@ -87,7 +86,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 			return false
 		}
 		for _, it := range items {
-			if it.DownloadHash == hash && it.Status && it.CloudUploaded {
+			if it.DownloadHash == hash && it.Status {
 				return true
 			}
 		}
@@ -104,7 +103,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 				_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 					Items: []pluginsdk.TransferSafetyItem{{
 						TransferID: 1, DownloadHash: "hash_a", SrcPath: "/downloads/example/a.mkv",
-						DestStorage: "u115", CloudUploaded: true, Status: true,
+						DestStorage: "local", Status: true,
 					}},
 					SnapshotID: "snap-1",
 					NextCursor: "1",
@@ -141,7 +140,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 				_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 					Items: []pluginsdk.TransferSafetyItem{{
 						TransferID: 1, DownloadHash: "hash_a", SrcPath: "/downloads/example/a.mkv",
-						DestStorage: "u115", CloudUploaded: true, Status: true,
+						DestStorage: "local", Status: true,
 					}},
 					SnapshotID: "snap-1",
 					NextCursor: "1",
@@ -153,7 +152,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 			_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 				Items: []pluginsdk.TransferSafetyItem{{
 					TransferID: 2, DownloadHash: "hash_b", SrcPath: "/downloads/example/b.mkv",
-					DestStorage: "u115", CloudUploaded: true, Status: true,
+					DestStorage: "local", Status: true,
 				}},
 				SnapshotID: "snap-2", // 与第 1 页不一致
 				HasMore:    false,
@@ -181,7 +180,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 			_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 				Items: []pluginsdk.TransferSafetyItem{{
 					TransferID: 1, DownloadHash: "hash_a", SrcPath: "/downloads/example/a.mkv",
-					DestStorage: "u115", CloudUploaded: true, Status: true,
+					DestStorage: "local", Status: true,
 				}},
 				SnapshotID: "snap-1",
 				HasMore:    false,
@@ -210,7 +209,7 @@ func TestHostClientListTransferSafetyItems_FailClosedOnIncompleteOrMismatch(t *t
 			_ = json.NewEncoder(w).Encode(pluginsdk.TransferSafetyPage{
 				Items: []pluginsdk.TransferSafetyItem{{
 					TransferID: 1, DownloadHash: "hash_a", SrcPath: "/downloads/example/a.mkv",
-					DestStorage: "u115", CloudUploaded: true, Status: true,
+					DestStorage: "local", Status: true,
 				}},
 				SnapshotID: "snap-1",
 				NextCursor: fmt.Sprintf("%s", cur), // 游标原地踏步

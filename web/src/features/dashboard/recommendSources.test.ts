@@ -271,7 +271,7 @@ describe('recommendSources 分组目录、持久化兼容与多源去重合并',
     const libs = [
       { id: 'lib-anime1', name: 'AnimeLib', media_type: '电视剧', storage: 'local' },
       { id: 'lib-movie1', name: 'MovieLib', media_type: '电影', storage: 'local' },
-      { id: 'lib-anime2', name: 'AnimeLib', media_type: '电视剧', storage: 'u115' },
+      { id: 'lib-anime2', name: 'AnimeLib', media_type: '电视剧', storage: 'smb' },
     ]
     const dynamicSources = buildDynamicLibrarySources(libs)
     expect(dynamicSources[0].id).toBe(LIBRARY_ALL_SOURCE_ID)
@@ -279,7 +279,7 @@ describe('recommendSources 分组目录、持久化兼容与多源去重合并',
     // 重名目录自动按 ID 与存储消歧
     expect(dynamicSources[1].shortLabel).toContain('AnimeLib')
     expect(dynamicSources[1].shortLabel).toContain('本地')
-    expect(dynamicSources[3].shortLabel).toContain('115')
+    expect(dynamicSources[3].shortLabel).toContain('smb')
     expect(dynamicSources[2].id).toBe('library:MovieLib')
     expect(dynamicSources[2].apiParams).toEqual({ library: 'lib-movie1' })
 

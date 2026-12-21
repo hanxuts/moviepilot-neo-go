@@ -23,8 +23,8 @@ import (
 )
 
 var ignoredCookieNames = map[string]struct{}{
-	"CookieAutoDeleteBrowsingDataCleanup":  {},
-	"CookieAutoDeleteCleaningDiscarded":    {},
+	"CookieAutoDeleteBrowsingDataCleanup": {},
+	"CookieAutoDeleteCleaningDiscarded":   {},
 }
 
 // CookieCloudConfig 定义 CookieCloud 远程或本地同步参数。

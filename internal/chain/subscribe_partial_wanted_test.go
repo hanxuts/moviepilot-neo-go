@@ -70,8 +70,8 @@ type partialWantedStubDriver struct {
 	alreadyExists  bool
 }
 
-func (d *partialWantedStubDriver) Name() string { return "qb" }
-func (d *partialWantedStubDriver) Type() string { return downloader.TypeQBittorrent }
+func (d *partialWantedStubDriver) Name() string                         { return "qb" }
+func (d *partialWantedStubDriver) Type() string                         { return downloader.TypeQBittorrent }
 func (d *partialWantedStubDriver) Ping(context.Context) (string, error) { return "4.6", nil }
 func (d *partialWantedStubDriver) ListTorrents(context.Context, downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	d.mu.Lock()
@@ -94,9 +94,15 @@ func (d *partialWantedStubDriver) StopTorrents(context.Context, []string) error 
 func (d *partialWantedStubDriver) RemoveTorrents(context.Context, []string, bool) (*downloader.DeleteResult, error) {
 	return &downloader.DeleteResult{}, nil
 }
-func (d *partialWantedStubDriver) SetTorrentTags(context.Context, []string, []string, bool) error { return nil }
-func (d *partialWantedStubDriver) SetTorrentCategory(context.Context, []string, string) error    { return nil }
-func (d *partialWantedStubDriver) SetSpeedLimit(context.Context, downloader.SpeedLimit) error   { return nil }
+func (d *partialWantedStubDriver) SetTorrentTags(context.Context, []string, []string, bool) error {
+	return nil
+}
+func (d *partialWantedStubDriver) SetTorrentCategory(context.Context, []string, string) error {
+	return nil
+}
+func (d *partialWantedStubDriver) SetSpeedLimit(context.Context, downloader.SpeedLimit) error {
+	return nil
+}
 func (d *partialWantedStubDriver) GetTransferStats(context.Context) (*downloader.TransferStats, error) {
 	return &downloader.TransferStats{}, nil
 }

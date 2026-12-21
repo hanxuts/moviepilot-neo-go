@@ -412,7 +412,7 @@ var knownMediaFileExts = map[string]struct{}{
 	".wav": {}, ".ogg": {}, ".opus": {}, ".m4a": {},
 }
 
-// hasKnownMediaFileExt 仅基于已知视频/STRM/字幕/元数据扩展名判定路径是否为文件，
+// hasKnownMediaFileExt 仅基于已知视频/字幕/元数据扩展名判定路径是否为文件，
 // 避免将 "Mr. Robot (2015)"、"Spider-Man 2.1 (2004)"、"F.1 (2025)" 等含小数点的剧集/电影目录误判为文件并折叠到媒体库根目录。
 func hasKnownMediaFileExt(p string) bool {
 	ext := strings.ToLower(path.Ext(path.Base(p)))
@@ -457,7 +457,7 @@ func isDirAncestorOf(dir, cand string) bool {
 }
 
 // compactRefreshUpdates 对同批次路径做 O(N log N) 去重与父目录前缀收敛：
-// - 大批量扫盘（>64 条）先将已知媒体/STRM 文件路径折叠至父目录，避免数万条 .strm 文件零折叠轰炸媒体服务器；
+// - 大批量扫盘（>64 条）先将已知媒体文件路径折叠至父目录，避免数万文件零折叠轰炸媒体服务器；
 // - 再按 '/' 优先序排序单遍折叠被已存在目录覆盖的子路径，保留 UpdateType（多态收敛为 Modified）。
 func compactRefreshUpdates(set map[string]string) []RefreshUpdate {
 	if len(set) == 0 {

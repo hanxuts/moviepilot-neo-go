@@ -357,22 +357,22 @@ func TestIssue191_BestVersionFullNoOngoingSingleUpgrade(t *testing.T) {
 		// 全部 24 集已入库（1080p BluRay 对应 Tier 2 = 1000）
 		const tier2Baseline = 1000
 		subID, err := repo.CreateSubscribe(ctx, &SubscribeRecord{
-			Name:              "示例完结剧",
-			Year:              "2026",
-			Type:              domain.MediaTypeTV,
-			TMDBID:            991913,
-			Season:            1,
-			TotalEpisode:      24,
-			StartEpisode:      1,
-			BestVersion:       true,
-			BestVersionFull:   true,
+			Name:               "示例完结剧",
+			Year:               "2026",
+			Type:               domain.MediaTypeTV,
+			TMDBID:             991913,
+			Season:             1,
+			TotalEpisode:       24,
+			StartEpisode:       1,
+			BestVersion:        true,
+			BestVersionFull:    true,
 			HoldForBestVersion: true,
-			FilterGroups:      []string{"default"},
-			CompletedEpisodes: issue190Range(1, 24),
-			MissingEpisodes:   map[string][]int{},
-			EpisodePriority:   issue191EpisodePriorityMap(1, 24, tier2Baseline),
-			LackEpisode:       0,
-			State:             SubscribeStateHold,
+			FilterGroups:       []string{"default"},
+			CompletedEpisodes:  issue190Range(1, 24),
+			MissingEpisodes:    map[string][]int{},
+			EpisodePriority:    issue191EpisodePriorityMap(1, 24, tier2Baseline),
+			LackEpisode:        0,
+			State:              SubscribeStateHold,
 		})
 		if err != nil {
 			t.Fatalf("create subscribe failed: %v", err)

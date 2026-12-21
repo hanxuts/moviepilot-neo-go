@@ -266,10 +266,6 @@ func TestSetupWizard_FullCommitAndHotReload(t *testing.T) {
 			"host":   "http://192.168.1.60:8096",
 			"apikey": "emby_secret_key_xyz",
 		},
-		"neowarp": map[string]any{
-			"enabled": true,
-			"port":    8197,
-		},
 		"filter_preset": "4k_collect",
 	}
 	status, saveResp := doWizardJSONReq(t, http.MethodPost, ts.URL+"/api/v1/system/setup-wizard", tok, payload)
@@ -308,15 +304,6 @@ func TestSetupWizard_FullCommitAndHotReload(t *testing.T) {
 		t.Fatalf("Directories 未正确落盘: %v", rawDirs)
 	}
 
-	rawNW, ok, _ := env.db.GetConfig(ctx, "NeoWarpConfig")
-	if !ok || rawNW == nil {
-		t.Fatalf("NeoWarpConfig 未落盘")
-	}
-	nwMap := rawNW.(map[string]any)
-	if nwMap["enabled"] != true || nwMap["listen_addr"] != ":8197" || nwMap["upstream_url"] != "http://192.168.1.60:8096" {
-		t.Fatalf("NeoWarpConfig 内容异常: %v", nwMap)
-	}
-
 	if _, found := env.filterEng.GetProfile("4K 影音收藏"); !found {
 		t.Fatalf("FilterEngine 未热重载预设规则组 4K 影音收藏")
 	}
@@ -328,7 +315,6 @@ func TestSetupWizard_FullCommitAndHotReload(t *testing.T) {
 		done := slices.Contains(updatedKeys, "Downloaders") &&
 			slices.Contains(updatedKeys, "MediaServers") &&
 			slices.Contains(updatedKeys, "Directories") &&
-			slices.Contains(updatedKeys, "NeoWarpConfig") &&
 			slices.Contains(updatedKeys, "StructuredFilterProfiles") &&
 			slices.Contains(updatedKeys, "SetupWizardState")
 		mu.Unlock()
@@ -338,7 +324,7 @@ func TestSetupWizard_FullCommitAndHotReload(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	mu.Lock()
-	for _, wantKey := range []string{"PROXY_HOST", "TMDB_API_KEY", "Downloaders", "MediaServers", "Directories", "NeoWarpConfig", "StructuredFilterProfiles", "SetupWizardState"} {
+	for _, wantKey := range []string{"PROXY_HOST", "TMDB_API_KEY", "Downloaders", "MediaServers", "Directories", "StructuredFilterProfiles", "SetupWizardState"} {
 		if !slices.Contains(updatedKeys, wantKey) {
 			t.Fatalf("EventConfigUpdated 缺少热重载键 %s，实际=%v", wantKey, updatedKeys)
 		}
@@ -498,15 +484,6 @@ func TestSetupWizard_LosslessMergePreservesMultiInstancesAndSecrets(t *testing.T
 			},
 		},
 	})
-	_ = env.db.SetConfig(ctx, "NeoWarpConfig", map[string]any{
-		"enabled":                false,
-		"listen_addr":            ":8097",
-		"server_type":            "emby",
-		"upstream_url":           "http://10.0.0.5:8096",
-		"trusted_proxies":        []string{"10.0.0.0/8"},
-		"client_filter_mode":     "blacklist",
-		"client_filter_patterns": []string{"Infuse"},
-	})
 	_ = env.db.SetConfig(ctx, "StructuredFilterProfiles", []domain.StructuredFilterProfile{
 		{
 			Name:            "我的自定义规则",
@@ -541,10 +518,6 @@ func TestSetupWizard_LosslessMergePreservesMultiInstancesAndSecrets(t *testing.T
 			"type":   "jellyfin",
 			"host":   "http://10.0.0.8:8096",
 			"apikey": "jf_new_key_123",
-		},
-		"neowarp": map[string]any{
-			"enabled": true,
-			"port":    8297,
 		},
 		"filter_preset": "anime",
 	}
@@ -588,13 +561,6 @@ func TestSetupWizard_LosslessMergePreservesMultiInstancesAndSecrets(t *testing.T
 	}
 	if msList[1].(map[string]any)["config"].(map[string]any)["token"] != "plex_real_token_888" {
 		t.Fatalf("Plex-Backup 令牌被破坏")
-	}
-
-	// 验证 NeoWarpConfig 保留高级字段
-	rawNW, _, _ := env.db.GetConfig(ctx, "NeoWarpConfig")
-	nw := rawNW.(map[string]any)
-	if nw["enabled"] != true || nw["listen_addr"] != ":8297" || nw["client_filter_mode"] != "blacklist" {
-		t.Fatalf("NeoWarpConfig 无损保留失败: %v", nw)
 	}
 
 	// 验证 StructuredFilterProfiles 保留自定义规则并追加「动漫番剧」

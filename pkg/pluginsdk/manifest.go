@@ -123,7 +123,7 @@ var (
 		{Permission: PermDownloaderWrite, Label: "操作下载器（含删种）", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可向下载器发起删除种子甚至删除源文件的不可逆操作。"},
 		{Permission: PermMediaServerRead, Label: "读取媒体服信息", RiskLevel: RiskLevelLow, Description: "读取 Emby / Jellyfin / Plex 媒体库及用户只读摘要（不暴露 API Key）。"},
 		{Permission: PermMediaServerWrite, Label: "修改媒体服与触发刷新", RiskLevel: RiskLevelMedium, Description: "可触发媒体库局部/全局刷新或管理媒体服用户策略（API Key 留在宿主）。"},
-		{Permission: PermTransferRead, Label: "读取整理历史与安全索引", RiskLevel: RiskLevelLow, Description: "按游标读取媒体整理历史记录及 115 上云安全锁状态。"},
+		{Permission: PermTransferRead, Label: "读取整理历史与安全索引", RiskLevel: RiskLevelLow, Description: "按游标读取媒体整理历史记录及已整理安全索引状态。"},
 		{Permission: PermNotifyRead, Label: "读取系统通知事件", RiskLevel: RiskLevelMedium, Description: "订阅宿主发出的 notice.message 系统通知内容（含通知标题、正文与接收用户标识）。"},
 		{Permission: PermNotifySend, Label: "发送与编辑系统通知", RiskLevel: RiskLevelMedium, Description: "通过宿主已配置的通知渠道发送或原地编辑消息卡片。"},
 		{Permission: PermSubscribeRead, Label: "读取订阅列表", RiskLevel: RiskLevelLow, Description: "查询系统或用户的影视订阅列表。"},
@@ -131,7 +131,7 @@ var (
 		{Permission: PermUserRead, Label: "读取本地用户列表", RiskLevel: RiskLevelLow, Description: "读取 MoviePilot 本地用户摘要（不含密码哈希）。"},
 		{Permission: PermUserWrite, Label: "修改本地用户", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可启停、改名迁移或删除非超管本地用户。"},
 		{Permission: PermEventEmit, Label: "发布系统事件", RiskLevel: RiskLevelMedium, Description: "向宿主内部事件总线广播标准业务事件。"},
-		{Permission: PermStorageRead, Label: "读取媒体库与存储文件", RiskLevel: RiskLevelLow, Description: "列出已配置媒体库根目录下的文件，并支持流式 Range 读取或 115 短时流（不暴露凭据）。"},
+		{Permission: PermStorageRead, Label: "读取媒体库与存储文件", RiskLevel: RiskLevelLow, Description: "列出已配置本地媒体库根目录下的文件，并支持流式 Range 读取（不暴露凭据）。"},
 		{Permission: PermStorageWrite, Label: "写入媒体库附属文件", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可在已配置媒体库根目录内写入字幕、封面与 NFO（白名单扩展名且 ≤ 20MB）。"},
 		{Permission: PermMediaRecognize, Label: "调用媒体名称识别", RiskLevel: RiskLevelLow, Description: "调用宿主 NeoLex v2 媒体解析引擎识别文件名与路径。"},
 		{Permission: PermMetadataRead, Label: "查询元数据缓存", RiskLevel: RiskLevelLow, Description: "复用宿主 TMDB 缓存与代理查询影视元数据（不暴露 API Key）。"},
@@ -256,7 +256,7 @@ type SidebarNavItem struct {
 	NavKey     string `yaml:"nav_key" json:"nav_key"`
 	Title      string `yaml:"title" json:"title"`
 	Icon       string `yaml:"icon" json:"icon"`
-	Section    string `yaml:"section" json:"section"`       // organize | system | automation | cloud
+	Section    string `yaml:"section" json:"section"`       // organize | system | automation
 	Permission string `yaml:"permission" json:"permission"` // admin | manage | user
 	Order      int    `yaml:"order" json:"order"`
 }

@@ -6,51 +6,9 @@ export interface ApiResponse<T = any> {
   data?: T
 }
 
-export interface Cloud115AccountInfo {
-  user_id?: string
-  user_name?: string
-  avatar?: string
-  vip_level?: string
-  vip_expire?: number
-  total?: number
-  available?: number
-  used?: number
-  total_format?: string
-  used_format?: string
-  remain_format?: string
-  configured?: boolean
-  active_channel?: string
-  has_openapi?: boolean
-  has_cookie?: boolean
-}
-
-export interface Cloud139StatusInfo {
-  configured?: boolean
-  healthy?: boolean
-  error?: string
-  mode?: 'personal_new' | 'personal_old' | string
-  phone?: string
-  phone_masked?: string
-  user_name?: string
-  api_host?: string
-  expires_at?: number
-  expires_in_days?: number
-  total?: number
-  available?: number
-  used?: number
-  total_format?: string
-  used_format?: string
-  remain_format?: string
-  root_id?: string
-}
-
 export interface StorageStat {
   total_storage: number
   used_storage: number
-  cloud115_total?: number
-  cloud115_used?: number
-  cloud115_available?: number
-  cloud115_account?: Cloud115AccountInfo
 }
 
 export interface MediaStatistic {
@@ -69,40 +27,6 @@ export interface DownloaderInfo {
   download_size: number
   upload_size: number
   free_space: number
-}
-
-export interface NeoWarpMetrics {
-  enabled: boolean
-  listen_port: number
-  requests_today: number
-  redirect_hit_rate: number
-  preheat_hit_rate: number
-  avg_latency_ms: number
-  mediainfo_cached: number
-  mediainfo_pending: number
-  ffprobe_blocked_today: number
-  active_clients?: number
-}
-
-export interface CloudGuardStatus {
-  state: 'healthy' | 'degraded' | 'cooldown' | 'openapi_cooldown' | 'unconfigured'
-  cooldown_until?: string | null
-  p0_queue: number
-  p1_queue: number
-  p2_queue: number
-  active_channel: 'openapi' | 'cookie' | 'hybrid' | 'none'
-  has_cookie?: boolean
-  cookie_healthy?: boolean
-  cookie_ready?: boolean
-  cookie_expired?: boolean
-  cookie_auth_error?: string
-  has_openapi?: boolean
-  openapi_qps_limit: number
-  downurl_qps_limit: number
-  last_event_cursor?: string
-  last_sync_at?: string
-  life_event_mode: 'life_event' | 'p2_fallback'
-  account?: Cloud115AccountInfo
 }
 
 export interface MediaItem {
@@ -552,9 +476,6 @@ export interface TransferHistoryItem {
   errmsg?: string
   date?: string
   date_ts?: number
-  cloud_uploaded?: boolean
-  strm_path?: string | null
-  cloud_path?: string | null
   trace_id?: string | null
 }
 
@@ -584,32 +505,6 @@ export interface ShareTreeNode {
   children?: ShareTreeNode[]
 }
 
-export interface StrmRecordItem {
-  id: number
-  strm_path: string
-  media_rel_path: string
-  storage_slug: string
-  pick_code?: string
-  share_code?: string
-  cloud_path: string
-  file_size: number
-  source: 'organize' | 'life_event' | 'share_mount'
-  cloud_uploaded: boolean
-  play_ok_count: number
-  play_fail_count: number
-  last_play_at?: string
-  updated_at: string
-}
-
-export interface StrmSubLibraryAudit {
-  library: string
-  total_strm: number
-  healthy: number
-  dead_links: number
-  orphan_strm: number
-  last_checked_at?: string
-}
-
 export type EmbyDeleteConfirmStatus =
   | 'pending'
   | 'executing'
@@ -626,8 +521,6 @@ export interface EmbyDeleteConfirmItem {
   item_id: string
   item_name: string
   item_path: string
-  cloud_path?: string
-  strm_path?: string
   status: EmbyDeleteConfirmStatus
   created_at: string
 }
@@ -757,8 +650,6 @@ export type NeoLogScopeId =
   | 'search'
   | 'download'
   | 'transfer'
-  | 'cloud115'
-  | 'mediaproxy'
   | 'metadata'
   | 'mediaserver'
   | 'workflow'

@@ -820,26 +820,6 @@ func runDirectoryMonitorWithOptions(
 				companions = chain.CollectLocalCompanionFiles(cand.path, cand.scanRoot, relPath.Base(), usedBatchCompanions)
 			}
 
-			if strings.EqualFold(strings.TrimSpace(dirRule.DestStorage), "u115") {
-				if cooling, until, reason := checkTransferCloudGuard(deps); cooling {
-					guardDeferred++
-					if deps.Logger != nil {
-						deps.Logger.InfoContext(ctx, fmt.Sprintf("115 风控冷却中（预计 %s 恢复），暂缓目录监控整理：%s", until.Format("15:04:05"), filepath.Base(cand.path)),
-							"file", filepath.Base(cand.path),
-							"reason", reason,
-						)
-					}
-					return
-				}
-			}
-
-			targetSlug := normalizeCloudStorageSlug(dirRule.DestStorage)
-			if !isCloudStorageLabel(targetSlug) {
-				targetSlug = "u115"
-			}
-
-			candCopy := cand
-			dirRuleCopy := dirRule
 			mediaTypeCopy := domain.MediaTypeUnknown
 			if media != nil {
 				mediaTypeCopy = media.Type
@@ -847,12 +827,10 @@ func runDirectoryMonitorWithOptions(
 			out, terr := deps.TransferChain.Execute(ctx, chain.TransferTask{
 				SrcStorage:     "local",
 				SrcPath:        cand.path,
-				DestStorage:    dirRule.DestStorage,
+				DestStorage:    "local",
 				DestRoot:       dirRule.DestRoot,
-				StorageSlug:    targetSlug,
 				MediaRelPath:   relPath,
 				Mode:           dirRule.Mode,
-				DeleteSource:   dirRule.DeleteSource,
 				SourceRoot:     dirRule.SourceRoot,
 				Scraping:       dirRule.Scraping,
 				OverwriteMode:  dirRule.OverwriteMode,
@@ -864,48 +842,11 @@ func runDirectoryMonitorWithOptions(
 				Episodes:       episodes,
 				EpisodeGroup:   strings.TrimSpace(parsed.EpisodeGroup),
 				FileSize:       cand.size,
-				TransferSource: "organize",
-				AsyncUpload:    true,
-				OnAsyncComplete: func(cbCtx context.Context, asyncOut *chain.TransferOutcome, asyncErr error) {
-					if asyncErr == nil && asyncOut != nil && asyncOut.Status {
-						if deps.DB != nil {
-							_ = mutateDirectoryMonitorState(cbCtx, deps.DB, func(latest map[string]directoryMonitorFileFingerprint) bool {
-								latest[candCopy.stateKey] = directoryMonitorFileFingerprint{
-									Path:          candCopy.path,
-									Size:          candCopy.size,
-									MtimeUnixNano: candCopy.mtime,
-									ProcessedAt:   nowFn().Unix(),
-								}
-								return true
-							})
-						}
-						if !asyncOut.Skipped && dirRuleCopy.DeleteSource && deps.Downloader != nil {
-							srcRoot := strings.TrimSpace(dirRuleCopy.SourceRoot)
-							if srcRoot == "" {
-								srcRoot = candCopy.scanRoot
-							}
-							tryAutoDeleteMovedTorrentsBySrcPaths(cbCtx, deps, []chain.MovedSrcCandidate{
-								{
-									SrcPath:      candCopy.path,
-									CloudSuccess: true,
-									SourceRoot:   srcRoot,
-									BoundType:    mediaTypeCopy,
-								},
-							}, localRoot, true)
-						}
-					}
-				},
 			})
 			if terr != nil {
 				failedFiles++
 				if deps.Logger != nil {
 					deps.Logger.WarnContext(ctx, "目录监控整理文件失败", "file", filepath.Base(cand.path), "error", terr.Error())
-				}
-				return
-			}
-			if out != nil && out.Queued {
-				if !out.Deduplicated {
-					queuedFiles++
 				}
 				return
 			}
@@ -917,28 +858,18 @@ func runDirectoryMonitorWithOptions(
 					MtimeUnixNano: cand.mtime,
 					ProcessedAt:   nowFn().Unix(),
 				}
-				if !out.Skipped && deps.Downloader != nil {
-					actualMove := dirRule.DeleteSource ||
-						(dirRule.Mode == chain.TransferModeLocalMove && (out.ActualMode == "" || out.ActualMode == chain.TransferModeLocalMove))
-					if actualMove {
-						srcRoot := strings.TrimSpace(dirRule.SourceRoot)
-						if srcRoot == "" {
-							srcRoot = cand.scanRoot
-						}
-						destStor := strings.ToLower(strings.TrimSpace(out.DestStorage))
-						isCloudOut := isCloudStorageLabel(destStor) || out.CloudUploaded || strings.TrimSpace(out.CloudPath) != ""
-						destLocal := ""
-						if !isCloudOut {
-							destLocal = strings.TrimSpace(out.DestPath)
-						}
-						movedCandidates = append(movedCandidates, chain.MovedSrcCandidate{
-							SrcPath:       cand.path,
-							DestLocalPath: destLocal,
-							CloudSuccess:  isCloudOut,
-							SourceRoot:    srcRoot,
-							BoundType:     mediaTypeCopy,
-						})
+				if !out.Skipped && deps.Downloader != nil && dirRule.Mode == chain.TransferModeLocalMove &&
+					(out.ActualMode == "" || out.ActualMode == chain.TransferModeLocalMove) {
+					srcRoot := strings.TrimSpace(dirRule.SourceRoot)
+					if srcRoot == "" {
+						srcRoot = cand.scanRoot
 					}
+					movedCandidates = append(movedCandidates, chain.MovedSrcCandidate{
+						SrcPath:       cand.path,
+						DestLocalPath: strings.TrimSpace(out.DestPath),
+						SourceRoot:    srcRoot,
+						BoundType:     mediaTypeCopy,
+					})
 				}
 			}
 		}()

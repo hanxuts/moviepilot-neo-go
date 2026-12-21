@@ -38,9 +38,9 @@ type HistoryStore interface {
 
 // MemoryHistoryStore 线程安全的内存运行历史存储，按 job_id 严格滚动保留最新 keepPerJob 条。
 type MemoryHistoryStore struct {
-	mu      sync.RWMutex
-	nextID  int64
-	byJob   map[string][]HistoryRecord
+	mu     sync.RWMutex
+	nextID int64
+	byJob  map[string][]HistoryRecord
 }
 
 // NewMemoryHistoryStore 创建内存调度历史存储。

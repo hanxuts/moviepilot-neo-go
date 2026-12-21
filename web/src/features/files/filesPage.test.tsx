@@ -46,7 +46,6 @@ function resetDefaultApiMocks() {
     if (path === 'system/setting/public/Storages') return { data: { value: [] } }
     if (path === 'system/setting/Directories') return { data: { value: [] } }
     if (path.startsWith('user/config/')) return {}
-    if (path === 'storage/usage/u115') return { configured: false }
     if (path.startsWith('media/groups/')) return []
     if (path === 'transfer/name') return { success: true, data: { name: '' } }
     return null
@@ -151,23 +150,6 @@ describe('FilesPage 行交互与无障碍', () => {
     expect(nameBtn.getAttribute('title')).toBeNull()
     expect(nameBtn.querySelector('.mp-privacy')).toBeTruthy()
     expect(screen.getByRole('button', { name: '手动整理 Demo.2024.1080p.mkv' })).toHaveAttribute('title', '手动整理')
-  })
-
-  it('未授权 115 空态文案清晰并提供直达 /cloud 的授权入口', async () => {
-    apiPostMock.mockImplementation(async (path: string, payload?: { storage?: string; path?: string }) => {
-      if (path === 'storage/list') {
-        return payload?.storage === 'u115' ? [] : FILE_ITEMS
-      }
-      return { success: true }
-    })
-    renderPage(true)
-    await screen.findByRole('button', { name: 'Demo.2024.1080p.mkv' })
-    fireEvent.keyDown(screen.getByRole('button', { name: '本地存储' }), { key: 'Enter' })
-    const u115Item = await screen.findByRole('menuitem', { name: /115 网盘/ })
-    fireEvent.click(u115Item)
-    expect(await screen.findByText('尚未完成 115 网盘授权')).toBeInTheDocument()
-    expect(screen.getByText('请前往「云盘与 STRM」完成 115 Open 授权后再浏览云盘目录')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /前往 115 授权/ })).toBeInTheDocument()
   })
 
   it('重命名按 Enter 复用同名校验不发请求，且识别媒体防慢请求竞态覆盖', async () => {
@@ -303,7 +285,7 @@ describe('FileInfoDrawer', () => {
 })
 
 describe('ReorganizeDialog 安全默认值与键盘可达联想', () => {
-  it('默认采用自动按目录规则（不硬编码 115 与移动），目标目录联想支持方向键/Enter/Escape 键盘选择', async () => {
+  it('默认采用自动按目录规则（不硬编码目标存储），目标目录联想支持方向键/Enter/Escape 键盘选择', async () => {
     apiGetMock.mockImplementation(async (path: string) => {
       if (path === 'system/setting/public/Storages') return { data: { value: [] } }
       if (path === 'system/setting/Directories') {
@@ -468,11 +450,11 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
     })
   })
 
-  it('支持 URL 查询参数 ?storage=u115&path=... 直达目标存储与目录，且 StoragePathPickerDialog disallowRoot 禁用根目录提交', async () => {
+  it('支持 URL 查询参数 ?storage=local&path=... 直达目标存储与目录，且 StoragePathPickerDialog disallowRoot 禁用根目录提交', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/files?storage=u115&path=%2F%E4%BA%91%E4%B8%8B%E8%BD%BD%2F%E8%BD%AC%E5%AD%98']}>
+        <MemoryRouter initialEntries={['/files?storage=local&path=%2F%E4%BA%91%E4%B8%8B%E8%BD%BD']}>
           <FilesPage />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -482,8 +464,8 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
       expect(apiPostMock).toHaveBeenCalledWith(
         'storage/list',
         expect.objectContaining({
-          storage: 'u115',
-          path: '/云下载/转存',
+          storage: 'local',
+          path: '/云下载',
         }),
       )
     })
@@ -496,9 +478,9 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
         <StoragePathPickerDialog
           open
           onOpenChange={onOpenChange}
-          storage="u115"
+          storage="local"
           initialPath="/"
-          storageOptions={[{ value: 'u115', label: '115 网盘' }]}
+          storageOptions={[{ value: 'local', label: '本地存储' }]}
           allowClear={false}
           disallowRoot
           onSelect={onSelect}
@@ -517,7 +499,6 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
       if (path === 'system/setting/public/Storages') return { data: { value: [] } }
       if (path === 'system/setting/Directories') return { data: { value: [] } }
       if (path.startsWith('user/config/')) return {}
-      if (path === 'storage/usage/u115') return { configured: false }
       if (path.startsWith('media/groups/')) return []
       if (path === 'transfer/name') {
         return { success: true, data: { name: 'Example Show (2024)/Season 1/Example Show S01E01 1080p.TestSub.mkv' } }
@@ -550,7 +531,6 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
       if (path === 'system/setting/public/Storages') return { data: { value: [] } }
       if (path === 'system/setting/Directories') return { data: { value: [] } }
       if (path.startsWith('user/config/')) return {}
-      if (path === 'storage/usage/u115') return { configured: false }
       if (path === 'transfer/name') return { success: true, data: { name: 'Demo (2024)/Demo.mkv' } }
       return null
     })
@@ -598,7 +578,6 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
         }
       }
       if (path.startsWith('user/config/')) return {}
-      if (path === 'storage/usage/u115') return { configured: false }
       return null
     })
     apiPostMock.mockImplementation(async (path: string, payload?: { path?: string }) => {
@@ -627,7 +606,7 @@ describe('FilesPage 目录重命名支持自动重命名目录内文件', () => 
   })
 })
 
-describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回收站删除文案', () => {
+describe('Issue #165：文件移动、冲突跳过、重命名冲突与删除文案', () => {
   it('行内单选移动：打开锁定当前存储的目录选择器并调用 storage/move', async () => {
     apiPostMock.mockImplementation(async (path: string, payload?: { path?: string }) => {
       if (path === 'storage/list') {
@@ -676,9 +655,9 @@ describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回
 
   it('批量移动遇 409 同名冲突展示冲突清单，并支持「跳过冲突项继续移动其余 N 项」展示逐项明细', async () => {
     const batchItems: FileItem[] = [
-      { storage: 'u115', type: 'dir', name: 'Archive', path: '/Archive', fileid: '300' },
-      { storage: 'u115', type: 'file', name: 'alpha.mkv', path: '/alpha.mkv', fileid: '201', size: 1024 },
-      { storage: 'u115', type: 'file', name: 'beta.mkv', path: '/beta.mkv', fileid: '202', size: 2048 },
+      { storage: 'local', type: 'dir', name: 'Archive', path: '/Archive', fileid: '300' },
+      { storage: 'local', type: 'file', name: 'alpha.mkv', path: '/alpha.mkv', fileid: '201', size: 1024 },
+      { storage: 'local', type: 'file', name: 'beta.mkv', path: '/beta.mkv', fileid: '202', size: 2048 },
     ]
     apiPostMock.mockImplementation(async (path: string, payload?: { path?: string; on_conflict?: string }) => {
       if (path === 'storage/list') {
@@ -720,7 +699,7 @@ describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/files?storage=u115&path=%2F']}>
+        <MemoryRouter initialEntries={['/files?storage=local&path=%2F']}>
           <FilesPage />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -753,7 +732,7 @@ describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回
       expect(apiPostMock).toHaveBeenCalledWith(
         'storage/move',
         expect.objectContaining({
-          storage: 'u115',
+          storage: 'local',
           target_path: '/Archive',
           on_conflict: 'skip',
         }),
@@ -786,40 +765,7 @@ describe('Issue #165：文件移动、冲突跳过、重命名冲突与网盘回
     expect(alertEl).toHaveTextContent('目标已存在，禁止覆盖: Movies')
   })
 
-  it('删除确认弹窗区分网盘移入回收站 vs 本地永久删除，且含目录时醒目提示文件夹风险', async () => {
-    const cloudItems: FileItem[] = [
-      { storage: 'u115', type: 'dir', name: 'Season 1', path: '/Season 1', fileid: '501' },
-      { storage: 'u115', type: 'file', name: 'ep01.mkv', path: '/ep01.mkv', fileid: '502', size: 1024 },
-    ]
-    apiPostMock.mockImplementation(async (path: string, payload?: { storage?: string; path?: string }) => {
-      if (path === 'storage/list') {
-        return payload?.storage === 'u115' ? cloudItems : FILE_ITEMS
-      }
-      return { success: true }
-    })
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const { unmount } = render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/files?storage=u115&path=%2F']}>
-          <FilesPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    await screen.findByRole('button', { name: 'Season 1' })
-    fireEvent.click(screen.getByRole('button', { name: /多选/ }))
-    fireEvent.click(screen.getByRole('button', { name: '全选' }))
-    fireEvent.click(screen.getAllByRole('button', { name: /删除/ })[0])
-
-    const cloudDlg = await screen.findByRole('alertdialog')
-    expect(within(cloudDlg).getByText(/移入网盘回收站（可在网盘回收站恢复）/)).toBeInTheDocument()
-    expect(within(cloudDlg).getByText(/所选包含/)).toBeInTheDocument()
-    expect(within(cloudDlg).getByRole('button', { name: '移入回收站 (2 项)' })).toBeInTheDocument()
-    expect(within(cloudDlg).queryByText(/无法恢复/)).toBeNull()
-    unmount()
-
-    // 本地存储明确提示永久删除且无法恢复
+  it('删除确认弹窗明确提示本地永久删除，且含目录时醒目提示文件夹风险', async () => {
     renderPage()
     await screen.findByRole('button', { name: 'Movies' })
     fireEvent.click(screen.getByRole('button', { name: /多选/ }))

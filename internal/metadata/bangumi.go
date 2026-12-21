@@ -32,11 +32,11 @@ type BangumiConfig struct {
 
 // BangumiCalendarDay 表示 Bangumi 每日放送的单个星期日历分组。
 type BangumiCalendarDay struct {
-	WeekdayID   int            `json:"weekday_id"` // 1..7 (周一..周日)
-	WeekdayCN   string         `json:"weekday_cn"`
-	WeekdayEN   string         `json:"weekday_en"`
-	WeekdayJA   string         `json:"weekday_ja"`
-	Items       []DiscoverItem `json:"items"`
+	WeekdayID int            `json:"weekday_id"` // 1..7 (周一..周日)
+	WeekdayCN string         `json:"weekday_cn"`
+	WeekdayEN string         `json:"weekday_en"`
+	WeekdayJA string         `json:"weekday_ja"`
+	Items     []DiscoverItem `json:"items"`
 }
 
 // BangumiClient 实现 Bangumi API v0 搜索、条目详情、分集 airdate 日历与每日放送查询。

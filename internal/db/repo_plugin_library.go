@@ -6,30 +6,25 @@ import (
 	"strings"
 )
 
-// TransferLibraryFileRecord 表示插件只读媒体库聚合所需的已成功整理文件投影（复用现有 transferhistory 与 strm_record 表，零 Schema 变更、零磁盘扫盘）。
+// TransferLibraryFileRecord 表示插件只读媒体库聚合所需的已成功整理文件投影。
 type TransferLibraryFileRecord struct {
-	ID              int64
-	Dest            string
-	DestStorage     string
-	Type            string
-	Category        string
-	Title           string
-	Year            string
-	TMDBID          int
-	IMDBID          string
-	Seasons         string
-	Episodes        string
-	Image           string
-	Date            string
-	Size            int64
-	PickCode        string
-	CloudPath       string
-	StrmPath        string
-	StrmStorageSlug string
-	CloudUploaded   bool
+	ID          int64
+	Dest        string
+	DestStorage string
+	Type        string
+	Category    string
+	Title       string
+	Year        string
+	TMDBID      int
+	IMDBID      string
+	Seasons     string
+	Episodes    string
+	Image       string
+	Date        string
+	Size        int64
 }
 
-// ListSuccessfulTransferLibraryFiles 只读查询已成功入库的 transferhistory 记录，并批量精确关联 strm_record，供插件媒体库聚合使用。
+// ListSuccessfulTransferLibraryFiles 只读查询已成功入库的 transferhistory 记录，供插件媒体库聚合使用。
 func (d *DB) ListSuccessfulTransferLibraryFiles(ctx context.Context, limit int) ([]TransferLibraryFileRecord, error) {
 	if d == nil {
 		return []TransferLibraryFileRecord{}, nil
@@ -39,7 +34,6 @@ func (d *DB) ListSuccessfulTransferLibraryFiles(ctx context.Context, limit int) 
 	}
 	rows, err := d.Query(ctx, `
 		SELECT id,
-		       COALESCE(src, ''),
 		       src_fileitem,
 		       COALESCE(dest, ''),
 		       COALESCE(dest_storage, ''),
@@ -64,17 +58,14 @@ func (d *DB) ListSuccessfulTransferLibraryFiles(ctx context.Context, limit int) 
 	}
 
 	out := make([]TransferLibraryFileRecord, 0, 128)
-	keys := make([]TransferHistoryStrmKey, 0, 128)
 	for rows.Next() {
 		var (
 			rec         TransferLibraryFileRecord
-			srcPath     string
 			srcItemRaw  sql.NullString
 			destItemRaw sql.NullString
 		)
 		if serr := rows.Scan(
 			&rec.ID,
-			&srcPath,
 			&srcItemRaw,
 			&rec.Dest,
 			&rec.DestStorage,
@@ -113,42 +104,12 @@ func (d *DB) ListSuccessfulTransferLibraryFiles(ctx context.Context, limit int) 
 		if rec.Size <= 0 {
 			rec.Size = extractSizeFromFileItem(srcItem)
 		}
-		rec.PickCode = extractPickCodeFromFileItem(destItem)
-
-		keys = append(keys, TransferHistoryStrmKey{
-			ID:           rec.ID,
-			Status:       true,
-			Dest:         rec.Dest,
-			DestStorage:  rec.DestStorage,
-			DestFileItem: destItem,
-			Src:          strings.TrimSpace(srcPath),
-		})
 		out = append(out, rec)
 	}
 	rowsErr := rows.Err()
 	_ = rows.Close()
 	if rowsErr != nil {
 		return nil, rowsErr
-	}
-
-	matchedStrms, err := d.BatchFindMatchedStrmByTransferHistory(ctx, keys)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out {
-		rec := &out[i]
-		if strmRec := matchedStrms[rec.ID]; strmRec != nil {
-			rec.CloudPath = strings.TrimSpace(strmRec.CloudPath)
-			rec.StrmPath = strings.TrimSpace(strmRec.StrmPath)
-			rec.StrmStorageSlug = strings.TrimSpace(strmRec.StorageSlug)
-			rec.CloudUploaded = strmRec.CloudUploaded
-			if strings.TrimSpace(strmRec.PickCode) != "" {
-				rec.PickCode = strings.TrimSpace(strmRec.PickCode)
-			}
-			if rec.Size <= 0 && strmRec.FileSize > 0 {
-				rec.Size = strmRec.FileSize
-			}
-		}
 	}
 	return out, nil
 }
@@ -174,21 +135,4 @@ func (d *DB) MediaServerItemExists(ctx context.Context, server, itemID string) (
 		return false, err
 	}
 	return count > 0, nil
-}
-
-func extractPickCodeFromFileItem(v any) string {
-	m, ok := v.(map[string]any)
-	if !ok || m == nil {
-		return ""
-	}
-	for _, k := range []string{"pickcode", "pick_code", "PickCode"} {
-		if raw, exists := m[k]; exists && raw != nil {
-			if s, ok := raw.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					return trimmed
-				}
-			}
-		}
-	}
-	return ""
 }

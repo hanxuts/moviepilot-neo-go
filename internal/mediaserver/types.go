@@ -13,7 +13,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -49,7 +48,7 @@ type ServerConfig struct {
 	PlayHost        string        `json:"play_host,omitempty"`
 	APIKey          string        `json:"-"` // Emby/Jellyfin API Key 或 Plex Token
 	Username        string        `json:"username,omitempty"`
-	Password        string        `json:"-"` // 绿联影视登录密码（严禁明文外泄至日志/接口）
+	Password        string        `json:"-"`                   // 绿联影视登录密码（严禁明文外泄至日志/接口）
 	Mode            string        `json:"mode,omitempty"`      // 绿联连接模式：auto | internal | media_service
 	ScanMode        string        `json:"scan_mode,omitempty"` // 绿联扫描模式：1/new_and_modified | 2/supplement_missing | 3/full_override
 	VerifySSL       *bool         `json:"verify_ssl,omitempty"`
@@ -134,197 +133,6 @@ type WebhookEvent struct {
 	Raw        map[string]any `json:"raw,omitempty"`
 }
 
-// PersistFailedErrorPrefix 标记“删片已成功但终态 executed 落库失败”的持久化保护前缀（BUG-242）。
-const PersistFailedErrorPrefix = "[persist_failed]"
-
-// DeleteConfirmRecord 对应数据库 emby_delete_confirm 表。
-type DeleteConfirmRecord struct {
-	ID          int64      `json:"id"`
-	ServerName  string     `json:"server_name"`
-	ItemID      string     `json:"item_id"`
-	ItemName    string     `json:"item_name"`
-	ItemPath    string     `json:"item_path"`
-	CloudPath   string     `json:"cloud_path,omitempty"`
-	StrmPath    string     `json:"strm_path,omitempty"`
-	EventRaw    string     `json:"event_raw,omitempty"`
-	Status      string     `json:"status"` // pending | executing | executed | rejected
-	TGMsgID     string     `json:"tg_msg_id,omitempty"`
-	ExecutingAt *time.Time `json:"executing_at,omitempty"`
-	LastError   string     `json:"last_error,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-}
-
-// DeleteConfirmStore 窄存储接口：由 L4 装配 internal/db 的 emby_delete_confirm 表操作。
-type DeleteConfirmStore interface {
-	Create(ctx context.Context, rec *DeleteConfirmRecord) (int64, error)
-	GetByID(ctx context.Context, id int64) (*DeleteConfirmRecord, error)
-	ListPending(ctx context.Context) ([]DeleteConfirmRecord, error)
-	UpdateStatus(ctx context.Context, id int64, status string, tgMsgID string) error
-}
-
-// DeleteConfirmErrorStore 可选扩展接口：支持持久化记录最近一次同步删除失败摘要或 [persist_failed] 保护标记。
-type DeleteConfirmErrorStore interface {
-	UpdateLastError(ctx context.Context, id int64, lastError string) error
-}
-
-// DeleteConfirmClaimer 可选扩展接口：支持原子 CAS 将 pending 记录占位为 executing/rejected，杜绝并发重复审批。
-type DeleteConfirmClaimer interface {
-	ClaimPending(ctx context.Context, id int64, toStatus string) (*DeleteConfirmRecord, error)
-}
-
-// DeleteConfirmRecoveryStore 可选扩展接口：支持启动期全量自愈与运行期超期僵尸 executing 记录复位回 pending。
-type DeleteConfirmRecoveryStore interface {
-	ResetAllExecuting(ctx context.Context) (int64, error)
-	ResetStaleExecuting(ctx context.Context, olderThan time.Time, excludeIDs []int64) (int64, error)
-}
-
-// MemoryDeleteConfirmStore 是线程安全的内存 DeleteConfirmStore，供单测或无 DB 场景使用。
-type MemoryDeleteConfirmStore struct {
-	mu      sync.RWMutex
-	nextID  int64
-	records map[int64]*DeleteConfirmRecord
-}
-
-func NewMemoryDeleteConfirmStore() *MemoryDeleteConfirmStore {
-	return &MemoryDeleteConfirmStore{records: make(map[int64]*DeleteConfirmRecord)}
-}
-
-func (s *MemoryDeleteConfirmStore) Create(_ context.Context, rec *DeleteConfirmRecord) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextID++
-	cp := *rec
-	cp.ID = s.nextID
-	if cp.Status == "" {
-		cp.Status = "pending"
-	}
-	if cp.CreatedAt.IsZero() {
-		cp.CreatedAt = time.Now()
-	}
-	s.records[cp.ID] = &cp
-	rec.ID = cp.ID
-	return cp.ID, nil
-}
-
-func (s *MemoryDeleteConfirmStore) GetByID(_ context.Context, id int64) (*DeleteConfirmRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	r := s.records[id]
-	if r == nil {
-		return nil, nil
-	}
-	cp := *r
-	return &cp, nil
-}
-
-func (s *MemoryDeleteConfirmStore) ListPending(_ context.Context) ([]DeleteConfirmRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var out []DeleteConfirmRecord
-	for _, r := range s.records {
-		if r.Status == "pending" {
-			out = append(out, *r)
-		}
-	}
-	return out, nil
-}
-
-func (s *MemoryDeleteConfirmStore) ClaimPending(_ context.Context, id int64, toStatus string) (*DeleteConfirmRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.records[id]
-	if r == nil || r.Status != "pending" {
-		return nil, ErrDeleteNotPending
-	}
-	r.Status = toStatus
-	if toStatus == "executing" {
-		now := time.Now().UTC()
-		r.ExecutingAt = &now
-		r.LastError = ""
-	}
-	cp := *r
-	return &cp, nil
-}
-
-func (s *MemoryDeleteConfirmStore) UpdateStatus(_ context.Context, id int64, status, tgMsgID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.records[id]
-	if r == nil {
-		return ErrDeleteNotPending
-	}
-	if (status == "executing" || status == "rejected") && r.Status != "pending" {
-		return ErrDeleteNotPending
-	}
-	if status != "" {
-		r.Status = status
-		if status == "executing" {
-			now := time.Now().UTC()
-			r.ExecutingAt = &now
-			r.LastError = ""
-		} else if status == "executed" || status == "rejected" {
-			r.LastError = ""
-		}
-	}
-	if tgMsgID != "" {
-		r.TGMsgID = tgMsgID
-	}
-	return nil
-}
-
-func (s *MemoryDeleteConfirmStore) UpdateLastError(_ context.Context, id int64, lastError string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.records[id]
-	if r == nil {
-		return nil
-	}
-	r.LastError = strings.TrimSpace(lastError)
-	return nil
-}
-
-func (s *MemoryDeleteConfirmStore) ResetAllExecuting(_ context.Context) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var count int64
-	for _, r := range s.records {
-		if r.Status == "executing" && !strings.HasPrefix(strings.TrimSpace(r.LastError), PersistFailedErrorPrefix) {
-			r.Status = "pending"
-			count++
-		}
-	}
-	return count, nil
-}
-
-func (s *MemoryDeleteConfirmStore) ResetStaleExecuting(_ context.Context, olderThan time.Time, excludeIDs []int64) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	exclude := make(map[int64]bool, len(excludeIDs))
-	for _, id := range excludeIDs {
-		exclude[id] = true
-	}
-	cutoff := olderThan.UTC()
-	var count int64
-	for _, r := range s.records {
-		if r.Status != "executing" || exclude[r.ID] {
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(r.LastError), PersistFailedErrorPrefix) {
-			continue
-		}
-		refTime := r.CreatedAt
-		if r.ExecutingAt != nil && !r.ExecutingAt.IsZero() {
-			refTime = *r.ExecutingAt
-		}
-		if !cutoff.IsZero() && !refTime.IsZero() && !refTime.UTC().Before(cutoff) {
-			continue
-		}
-		r.Status = "pending"
-		count++
-	}
-	return count, nil
-}
-
 // ServerClient 定义单实例媒体服务器统一内部接口。
 type ServerClient interface {
 	Config() ServerConfig
@@ -364,8 +172,8 @@ type MediaStatisticProvider interface {
 }
 
 var (
-	safeItemIDRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	safeImageTagRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	safeItemIDRe       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	safeImageTagRe     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	ErrInvalidImageTag = errors.New("mediaserver: 非法的图片标签")
 )
 

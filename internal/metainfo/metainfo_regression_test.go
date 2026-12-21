@@ -306,4 +306,3 @@ func TestCustomizationExtractedAfterOverlayReplacement(t *testing.T) {
 		t.Fatalf("屏蔽词移除标记词后期望 Customization 为空，实际=%q", pm3.Customization)
 	}
 }
-

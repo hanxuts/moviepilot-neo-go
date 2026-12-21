@@ -19,7 +19,6 @@ import { AppShell } from '@/app/AppShell'
 import { LogConsolePanel } from '@/features/logs/LogConsolePanel'
 import DownloadsPage from '@/features/downloads/DownloadsPage'
 import { SiteSettingsTab } from '@/features/sites/SiteSettingsTab'
-import CloudWorkbenchPage from '@/features/cloud/CloudWorkbenchPage'
 import FilesPage from '@/features/files/FilesPage'
 import RecommendPage, { INITIAL_EAGER_RECOMMEND_SHELVES } from '@/features/discover/RecommendPage'
 import { MediaCard, clearMediaExistsCache } from '@/features/discover/MediaCard'
@@ -367,7 +366,6 @@ describe('v1.0.9 Batch 4 全链路回归验证（C-01 ~ C-07 + A-10）', () => {
       const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
         if (path === 'system/logging/scopes') return { scopes: [] }
         if (path === 'system/logging/query') return { records: [], has_more: false }
-        if (path === 'transfer/queue') return []
         if (path === 'message/notification') return []
         if (path === 'user/config/CustomCSS') return { data: { value: '' } }
         return []
@@ -402,7 +400,6 @@ describe('v1.0.9 Batch 4 全链路回归验证（C-01 ~ C-07 + A-10）', () => {
         if (path === 'download/') return [{ hash: 'h1', state: 'downloading', title: 'Task 1', progress: 50 }]
         if (path === 'download/clients') return [{ name: 'qB', type: 'qbittorrent' }]
         if (path === 'system/logging/scopes') return { scopes: [] }
-        if (path === 'transfer/queue') return []
         if (path === 'message/notification') return []
         if (path === 'user/config/CustomCSS') return { data: { value: '' } }
         return []
@@ -449,50 +446,6 @@ describe('v1.0.9 Batch 4 全链路回归验证（C-01 ~ C-07 + A-10）', () => {
       expect(getSpy.mock.calls.filter(([p]) => p === 'site/auth')).toHaveLength(1)
     })
 
-    it('CloudWorkbenchPage 切到 STRM 与设置 Tab 时各自仅发 1 次 cloud/strm/overview', async () => {
-      const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-        if (path === 'cloud/strm/overview') {
-          return {
-            data: {
-              config: { strm_output_dir: '/media/strm' },
-              sample_strm_url: 'http://127.0.0.1:8097/demo.mkv',
-              mappings: [],
-              custom_mappings: [],
-              total_strm: 12,
-            },
-          }
-        }
-        if (path === 'cloud/strm/audit') return { libraries: [] }
-        if (path === 'cloud/strm/records') return { items: [], total: 0 }
-        if (path === 'system/setting/U115StrmConfig') return { data: { value: {} } }
-        if (path === 'system/setting/Cloud115Config') return { data: { value: {} } }
-        if (path === 'system/setting/Cloud115Credentials') return { data: { value: {} } }
-        if (path === 'system/setting/Storages') return { data: { value: [] } }
-        if (path === 'system/env') return { data: {} }
-        if (path === 'mediaproxy/config') return { data: {} }
-        if (path === 'cloud/sync-delete/config') return { data: {} }
-        if (path === 'cloud/sync-delete/scripterx/status') return { data: { servers: [] } }
-        return {}
-      })
-
-      render(
-        <QueryClientProvider client={createTestClient()}>
-          <MemoryRouter initialEntries={['/cloud?tab=strm']}>
-            <CloudWorkbenchPage />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      )
-
-      await waitFor(() => {
-        expect(getSpy.mock.calls.filter(([p]) => p === 'cloud/strm/overview')).toHaveLength(1)
-      })
-      // 切到设置 Tab 后，仅由 rateConfigQ 发 1 次，strmPreviewQ 不与 rateConfigQ 双发
-      getSpy.mockClear()
-      fireEvent.click(screen.getByRole('tab', { name: /参数设置/ }))
-      await waitFor(() => {
-        expect(getSpy.mock.calls.filter(([p]) => p === 'cloud/strm/overview')).toHaveLength(1)
-      })
-    })
   })
 
   describe('C-05: /recommend 消除死接口 recommend/source + 视口懒加载 + MediaCard exists 短窗去重与离屏取消', () => {

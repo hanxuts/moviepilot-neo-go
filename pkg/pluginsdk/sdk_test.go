@@ -527,7 +527,7 @@ func TestHostClientReadStorageStreamControlledByContext(t *testing.T) {
 	hc := pluginsdk.NewHostClient(sock, "tok-stream")
 
 	// 1. 正常读取耗时 120ms 的慢流必须完整成功
-	resp, err := hc.ReadStorageStream(context.Background(), "u115", "/a.mkv", "", "")
+	resp, err := hc.ReadStorageStream(context.Background(), "/a.mkv", "")
 	if err != nil {
 		t.Fatalf("ReadStorageStream 失败: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestHostClientReadStorageStreamControlledByContext(t *testing.T) {
 	// 2. 调用方传入短超时 ctx 必须及时中止流读取
 	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
-	resp2, err := hc.ReadStorageStream(shortCtx, "u115", "/a.mkv", "", "")
+	resp2, err := hc.ReadStorageStream(shortCtx, "/a.mkv", "")
 	if err == nil {
 		_, err = io.ReadAll(resp2.Body)
 		resp2.Body.Close()

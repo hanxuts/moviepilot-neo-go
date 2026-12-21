@@ -39,9 +39,9 @@ type group3FakeWFAction struct {
 	fn  func(ctx context.Context, req workflow.ActionRequest) workflow.ActionResult
 }
 
-func (a group3FakeWFAction) Type() string              { return a.typ }
-func (a group3FakeWFAction) Name() string              { return a.typ }
-func (a group3FakeWFAction) Description() string       { return a.typ }
+func (a group3FakeWFAction) Type() string                      { return a.typ }
+func (a group3FakeWFAction) Name() string                      { return a.typ }
+func (a group3FakeWFAction) Description() string               { return a.typ }
 func (a group3FakeWFAction) Contract() workflow.ActionContract { return workflow.ActionContract{} }
 func (a group3FakeWFAction) DefaultData() map[string]any       { return nil }
 func (a group3FakeWFAction) Execute(ctx context.Context, req workflow.ActionRequest) workflow.ActionResult {
@@ -636,10 +636,10 @@ func TestGroup3_BUG176_DashboardDownloaderSummaryDoesNotDedupeCloseFreeSpace(t *
 			case "/api/v2/sync/maindata":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"server_state": map[string]any{
-						"dl_info_speed":   100,
-						"up_info_speed":   200,
-						"dl_info_data":    1000,
-						"up_info_data":    2000,
+						"dl_info_speed":      100,
+						"up_info_speed":      200,
+						"dl_info_data":       1000,
+						"up_info_data":       2000,
 						"free_space_on_disk": freeSpace,
 					},
 				})

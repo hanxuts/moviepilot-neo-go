@@ -30,14 +30,12 @@ import { useUIStore } from '@/stores/uiStore'
 import DashboardPage from './DashboardPage'
 import {
   AiringTodayWidget,
-  Cloud115Widget,
   CpuWidget,
   MediaRecommendHeroWidget,
   MediaServerLatestWidget,
   MediaServerLibraryWidget,
   MediaStatisticWidget,
   MemoryWidget,
-  NeoWarpWidget,
   NetworkWidget,
   OpsStatusStrip,
   RecentImportsWidget,
@@ -63,10 +61,6 @@ function mockHealthyDashboardApis() {
     if (url === 'dashboard/statistic') {
       return { movie_count: 100, tv_count: 20, episode_count: 300, user_count: 2 }
     }
-    if (url === 'storage/usage/u115') {
-      return { configured: true, user_name: 'Nest115', total: 2000, used: 500, has_openapi: true, has_cookie: true }
-    }
-    if (url === 'cloud/guard') return { state: 'healthy' }
     if (url === 'subscribe/') {
       return [
         { id: 1, name: '葬送的芙莉莲', year: '2026', type: '电视剧', state: 'R', season: 1, total_episode: 28, lack_episode: 4 },
@@ -81,7 +75,6 @@ function mockHealthyDashboardApis() {
         { domain: 'bad.site', success: 0, fail: 3, seconds: 1, lst_state: 1, consecutive_fails: 3 },
       ]
     }
-    if (url === 'mediaproxy/metrics') return { enabled: false }
     if (url === 'history/transfer') return { list: [] }
     return []
   }) as any)
@@ -230,7 +223,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     expect(screen.getByRole('link', { name: /前往历史排查/ })).toHaveAttribute('href', '/history')
   })
 
-  it('OpsStatusStrip 异常告警 >0 时直达排障入口（站点异常跳 /sites，仅 115 异常跳 /cloud）', () => {
+  it('OpsStatusStrip 异常告警 >0 时直达站点排障入口，正常时展示通过态', () => {
     const r1 = render(
       wrapQuery(
         <OpsStatusStrip
@@ -239,13 +232,12 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
           totalSubCount={15}
           activeDownloadCount={3}
           failedSiteCount={2}
-          cloud115IssueLabel="115 冷却中"
-          storage={{ total_storage: 1000, used_storage: 500, cloud115_total: 2000, cloud115_used: 500 }}
+          storage={{ total_storage: 1000, used_storage: 500 }}
         />,
       ),
     )
-    expect(screen.getByText('3 项')).toBeInTheDocument()
-    expect(screen.getByText('2 站点异常 · 115 冷却中')).toBeInTheDocument()
+    expect(screen.getByText('2 项')).toBeInTheDocument()
+    expect(screen.getByText('2 站点异常')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /异常告警/ })).toHaveAttribute('href', '/sites')
     r1.unmount()
 
@@ -257,11 +249,12 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
           totalSubCount={5}
           activeDownloadCount={0}
           failedSiteCount={0}
-          cloud115IssueLabel="115 冷却中"
         />,
       ),
     )
-    expect(screen.getByRole('link', { name: /异常告警/ })).toHaveAttribute('href', '/cloud')
+    expect(screen.getByText('0 项')).toBeInTheDocument()
+    expect(screen.getByText('站点通道正常')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /异常告警/ })).toHaveAttribute('href', '/sites')
   })
 
   it('DashboardPage 将「运行态势」纳入可自定义组件体系（支持显隐、调宽与重新添加），默认置顶且绝不覆盖已保存自定义顺序', async () => {
@@ -281,7 +274,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
 
     // 2. 默认核心业务卡标题及 md:grid-cols-6 断点
     const headings = Array.from(firstRender.container.querySelectorAll('h2')).map(el => el.textContent)
-    expect(headings).toEqual(['存储空间', '媒体统计', '115 网盘', '302 直链反代', '整理入库记录', '今日播出 / 追更'])
+    expect(headings).toEqual(['存储空间', '媒体统计', '整理入库记录', '今日播出 / 追更'])
     const mainGrid = firstRender.container.querySelector('.grid.md\\:grid-cols-6.lg\\:grid-cols-12')
     expect(mainGrid).toBeTruthy()
 
@@ -298,121 +291,19 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     expect(await screen.findByLabelText('运行态势')).toBeInTheDocument()
     firstRender.unmount()
 
-    // 4. 预设用户已保存顺序（cloud115 排第一）不被默认顺序覆盖
+    // 4. 预设用户已保存顺序不被默认顺序覆盖
     localStorage.setItem(
       'mp-neo-dashboard-grid-layout',
       JSON.stringify({
-        order: ['cloud115', 'storage'],
-        spans: { cloud115: 6, storage: 6 },
+        order: ['mediaStatistic', 'storage'],
+        spans: { mediaStatistic: 6, storage: 6 },
       }),
     )
     const secondRender = render(wrapQuery(<DashboardPage />))
     await waitFor(() => {
       const h2s = Array.from(secondRender.container.querySelectorAll('h2')).map(el => el.textContent)
-      expect(h2s[0]).toBe('115 网盘')
+      expect(h2s[0]).toBe('媒体统计')
     })
-  })
-
-  it('cloudGuardQ 不再静默吞错：接口报错时展示统一卡片错误态与重试按钮，绝不误报「尚未连接 115 网盘」', async () => {
-    let failCount = 0
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'storage/usage/u115' || url === 'cloud/guard') {
-        failCount += 1
-        if (failCount <= 2) throw new Error('502 Bad Gateway')
-        if (url === 'storage/usage/u115') {
-          return { configured: true, user_name: '恢复账号', total: 2000, used: 400, has_openapi: true }
-        }
-        return { state: 'healthy' }
-      }
-      if (url === 'dashboard/storage') throw new Error('磁盘查询超时')
-      if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
-      return []
-    }) as any)
-
-    render(wrapQuery(<DashboardPage />))
-
-    expect(await screen.findByText('115 网盘状态加载失败')).toBeInTheDocument()
-    expect(screen.queryByText('尚未连接 115 网盘')).toBeNull()
-    expect(screen.getByText('存储空间加载失败')).toBeInTheDocument()
-
-    // 点击 115 卡片的重试按钮后恢复正常展示
-    const retryButtons = screen.getAllByRole('button', { name: /重试/ })
-    fireEvent.click(retryButtons[1])
-    expect(await screen.findByText('恢复账号')).toBeInTheDocument()
-  })
-
-  it('Cloud115Widget 展示 429 冷却倒计时与「前往云盘处理」入口，且双通道带清晰 title 释义', () => {
-    const futureIso = new Date(Date.now() + 125_000).toISOString()
-    render(
-      wrapQuery(
-        <Cloud115Widget
-          loading={false}
-          account={{
-            configured: true,
-            user_name: '测试账号',
-            total: 1000,
-            used: 300,
-            has_openapi: true,
-            has_cookie: true,
-          }}
-          guard={{
-            state: 'cooldown',
-            tripped: true,
-            reason: '触发 429 频率限制',
-            cooldown_end: futureIso,
-          }}
-        />,
-      ),
-    )
-
-    expect(screen.getByText('触发 429 频率限制')).toBeInTheDocument()
-    expect(screen.getByTestId('cloud115-cooldown-countdown').textContent).toMatch(/剩余\s+02:0[45]/)
-    expect(screen.getByRole('link', { name: /前往云盘处理/ })).toHaveAttribute('href', '/cloud')
-    const dualBadge = screen.getByText('双通道')
-    expect(dualBadge.getAttribute('title')).toContain('OpenAPI')
-  })
-
-  it('Cloud115Widget 接入移动云盘后支持 115 / 移动无缝切换查看容量与令牌续期状态', () => {
-    render(
-      wrapQuery(
-        <Cloud115Widget
-          loading={false}
-          account={{
-            configured: true,
-            user_name: 'Lululu',
-            total: 2000,
-            used: 700,
-            has_openapi: true,
-            has_cookie: true,
-          }}
-          cloud139={{
-            configured: true,
-            healthy: true,
-            mode: 'personal_new',
-            phone_masked: '138****0000',
-            total: 40 * 1024 ** 3,
-            used: 178 * 1024 ** 2,
-            total_format: '40.00 GB',
-            used_format: '178.00 MB',
-            remain_format: '39.83 GB',
-            expires_in_days: 29,
-          }}
-        />,
-      ),
-    )
-
-    expect(screen.getByRole('heading', { name: '115 网盘' })).toBeInTheDocument()
-    // 双云盘切换槽已自带各自健康绿点，正常状态下不再重复显示右侧「正常」文字
-    expect(screen.queryByText('正常')).not.toBeInTheDocument()
-    const u139Tab = screen.getByRole('tab', { name: '移动' })
-    fireEvent.click(u139Tab)
-
-    expect(screen.getByRole('heading', { name: '中国移动云盘' })).toBeInTheDocument()
-    expect(screen.queryByText('正常')).not.toBeInTheDocument()
-    expect(screen.getByText('138****0000')).toHaveClass('mp-privacy')
-    expect(screen.getByText('40.00 GB')).toHaveClass('mp-privacy')
-    expect(screen.getByText('39.83 GB')).toHaveClass('mp-privacy')
-    expect(screen.getByText('29 天')).toHaveClass('mp-privacy')
   })
 
   it('AiringTodayWidget 合并今日播出集号、展示隐私脱敏类名并在无排期时展示活跃订阅追更摘要', () => {
@@ -459,7 +350,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
 
     // 进入编辑态
     fireEvent.click(screen.getByRole('button', { name: /自定义/ }))
-    const incBtn = await screen.findByRole('button', { name: '增加 115 网盘 高度' })
+    const incBtn = await screen.findByRole('button', { name: '增加 存储空间 高度' })
     const resizeBar = incBtn.closest('[title*="拖拽调节高度"]') as HTMLElement
     expect(resizeBar).toBeTruthy()
     expect(resizeBar.getAttribute('draggable')).toBe('false')
@@ -469,7 +360,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
 
     // 步进增高并验证 body 落实显式高度
     fireEvent.click(incBtn)
-    const resetHeightBtn = await screen.findByRole('button', { name: '恢复 115 网盘 自动高度' })
+    const resetHeightBtn = await screen.findByRole('button', { name: '恢复 存储空间 自动高度' })
     expect(resetHeightBtn.textContent).toBe('352px')
 
     // 远端持久化失败时弹出 warning toast（不再静默吞错）
@@ -490,7 +381,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: 'CPU 占用' })).toBeNull()
       const h2s = Array.from(container.querySelectorAll('h2')).map(el => el.textContent)
-      expect(h2s).toContain('115 网盘')
+      expect(h2s).toContain('存储空间')
       expect(h2s).toContain('今日播出 / 追更')
     })
 
@@ -501,7 +392,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     })
   })
 
-  it('高度拖拽期间卸载组件会清理 window 监听且不再触发 persistLayout，非法日期与 NaN 指标安全降级', async () => {
+  it('高度拖拽期间卸载组件会清理 window 监听且不再触发 persistLayout，NaN 指标安全降级', async () => {
     mockHealthyDashboardApis()
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
 
@@ -509,7 +400,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     expect(await screen.findByRole('heading', { name: '仪表板' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /自定义/ }))
-    const incBtn = await screen.findByRole('button', { name: '增加 115 网盘 高度' })
+    const incBtn = await screen.findByRole('button', { name: '增加 存储空间 高度' })
     const resizeBar = incBtn.closest('[title*="拖拽调节高度"]') as HTMLElement
     fireEvent.pointerDown(resizeBar, { pointerId: 9, clientY: 200 })
 
@@ -523,16 +414,10 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
 
     render(
       wrapQuery(
-        <>
-          <Cloud115Widget
-            account={{ configured: true, user_name: '测试用户', total: 1000, used: 200, vip_expire: 9e15 }}
-            loading={false}
-          />
-          <MemoryWidget
-            history={[Number.NaN]}
-            latest={{ memory_usage: Number.NaN, process_memory: 1024 * 1024 * 64, process_sys: 1024 * 1024 * 128 }}
-          />
-        </>,
+        <MemoryWidget
+          history={[Number.NaN]}
+          latest={{ memory_usage: Number.NaN, process_memory: 1024 * 1024 * 64, process_sys: 1024 * 1024 * 128 }}
+        />,
       ),
     )
     expect(screen.queryByText(/Invalid Date/)).toBeNull()
@@ -651,7 +536,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     expect(container.textContent).not.toContain('&amp;')
   })
 
-  it('P2 诚实化与反套娃：CPU 真实采样窗口、4 张监控图 role=img、Library 中性徽标、Latest 隐私脱敏、NeoWarp 无框 Well 与术语释义', () => {
+  it('P2 诚实化与反套娃：CPU 真实采样窗口、4 张监控图 role=img、Library 中性徽标与 Latest 隐私脱敏', () => {
     const { container } = render(
       wrapQuery(
         <>
@@ -669,34 +554,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
               { id: 'a', title: '剧集 A', server: 'EmbyA', type: 'tv' },
               { id: 'b', title: '电影 B', server: 'EmbyB', type: 'movie' },
             ]}
-          />
-          <NeoWarpWidget
-            loading={false}
-            warp={{
-              enabled: false,
-              listen_port: 0,
-              requests_today: 0,
-              redirect_hit_rate: 0,
-              preheat_hit_rate: 0,
-              avg_latency_ms: 0,
-              mediainfo_cached: 0,
-              mediainfo_pending: 0,
-              ffprobe_blocked_today: 0,
-            }}
-          />
-          <NeoWarpWidget
-            loading={false}
-            warp={{
-              enabled: true,
-              listen_port: 8097,
-              requests_today: 50,
-              redirect_hit_rate: 0.9,
-              preheat_hit_rate: 0.7,
-              avg_latency_ms: 12,
-              mediainfo_cached: 88,
-              mediainfo_pending: 3,
-              ffprobe_blocked_today: 9,
-            }}
           />
         </>,
       ),
@@ -726,14 +583,7 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     const serverLabels = screen.getAllByText('EmbyA')
     expect(serverLabels.some(el => el.className.includes('mp-privacy'))).toBe(true)
 
-    // 5. NeoWarp 未启用态改用无框 Well (mp-well)，启用态术语带 title 释义
-    const inactiveHeading = screen.getByText('302 直链反代尚未启用')
-    const wellBox = inactiveHeading.closest('.mp-well')
-    expect(wellBox).toBeTruthy()
-    expect(screen.getByText(/拦截探针 9/).getAttribute('title')).toContain('ffprobe')
-    expect(screen.getByText(/待补全 3/).getAttribute('title')).toContain('MediaInfo')
-
-    // 6. 清理卡片内部残留 lg:col-span-* 与硬编码暗色 rgba 底值
+    // 5. 清理卡片内部残留 lg:col-span-* 与硬编码暗色 rgba 底值
     expect(container.innerHTML).not.toContain('lg:col-span-')
     expect(container.innerHTML).not.toContain('rgba(6,10,17,0.64)')
     expect(container.innerHTML).not.toContain('rgba(12,15,24,0.88)')
@@ -903,8 +753,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
       }
       if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
       if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'storage/usage/u115') return { configured: false }
-      if (url === 'cloud/guard') return { state: 'healthy' }
       return []
     }) as any)
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
@@ -999,8 +847,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
       if (url === 'discover/bilibili') throw new Error('502 Bad Gateway')
       if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
       if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'storage/usage/u115') return { configured: false }
-      if (url === 'cloud/guard') return { state: 'healthy' }
       return []
     }) as any)
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
@@ -1167,8 +1013,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
       }
       if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
       if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'storage/usage/u115') return { configured: false }
-      if (url === 'cloud/guard') return { state: 'healthy' }
       return []
     }) as any)
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
@@ -1211,116 +1055,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
       },
       { timeout: 1500 },
     )
-  })
-
-  it('Issue #116: cloud/guard 返回 unconfigured 时不计入异常告警；cookie_expired 与 degraded 正常告警', async () => {
-    // 1. unconfigured -> 0 条异常告警，绝不误报「115 通道降级」
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
-      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'dashboard/statistic') return { movie_count: 10, tv_count: 2, episode_count: 20, user_count: 1 }
-      if (url === 'storage/usage/u115') return { configured: false, total: 0, used: 0, available: 0 }
-      if (url === 'cloud/guard') {
-        return {
-          state: 'unconfigured',
-          active_channel: 'none',
-          has_cookie: false,
-          has_openapi: false,
-          cookie_expired: false,
-          cookie_ready: false,
-        }
-      }
-      if (url === 'cloud/139/status') return { configured: false }
-      if (url === 'site/statistic') return []
-      if (url === 'mediaproxy/metrics') return { enabled: false }
-      if (url === 'history/transfer') return { list: [] }
-      return []
-    }) as any)
-
-    const r1 = render(wrapQuery(<DashboardPage />))
-    expect(await screen.findByText('站点与云盘通道正常')).toBeInTheDocument()
-    expect(screen.queryByText('115 通道降级')).toBeNull()
-    expect(screen.queryByText('115 Cookie 已过期')).toBeNull()
-    r1.unmount()
-    vi.restoreAllMocks()
-
-    // 2. cookie_expired=true & state=degraded -> 展示「115 Cookie 已过期」告警
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
-      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'dashboard/statistic') return { movie_count: 10, tv_count: 2, episode_count: 20, user_count: 1 }
-      if (url === 'storage/usage/u115') return { configured: true, has_cookie: true, has_openapi: false, cookie_expired: true }
-      if (url === 'cloud/guard') {
-        return {
-          state: 'degraded',
-          active_channel: 'none',
-          has_cookie: true,
-          has_openapi: false,
-          cookie_expired: true,
-          cookie_ready: false,
-          cookie_auth_error: '登录超时，请重新登录 (errno=990001)',
-        }
-      }
-      if (url === 'cloud/139/status') return { configured: false }
-      if (url === 'site/statistic') return []
-      if (url === 'mediaproxy/metrics') return { enabled: false }
-      if (url === 'history/transfer') return { list: [] }
-      return []
-    }) as any)
-
-    const r2 = render(wrapQuery(<DashboardPage />))
-    expect(await screen.findByText('115 Cookie 已过期')).toBeInTheDocument()
-    expect(screen.getByText('1 项')).toBeInTheDocument()
-    r2.unmount()
-    vi.restoreAllMocks()
-
-    // 3. state=degraded 且非 cookie_expired -> 展示「115 通道降级」告警
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'dashboard/downloader') return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
-      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'dashboard/statistic') return { movie_count: 10, tv_count: 2, episode_count: 20, user_count: 1 }
-      if (url === 'storage/usage/u115') return { configured: true, has_cookie: true, has_openapi: false }
-      if (url === 'cloud/guard') {
-        return {
-          state: 'degraded',
-          active_channel: 'none',
-          has_cookie: true,
-          has_openapi: false,
-          cookie_expired: false,
-        }
-      }
-      if (url === 'cloud/139/status') return { configured: false }
-      if (url === 'site/statistic') return []
-      if (url === 'mediaproxy/metrics') return { enabled: false }
-      if (url === 'history/transfer') return { list: [] }
-      return []
-    }) as any)
-
-    const r3 = render(wrapQuery(<DashboardPage />))
-    expect(await screen.findByText('115 通道降级')).toBeInTheDocument()
-    r3.unmount()
-  })
-
-  it('Issue #116: Cloud115Widget 在 cookie_expired 时准确展示过期提示与重新登录入口', () => {
-    render(
-      wrapQuery(
-        <Cloud115Widget
-          loading={false}
-          account={{ configured: true, user_name: 'Synthetic115', has_cookie: true, has_openapi: false }}
-          guard={{
-            state: 'degraded',
-            has_cookie: true,
-            has_openapi: false,
-            cookie_expired: true,
-            cookie_auth_error: '登录超时，请重新登录 (errno=990001)',
-          }}
-        />,
-      ),
-    )
-
-    expect(screen.getAllByText('Cookie 已过期').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('登录超时，请重新登录 (errno=990001)')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /重新登录/ })).toHaveAttribute('href', '/cloud')
   })
 
   it('Issue #133: 本地库源带站内媒体服务器代理 backdrop_path 与中文简介时渲染非模糊宽屏背景，代理图失败平滑降级', async () => {
@@ -1375,41 +1109,8 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
     expect(container.querySelectorAll('img')).toHaveLength(0)
   })
 
-  it('Phase 4/5：未连接 115（且无移动云盘）且未启用 302 时合并为可关闭单行引导条；非超管首页零管理员请求', async () => {
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'dashboard/downloader') {
-        return { download_speed: 0, upload_speed: 0, download_size: 0, upload_size: 0, free_space: 0 }
-      }
-      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 400 }
-      if (url === 'dashboard/statistic') return { movie_count: 10, tv_count: 2, episode_count: 20, user_count: 1 }
-      if (url === 'storage/usage/u115') return { configured: false }
-      if (url === 'storage/usage/u139') return { configured: false }
-      if (url === 'cloud/guard') return { state: 'unconfigured' }
-      if (url === 'mediaproxy/metrics') return { enabled: false, requests_today: 0, redirect_hit_rate: 0, avg_latency_ms: 0 }
-      if (url === 'subscribe/') return []
-      if (url === 'subscribe/calendar') return []
-      if (url === 'download/') return []
-      if (url === 'site/statistic') return []
-      if (url === 'history/transfer') return { list: [] }
-      return []
-    }) as any)
-
-    const r1 = render(wrapQuery(<DashboardPage />))
-    const banner = await screen.findByTestId('dashboard-cloud-warp-banner')
-    expect(banner).toHaveTextContent('尚未连接网盘与 302 直链反代')
-    expect(screen.getByRole('link', { name: /前往云盘 \/ 302 设置/ })).toHaveAttribute('href', '/cloud')
-    expect(screen.queryByRole('heading', { name: '115 网盘' })).toBeNull()
-    expect(screen.queryByRole('heading', { name: '302 直链反代' })).toBeNull()
-
-    // 点击收起引导条并持久化
-    fireEvent.click(screen.getByRole('button', { name: '收起云盘与 302 引导条' }))
-    expect(screen.queryByTestId('dashboard-cloud-warp-banner')).toBeNull()
-    expect(localStorage.getItem('mp-neo-dashboard-cloud-warp-banner-dismissed')).toBe('1')
-    r1.unmount()
-
-    // 非超管普通成员访问仪表板：跳过所有 RequireAdmin 接口，仅保留普通用户接口
-    vi.restoreAllMocks()
-    localStorage.clear()
+  it('非超管首页零管理员请求：跳过所有 RequireAdmin 接口，仅保留普通用户接口', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue([] as any)
     useAuthStore.setState({
       token: 'normal-tok',
       user: { id: 2, name: 'member', nickname: '普通成员', is_superuser: false },
@@ -1426,10 +1127,6 @@ describe('Dashboard 仪表板全量功能、错误处理与无障碍规范', () 
       'dashboard/storage',
       'dashboard/statistic',
       'dashboard/downloader',
-      'storage/usage/u115',
-      'storage/usage/u139',
-      'cloud/guard',
-      'mediaproxy/metrics',
       'download/',
       'site/statistic',
       'history/transfer',

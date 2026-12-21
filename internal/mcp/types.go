@@ -1,5 +1,5 @@
 // Package mcp 实现 MoviePilot-Neo-Go L4 层的 MCP 2.0 Streamable HTTP 协议服务、
-// 全部 26 个内建业务工具（含 115/139 云盘离线与受控文件管理）、4 个只读资源、3 个提示词模板，
+// 全部内建业务工具、4 个只读资源、3 个提示词模板，
 // 以及 mpm_ 个人令牌安全体系与 REST 403 硬隔离中间件。
 package mcp
 
@@ -247,13 +247,13 @@ type JSONRPCResponse struct {
 
 // MediaExistResult 描述媒体库库存查询结果。
 type MediaExistResult struct {
-	Exists     bool             `json:"exists"`
-	Recognized bool             `json:"recognized"`
-	Server     string           `json:"server,omitempty"`
-	ServerType string           `json:"server_type,omitempty"`
-	ItemID     string           `json:"item_id,omitempty"`
+	Exists     bool              `json:"exists"`
+	Recognized bool              `json:"recognized"`
+	Server     string            `json:"server,omitempty"`
+	ServerType string            `json:"server_type,omitempty"`
+	ItemID     string            `json:"item_id,omitempty"`
 	Media      *domain.MediaInfo `json:"media,omitempty"`
-	Seasons    map[int][]int    `json:"seasons,omitempty"`
+	Seasons    map[int][]int     `json:"seasons,omitempty"`
 }
 
 // MediaBackend 抽象媒体搜索、识别与库存检查业务能力。
@@ -487,86 +487,6 @@ type PluginToolBackend interface {
 	InvokeTool(ctx context.Context, pluginID, toolName string, args map[string]any, principal *Principal) (any, error)
 }
 
-// CloudOfflineTask 表示 115 离线下载任务追踪记录。
-type CloudOfflineTask struct {
-	StorageSlug   string  `json:"storage_slug,omitempty"`
-	InfoHash      string  `json:"info_hash"`
-	Name          string  `json:"name,omitempty"`
-	WPPathID      string  `json:"wp_path_id,omitempty"`
-	TargetCID     string  `json:"target_cid,omitempty"`
-	Status        int     `json:"status"`
-	Percent       float64 `json:"percent"`
-	TransferState string  `json:"transfer_state,omitempty"`
-	Retries       int     `json:"retries,omitempty"`
-	LastError     string  `json:"last_error,omitempty"`
-	UpdatedAt     string  `json:"updated_at,omitempty"`
-}
-
-// CloudOfflineSubmitItem 表示单条离线链接的提交结果。
-type CloudOfflineSubmitItem struct {
-	URL           string `json:"url"`
-	InfoHash      string `json:"info_hash,omitempty"`
-	Name          string `json:"name,omitempty"`
-	WPPathID      string `json:"wp_path_id,omitempty"`
-	TargetCID     string `json:"target_cid,omitempty"`
-	TransferState string `json:"transfer_state,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-}
-
-// CloudOfflineSubmitResult 汇总批量提交 115 离线任务的分类结果。
-type CloudOfflineSubmitResult struct {
-	Submitted  []CloudOfflineSubmitItem `json:"submitted"`
-	Duplicated []CloudOfflineSubmitItem `json:"duplicated"`
-	Failed     []CloudOfflineSubmitItem `json:"failed"`
-	WPPathID   string                   `json:"wp_path_id,omitempty"`
-	TargetCID  string                   `json:"target_cid,omitempty"`
-	Quota      map[string]any           `json:"quota,omitempty"`
-}
-
-// CloudFileItem 表示脱敏后的云盘文件/目录条目（严禁包含凭据）。
-type CloudFileItem struct {
-	Storage    string `json:"storage"`
-	Type       string `json:"type"` // file | dir
-	FileID     string `json:"fileid"`
-	Name       string `json:"name"`
-	Path       string `json:"path,omitempty"`
-	Extension  string `json:"extension,omitempty"`
-	Size       int64  `json:"size"`
-	ModifyTime int64  `json:"modify_time,omitempty"`
-}
-
-// CloudDeletePreview 描述受控云盘删除的第一阶段（dry_run）目标快照。
-type CloudDeletePreview struct {
-	Storage            string `json:"storage"`
-	FileID             string `json:"fileid"`
-	Name               string `json:"name,omitempty"`
-	Path               string `json:"path"`
-	IsDir              bool   `json:"is_dir"`
-	Size               int64  `json:"size,omitempty"`
-	ChildCount         int    `json:"child_count,omitempty"`
-	ChildCountTruncate bool   `json:"child_count_truncated,omitempty"`
-}
-
-// CloudDeleteResult 描述受控云盘删除的第二阶段执行结果。
-type CloudDeleteResult struct {
-	Success    bool   `json:"success"`
-	Storage    string `json:"storage"`
-	FileID     string `json:"fileid"`
-	Path       string `json:"path"`
-	IsDir      bool   `json:"is_dir"`
-	RecycleBin bool   `json:"recycle_bin"`
-	Message    string `json:"message"`
-}
-
-// CloudBackend 抽象 115 离线下载与 u115/u139 受控云盘文件浏览/删除能力（严禁暴露 local 存储）。
-type CloudBackend interface {
-	SubmitOffline(ctx context.Context, links []string, wpPathID, savePath, targetCID string) (*CloudOfflineSubmitResult, error)
-	ListOfflineTasks(ctx context.Context, status string, refresh bool, limit int) (items []CloudOfflineTask, refreshed bool, quota map[string]any, err error)
-	ListCloudFiles(ctx context.Context, storage, path, fileID string, limit int) ([]CloudFileItem, error)
-	PreviewDeleteCloudFile(ctx context.Context, storage, path, fileID string, allowDir bool) (*CloudDeletePreview, error)
-	DeleteCloudFile(ctx context.Context, actor, keyID, storage, fileID, path string, isDir bool) (*CloudDeleteResult, error)
-}
-
 // Backend 汇总 MCP Server 所需的全部业务窄接口。
 type Backend struct {
 	Version                  string
@@ -581,7 +501,6 @@ type Backend struct {
 	Site      SiteBackend
 	Workflow  WorkflowBackend
 	Logs      LogBackend
-	Cloud     CloudBackend
 	Plugins   PluginToolBackend
 	Events    domain.EventPublisher
 

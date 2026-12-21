@@ -24,12 +24,10 @@ func mustWriteFile(t *testing.T, p, content string) {
 	}
 }
 
-func TestFindSiblingMediaSidecars_VideoAndStrmAndLongerStemProtection(t *testing.T) {
+func TestFindSiblingMediaSidecars_VideoAndLongerStemProtection(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "Demo Show (2025)", "Season 01")
 	primaryVideo := filepath.Join(dir, "Demo Show - S01E01.mkv")
-	primaryStrm := filepath.Join(dir, "Demo Show - S01E02.strm")
 	longerVideo := filepath.Join(dir, "Demo Show - S01E01.PROPER.mkv")
-	longerStrm := filepath.Join(dir, "Demo Show - S01E02.REPACK.strm")
 
 	// 应匹配 primaryVideo 的伴生文件
 	videoSubs := []string{
@@ -53,22 +51,12 @@ func TestFindSiblingMediaSidecars_VideoAndStrmAndLongerStemProtection(t *testing
 		filepath.Join(dir, "Demo Show - S01E01.tbn"),
 		filepath.Join(dir, "Demo Show - S01E01.jpg"),
 	}
-	// 应匹配 primaryStrm 的伴生文件
-	strmExpected := []string{
-		filepath.Join(dir, "Demo Show - S01E02.zh-cn.ass"),
-		filepath.Join(dir, "Demo Show - S01E02.nfo"),
-		filepath.Join(dir, "Demo Show - S01E02-thumb.jpg"),
-		filepath.Join(dir, "Demo Show - S01E02-mediainfo.json"),
-	}
 	// 绝对不能误匹配的文件（更长同前缀主文件伴生、共享目录资产、用户无关文件）
 	protected := []string{
 		longerVideo,
 		filepath.Join(dir, "Demo Show - S01E01.PROPER.zh.ass"),
 		filepath.Join(dir, "Demo Show - S01E01.PROPER.nfo"),
 		filepath.Join(dir, "Demo Show - S01E01.PROPER-thumb.jpg"),
-		longerStrm,
-		filepath.Join(dir, "Demo Show - S01E02.REPACK.zh.ass"),
-		filepath.Join(dir, "Demo Show - S01E02.REPACK.nfo"),
 		filepath.Join(dir, "poster.jpg"),
 		filepath.Join(dir, "fanart.jpg"),
 		filepath.Join(dir, "season.nfo"),
@@ -77,8 +65,7 @@ func TestFindSiblingMediaSidecars_VideoAndStrmAndLongerStemProtection(t *testing
 	}
 
 	mustWriteFile(t, primaryVideo, "v1")
-	mustWriteFile(t, primaryStrm, "http://127.0.0.1/e2")
-	for _, p := range append(append(append(append([]string{}, videoSubs...), videoScrape...), strmExpected...), protected...) {
+	for _, p := range append(append(append([]string{}, videoSubs...), videoScrape...), protected...) {
 		mustWriteFile(t, p, "data")
 	}
 
@@ -106,12 +93,6 @@ func TestFindSiblingMediaSidecars_VideoAndStrmAndLongerStemProtection(t *testing
 		t.Fatalf("FindSiblingScrapeAssets 不符:\ngot =%v\nwant=%v", gotScrapeOnly, wantScrapeOnly)
 	}
 
-	// 4. .strm 主文件同样支持全套伴生匹配且保护更长 .strm 伴生
-	gotStrm := FindSiblingMediaSidecars(primaryStrm, true)
-	sort.Strings(strmExpected)
-	if !reflect.DeepEqual(gotStrm, strmExpected) {
-		t.Fatalf(".strm 伴生匹配不符:\ngot =%v\nwant=%v", gotStrm, strmExpected)
-	}
 }
 
 func TestCleanupOrphanLibraryParents_CascadeAndFailClosed(t *testing.T) {
@@ -261,7 +242,7 @@ func TestUpgradeReplace_CleansOldScrapeSidecarsAndCrossDirOrphanParents(t *testi
 
 	tc := NewTransferChain(TransferChainDeps{
 		Projector: domain.PathProjector{LocalRoot: localRoot},
-		LocalExec: &reorgLocalExec{},
+		LocalExec: &testCopyLocalExec{},
 	})
 	defer tc.Close()
 
@@ -309,8 +290,8 @@ type mockCleanupGuardDownloader struct {
 	filesErr error
 }
 
-func (m *mockCleanupGuardDownloader) Name() string                      { return m.name }
-func (m *mockCleanupGuardDownloader) Type() string                      { return downloader.TypeQBittorrent }
+func (m *mockCleanupGuardDownloader) Name() string                         { return m.name }
+func (m *mockCleanupGuardDownloader) Type() string                         { return downloader.TypeQBittorrent }
 func (m *mockCleanupGuardDownloader) Ping(context.Context) (string, error) { return "v5.3.0", nil }
 func (m *mockCleanupGuardDownloader) ListTorrents(context.Context, downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	if m.listErr != nil {
@@ -458,81 +439,4 @@ func TestCleanupHarmlessSourceDirParents_Matrix(t *testing.T) {
 			t.Fatalf("下载器查询异常时必须 Fail-Closed 阻止清理，实际=%v", got)
 		}
 	})
-}
-
-type linkedCleanupCopyLocalExec struct{}
-
-func (linkedCleanupCopyLocalExec) TransferLocal(_ context.Context, srcPath, destPath string, _ TransferMode) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(srcPath)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(destPath, data, 0o644)
-}
-
-func TestCrossStorageMoveCleanupMovedLocalSource_RemovesSubsSubdir(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dlRoot := filepath.Join(tmpDir, "downloads")
-	torDir := filepath.Join(dlRoot, "CloudMove.Show.S01E01")
-	subDir := filepath.Join(torDir, "Subs")
-	srcVideo := filepath.Join(torDir, "CloudMove.Show.S01E01.mkv")
-	srcSub := filepath.Join(subDir, "CloudMove.Show.S01E01.zh.ass")
-	mustWriteFile(t, srcVideo, "video")
-	mustWriteFile(t, srcSub, "sub")
-	mustWriteFile(t, filepath.Join(torDir, "README.txt"), "release notes")
-
-	cloudExec := &reorgMockCloudExec{
-		uploadRes: &CloudUploadResult{
-			RemoteFileID: "fid_move_01",
-			PickCode:     "pc_move_01",
-			Rapid:        true,
-			FileSize:     5,
-		},
-	}
-	tc := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{
-			LocalRoot: filepath.Join(tmpDir, "library"),
-			CloudRoot: "/media",
-			StrmRoot:  filepath.Join(tmpDir, "strm"),
-		},
-		LocalExec:  linkedCleanupCopyLocalExec{},
-		CloudExec:  cloudExec,
-		StrmWriter: &realFileStrmWriter{},
-		StrmStore:  newReorgMockStrmStore(),
-	})
-	defer tc.Close()
-
-	rel, err := domain.NewMediaRelPath("CloudMove Show (2025)/Season 01/CloudMove Show - S01E01.mkv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := tc.Execute(ctx, TransferTask{
-		Mode:         TransferModeLocalUpload115,
-		SrcStorage:   "local",
-		SrcPath:      srcVideo,
-		DestStorage:  "u115",
-		StorageSlug:  "u115",
-		SourceRoot:   dlRoot,
-		DeleteSource: true,
-		MediaRelPath: rel,
-		CompanionFiles: []CompanionFile{
-			{SrcPath: srcSub, TargetName: "CloudMove Show - S01E01.zh.ass"},
-		},
-	})
-	if err != nil || !out.Status {
-		t.Fatalf("跨存储 move 上传失败: err=%v out=%+v", err, out)
-	}
-	if _, err := os.Stat(subDir); !os.IsNotExist(err) {
-		t.Fatalf("跨存储 move 删完 Subs/ 下伴生字幕后应同步回收 Subs/: %v", err)
-	}
-	if _, err := os.Stat(torDir); !os.IsNotExist(err) {
-		t.Fatalf("含无害 README.txt 的源目录应一并回收: %v", err)
-	}
-	if _, err := os.Stat(dlRoot); err != nil {
-		t.Fatalf("下载根目录绝不可被删除: %v", err)
-	}
 }

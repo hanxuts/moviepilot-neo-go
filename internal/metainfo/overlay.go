@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	maxOverlayPatternLen       = 2000
-	maxOverlayExplicitRepeat   = 100
-	maxOverlayWildcards        = 4
-	overlayRegexTimeout        = 50 // ms
-	minPrefilterLiteralLen     = 2
-	maxEpisodeOffsetResult     = 99999
+	maxOverlayPatternLen     = 2000
+	maxOverlayExplicitRepeat = 100
+	maxOverlayWildcards      = 4
+	overlayRegexTimeout      = 50 // ms
+	minPrefilterLiteralLen   = 2
+	maxEpisodeOffsetResult   = 99999
 )
 
 // EpisodeFormatRule 定义 EpisodeFormatRuleTable 中的单条自定义集数定位提取规则。
@@ -1107,8 +1107,8 @@ var (
 	reAnilistIDList = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)[\[{]anilist(?:id)?[=\-]\s*(\d+)\s*[\]}]`),
 	}
-	reOffsetNum       = regexp.MustCompile(`[0-9一二三四五六七八九十两兩〇]+`)
-	reNonEpSuffix     = regexp.MustCompile(`(?i)^(?:[pik]|fps|bits?|hz|audios?)(?:$|[^A-Za-z0-9])`)
+	reOffsetNum          = regexp.MustCompile(`[0-9一二三四五六七八九十两兩〇]+`)
+	reNonEpSuffix        = regexp.MustCompile(`(?i)^(?:[pik]|fps|bits?|hz|audios?)(?:$|[^A-Za-z0-9])`)
 	reNonEpPrefix        = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:x|h\.?|av|vc-?|mpeg-?|ddp?|dd\+?|ac|aac|dts|flac|opus|lpcm|hevc|avc|truehd)$`)
 	reExplicitEpPref     = regexp.MustCompile(`(?i)(?:EP?|第|-)\s*$`)
 	reBrokenAnchorKV     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:tmdbid|tmdb|doubanid|douban|imdbid|tvdbid|bangumiid|bangumi|anilistid|anilist)\s*=\s*[a-z0-9_-]+`)

@@ -273,14 +273,14 @@ func TestBatchH03_Loop6_02_SettleMatchedLeasesPartialFailAndMovie(t *testing.T) 
 			Key:          chain.EpisodeLeaseKey{SubscribeID: subID, Season: 1, Episode: 1},
 			DownloadHash: torHash,
 			Downloader:   "qb-h03",
-			CreatedAt:   time.Now(),
+			CreatedAt:    time.Now(),
 			ExpiresAt:    time.Now().Add(time.Hour),
 		})
 		subChain.SeedInFlightLease(chain.InFlightEpisodeLease{
 			Key:          chain.EpisodeLeaseKey{SubscribeID: subID, Season: 1, Episode: 2},
 			DownloadHash: torHash,
 			Downloader:   "qb-h03",
-			CreatedAt:   time.Now(),
+			CreatedAt:    time.Now(),
 			ExpiresAt:    time.Now().Add(time.Hour),
 		})
 
@@ -354,7 +354,7 @@ func TestBatchH03_Loop6_02_SettleMatchedLeasesPartialFailAndMovie(t *testing.T) 
 			Key:          chain.EpisodeLeaseKey{SubscribeID: subID, Season: 0, Episode: 0},
 			DownloadHash: torHash,
 			Downloader:   "qb-h03-mv",
-			CreatedAt:   time.Now(),
+			CreatedAt:    time.Now(),
 			ExpiresAt:    time.Now().Add(time.Hour),
 		})
 		_, _ = database.Exec(ctx, `INSERT INTO transferhistory (src, dest, mode, type, title, download_hash, status, errmsg, date)
@@ -417,7 +417,7 @@ func TestBatchH03_Loop6_02_SettleMatchedLeasesPartialFailAndMovie(t *testing.T) 
 			Key:          chain.EpisodeLeaseKey{SubscribeID: subID, Season: 0, Episode: 0},
 			DownloadHash: torHash,
 			Downloader:   "qb-h03-mv2",
-			CreatedAt:   time.Now(),
+			CreatedAt:    time.Now(),
 			ExpiresAt:    time.Now().Add(time.Hour),
 		})
 		_, _ = database.Exec(ctx, `INSERT INTO transferhistory (src, dest, mode, type, title, download_hash, status, errmsg, date)

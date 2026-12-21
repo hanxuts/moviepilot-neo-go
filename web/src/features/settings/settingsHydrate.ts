@@ -31,8 +31,6 @@ export interface SettingsHydrationBundle {
   downloaders?: any
   mediaServers?: any
   storages?: any
-  u115StrmConfig?: any
-  cloud115Config?: any
   extModelConfig?: any
   notifications?: any
   directories?: any
@@ -50,7 +48,6 @@ export interface SettingsHydrationBundle {
   searchFilterRuleGroups?: any
   subscribeFilterRuleGroups?: any
   bestVersionFilterRuleGroups?: any
-  mediaProxyConfig?: Record<string, any> | null
 }
 
 export interface HydratedSettingsResult {
@@ -294,7 +291,6 @@ export function hydrateSettingsForm(bundle: SettingsHydrationBundle): HydratedSe
     ['TMDB_IMAGE_DOMAIN', 'tmdb_image_domain'],
     ['MOVIE_RENAME_FORMAT', 'movie_rename_format'],
     ['TV_RENAME_FORMAT', 'tv_rename_format'],
-    ['U115_AUTH_MODE', 'u115_channel_priority'],
     ['CUSTOMIZATION_PLACEHOLDER', 'customization_placeholder'],
     ['TORRENT_TAG', 'torrent_tag'],
     ['SEARCH_SOURCE', 'search_source'],
@@ -305,9 +301,6 @@ export function hydrateSettingsForm(bundle: SettingsHydrationBundle): HydratedSe
     if (v !== undefined) patch[field] = v
   }
   const envNumMap: Array<[string, string]> = [
-    ['U115_QPS_LIMIT', 'u115_api_qps'],
-    ['U115_DOWNURL_QPS', 'u115_downurl_qps'],
-    ['NEOWARP_PORT', 'neowarp_port'],
     ['META_CACHE_EXPIRE', 'meta_cache_days'],
     ['EMBY_REFRESH_DEBOUNCE_SEC', 'emby_refresh_debounce'],
     ['SEARCH_RESOURCE_PAGES', 'search_resource_pages'],
@@ -369,11 +362,9 @@ export function hydrateSettingsForm(bundle: SettingsHydrationBundle): HydratedSe
   if (primaryEmby) {
     const host = nonEmptyStr(primaryEmby.config?.host)
     if (host) patch.emby_host = host
-    const name = nonEmptyStr(primaryEmby.name)
-    if (name) patch.neowarp_upstream_server = name
   }
 
-  // 4. Storages + Cloud115Config / U115StrmConfig
+  // 4. Storages
   const storages = asArray(bundle.storages)
   const storageBadges: HydratedInstanceBadge[] = storages.map(st => ({
     name: String(st?.name || st?.type || '存储'),
@@ -381,40 +372,6 @@ export function hydrateSettingsForm(bundle: SettingsHydrationBundle): HydratedSe
     enabled: true,
     hasSecretMasked: Boolean(st?.config?.access_token || st?.config?.cookies || st?.config?.cookie),
   }))
-  const u115Obj = {
-    ...(bundle.cloud115Config && typeof bundle.cloud115Config === 'object' ? bundle.cloud115Config : {}),
-    ...(bundle.u115StrmConfig && typeof bundle.u115StrmConfig === 'object' ? bundle.u115StrmConfig : {}),
-  }
-  if (nonEmptyStr(u115Obj.channel_priority || u115Obj.u115_channel_priority)) {
-    patch.u115_channel_priority = nonEmptyStr(u115Obj.channel_priority || u115Obj.u115_channel_priority)
-  }
-  if (Number.isFinite(Number(u115Obj.api_qps ?? u115Obj.u115_api_qps)) && Number(u115Obj.api_qps ?? u115Obj.u115_api_qps) > 0) {
-    patch.u115_api_qps = Number(u115Obj.api_qps ?? u115Obj.u115_api_qps)
-  }
-  if (Number.isFinite(Number(u115Obj.downurl_qps ?? u115Obj.u115_downurl_qps)) && Number(u115Obj.downurl_qps ?? u115Obj.u115_downurl_qps) > 0) {
-    patch.u115_downurl_qps = Number(u115Obj.downurl_qps ?? u115Obj.u115_downurl_qps)
-  }
-  if (nonEmptyStr(u115Obj.strm_output_dir || u115Obj.dir_strm_output)) {
-    patch.dir_strm_output = nonEmptyStr(u115Obj.strm_output_dir || u115Obj.dir_strm_output)
-  }
-  if (nonEmptyStr(u115Obj.strm_url_template || u115Obj.dir_strm_template)) {
-    patch.dir_strm_template = nonEmptyStr(u115Obj.strm_url_template || u115Obj.dir_strm_template)
-  }
-  if (Number.isFinite(Number(u115Obj.lifeevent_interval_sec)) && Number(u115Obj.lifeevent_interval_sec) > 0) {
-    patch.lifeevent_interval_sec = Number(u115Obj.lifeevent_interval_sec)
-  }
-  if (
-    Number.isFinite(Number(u115Obj.cloudguard_cooldown_min)) &&
-    Number(u115Obj.cloudguard_cooldown_min) > 0
-  ) {
-    patch.cloudguard_cooldown_min = Number(u115Obj.cloudguard_cooldown_min)
-  }
-  if (typeof u115Obj.strm_follow_subtitles === 'boolean') {
-    patch.strm_follow_subtitles = u115Obj.strm_follow_subtitles
-  }
-  if (nonEmptyStr(u115Obj.audit_12libs_cron)) {
-    patch.audit_12libs_cron = nonEmptyStr(u115Obj.audit_12libs_cron)
-  }
 
   // 5. ExtModelConfig (外置 TSLM 网关)
   if (bundle.extModelConfig && typeof bundle.extModelConfig === 'object') {
@@ -566,18 +523,6 @@ export function hydrateSettingsForm(bundle: SettingsHydrationBundle): HydratedSe
     patch.best_version_filter_rule_groups = bestGroups
   } else if (patch.best_version_rule_group) {
     patch.best_version_filter_rule_groups = [patch.best_version_rule_group]
-  }
-
-  // 9. /api/v1/mediaproxy/config (Neo-Warp)
-  const mp = bundle.mediaProxyConfig && typeof bundle.mediaProxyConfig === 'object' ? bundle.mediaProxyConfig : null
-  if (mp) {
-    if (typeof mp.enabled === 'boolean') patch.neowarp_enabled = mp.enabled
-    if (Number.isFinite(Number(mp.listen_port)) && Number(mp.listen_port) > 0) patch.neowarp_port = Number(mp.listen_port)
-    if (nonEmptyStr(mp.ip_bucket_mode)) patch.neowarp_ip_bucket_mode = nonEmptyStr(mp.ip_bucket_mode)
-    if (Number.isFinite(Number(mp.preheat_lead_seconds)) && Number(mp.preheat_lead_seconds) > 0) {
-      patch.neowarp_lead_seconds = Number(mp.preheat_lead_seconds)
-    }
-    if (typeof mp.disable_transcode_for_strm === 'boolean') patch.neowarp_disable_strm_transcode = mp.disable_transcode_for_strm
   }
 
   return {

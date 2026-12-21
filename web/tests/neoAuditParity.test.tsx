@@ -34,7 +34,6 @@ import MediaDetailPage from '@/features/media/MediaDetailPage'
 import FilesPage from '@/features/files/FilesPage'
 import SitesPage from '@/features/sites/SitesPage'
 import SettingsPage from '@/features/settings/SettingsPage'
-import CloudWorkbenchPage from '@/features/cloud/CloudWorkbenchPage'
 import ProfilePage from '@/features/profile/ProfilePage'
 import { LogConsolePanel } from '@/features/logs/LogConsolePanel'
 import DownloadsPage from '@/features/downloads/DownloadsPage'
@@ -78,7 +77,7 @@ describe('老 Neo 逐页对标审计 P0 + P1 清零回归验证', () => {
       exclude: 'CAM',
       release_group: 'ANi',
       episode_offset: 'EP-1',
-      target_storage: 'u115',
+      target_storage: 'alipan',
       user_note: '原备注',
     }
     const putSpy = vi.spyOn(api, 'put').mockResolvedValue({ success: true })
@@ -224,16 +223,16 @@ describe('老 Neo 逐页对标审计 P0 + P1 清零回归验证', () => {
     expect(await screen.findByRole('heading', { name: '编辑订阅' })).toBeInTheDocument()
   })
 
-  it('3. 文件管理 115 目录钻取透传 fileid，手动整理仅传 dest_root 并兼容 src / target_path 预览', async () => {
+  it('3. 文件管理目录钻取透传 fileid，手动整理仅传 dest_root 并兼容 src / target_path 预览', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ data: { value: [] } })
     const postSpy = vi.spyOn(api, 'post').mockImplementation(async (path: string, body?: any) => {
       if (path === 'storage/list') {
         if (body?.fileid === 'cid-anime') {
           return [
-            { storage: 'u115', type: 'file', name: 'ep01.mkv', path: '/动漫/ep01.mkv', fileid: 'fid-1', size: 1024 },
+            { storage: 'local', type: 'file', name: 'ep01.mkv', path: '/动漫/ep01.mkv', fileid: 'fid-1', size: 1024 },
           ]
         }
-        return [{ storage: 'u115', type: 'dir', name: '动漫', path: '/动漫', fileid: 'cid-anime', size: 0 }]
+        return [{ storage: 'local', type: 'dir', name: '动漫', path: '/动漫', fileid: 'cid-anime', size: 0 }]
       }
       if (path === 'transfer/manual') {
         return {
@@ -269,7 +268,7 @@ describe('老 Neo 逐页对标审计 P0 + P1 清零回归验证', () => {
       expect(postSpy).toHaveBeenCalledWith(
         'transfer/manual',
         expect.objectContaining({
-          src_storage: 'u115',
+          src_storage: 'local',
           fileitems: [expect.objectContaining({ path: '/动漫/ep01.mkv', fileid: 'fid-1' })],
         }),
       )
@@ -383,32 +382,6 @@ describe('老 Neo 逐页对标审计 P0 + P1 清零回归验证', () => {
     fireEvent.click(screen.getByRole('tab', { name: '存储 & 目录' }))
     expect(await screen.findByText('沙丘2 (2024)')).toBeInTheDocument()
     expect(screen.getByText('Dune.2024.2160p.mkv')).toBeInTheDocument()
-  })
-
-  it('5. 云盘工作台兼容 tripped/qos 熔断结构与 STRM 12 分区 name/total/dead/orphaned 字段', async () => {
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path === 'cloud/guard') {
-        return {
-          tripped: true,
-          reason: '触发 429 频率保护',
-          cooldown_end: '2026-12-10T15:30:00Z',
-          frozen_p1_p2: true,
-          qos: { p0_executed: 42, p1_executed: 5, p2_executed: 9, frozen_hits: 3 },
-        }
-      }
-      if (path === 'cloud/strm/audit') {
-        return { success: true, libraries: [{ name: '日番动漫', total: 120, dead: 2, orphaned: 1 }] }
-      }
-      return []
-    })
-
-    renderWithRouter(<CloudWorkbenchPage />, ['/cloud'])
-    expect(await screen.findByText('冷却保护中')).toBeInTheDocument()
-    expect(screen.getByText(/触发 429 频率保护/)).toBeInTheDocument()
-
-    fireEvent.mouseDown(screen.getByRole('tab', { name: /STRM 维护/ }))
-    fireEvent.click(screen.getByRole('tab', { name: /STRM 维护/ }))
-    expect(await screen.findByText('2 / 1')).toBeInTheDocument()
   })
 
   it('6. 个人中心 MFA 载荷与密码确认、日志导出 ?format=log、下载管理多行批量与 0% 进度条、整理历史 ?search= 筛选', async () => {

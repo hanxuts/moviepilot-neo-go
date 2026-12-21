@@ -29,10 +29,10 @@ type SafeRegex interface {
 }
 
 type re2SafeRegex struct {
-	re         *regexp.Regexp
-	fastLits   *asciiFoldSet // 若非空，表示任意正则命中必然包含集合中至少一个 ASCII 词元
-	fastExact  bool          // true 表示 fastLits 与正则语义 100% 等价（可跳过 RE2 状态机，除 K/ſ 特殊 Unicode 折叠回退）
-	hasFoldKS  bool          // fastLits 中是否含 'k' 或 's'（可能与 K U+212A / ſ U+017F 折叠）
+	re        *regexp.Regexp
+	fastLits  *asciiFoldSet // 若非空，表示任意正则命中必然包含集合中至少一个 ASCII 词元
+	fastExact bool          // true 表示 fastLits 与正则语义 100% 等价（可跳过 RE2 状态机，除 K/ſ 特殊 Unicode 折叠回退）
+	hasFoldKS bool          // fastLits 中是否含 'k' 或 's'（可能与 K U+212A / ſ U+017F 折叠）
 }
 
 // MatchString 执行零回溯线性时间 RE2 正则匹配，并对纯字面量分支与固定词干自动启用单遍零分配快筛。

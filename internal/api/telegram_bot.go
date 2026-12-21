@@ -13,7 +13,6 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/cache"
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -50,21 +49,19 @@ func DefaultTelegramCommands() []notify.TelegramBotCommand {
 
 // TelegramBotDeps 汇总 Telegram Bot 双向交互与命令管理所需的运行时依赖。
 type TelegramBotDeps struct {
-	ClientProvider  func() *notify.TelegramClient
-	DB              *db.DB
-	Config          *config.Manager
-	Logs            *logging.Manager
-	Cache           *cache.ShardedLRU
-	Bus             domain.EventPublisher
-	WebhookProc     *mediaserver.WebhookProcessor
-	Cloud115        *cloud115.Client
-	PluginMgr       *pluginhost.Manager
-	Downloader      *downloader.MultiManager
-	MediaServer     *mediaserver.Manager
-	Metadata        *metadata.Aggregator
-	SubscribeRepo   *chain.DBSubscribeRepository
-	SubscribeChain  *chain.SubscribeChain
-	SiteChain       *chain.SiteChain
+	ClientProvider       func() *notify.TelegramClient
+	DB                   *db.DB
+	Config               *config.Manager
+	Logs                 *logging.Manager
+	Cache                *cache.ShardedLRU
+	Bus                  domain.EventPublisher
+	PluginMgr            *pluginhost.Manager
+	Downloader           *downloader.MultiManager
+	MediaServer          *mediaserver.Manager
+	Metadata             *metadata.Aggregator
+	SubscribeRepo        *chain.DBSubscribeRepository
+	SubscribeChain       *chain.SubscribeChain
+	SiteChain            *chain.SiteChain
 	Scheduler            *scheduler.Scheduler
 	TriggerMediaSync     func()
 	RetryTransferHistory func(ctx context.Context, historyID int64) (string, error)
@@ -90,12 +87,11 @@ type tgBotRuntime struct {
 // - 支持内置斜杠命令（/subscribes /downloading /sites /cookiecloud /mediaserver_sync /transfer /clear_cache /version /help /start）
 // - 支持自然文字直接搜片并展示内联一键订阅按钮
 // - 支持订阅翻页/暂停/恢复/搜索/删除与下载任务暂停/恢复内联回调
-// - 完整保留磁力/ed2k/115 入库链接、Emby 删片确认、求片审批与插件事件回调
+// - 完整保留磁力/ed2k 入库链接、求片审批与插件事件回调
 func NewTelegramBotHandler(deps TelegramBotDeps) *notify.TelegramInteractionHandler {
 	rt := &tgBotRuntime{deps: deps}
 	return &notify.TelegramInteractionHandler{
 		OnIngestLink:      rt.handleIngestLink,
-		OnDeleteConfirm:   rt.handleDeleteConfirm,
 		OnRequestApproval: rt.handleRequestApproval,
 		OnTextMessage:     rt.handleTextMessage,
 		OnCallback:        rt.handleCallback,
@@ -396,56 +392,13 @@ func (rt *tgBotRuntime) handleIngestLink(ctx context.Context, ev notify.IngestEv
 	if rt.deps.Logs != nil {
 		rt.deps.Logs.Logger(domain.ScopeNotification).InfoContext(ctx, "收到 Telegram 入库链接指令", "link_count", len(ev.Links))
 	}
-	submitted := 0
-	var failedMsgs []string
-	for idx, lk := range ev.Links {
-		if rt.deps.Cloud115 != nil && (lk.Kind == "magnet" || lk.Kind == "ed2k") {
-			if _, err := rt.deps.Cloud115.AddOfflineTask(ctx, lk.RawURL, "", ""); err != nil {
-				if len(ev.Links) > 1 {
-					failedMsgs = append(failedMsgs, formatOfflineSubmitFailureItem(idx, lk.RawURL, err))
-				} else {
-					failedMsgs = append(failedMsgs, sanitizeOfflineFailureReason(err))
-				}
-			} else {
-				submitted++
-			}
-		}
-	}
-	if submitted > 0 && rt.deps.Scheduler != nil {
-		sched := rt.deps.Scheduler
-		time.AfterFunc(10*time.Second, func() {
-			_ = sched.TriggerAsync(scheduler.JobCloud115OfflineSync)
-		})
-	}
 	if rt.deps.Bus != nil {
 		rt.deps.Bus.Publish(ctx, domain.EventMessageAction, map[string]any{"source": "telegram_ingest", "count": len(ev.Links)})
 	}
 	if ev.ChatID != "" && rt.client() != nil {
-		var lines []string
-		lines = append(lines, fmt.Sprintf("识别到 %d 条链接。", len(ev.Links)))
-		if submitted > 0 {
-			lines = append(lines, fmt.Sprintf("已提交 %d 条离线下载任务至 115 云盘。", submitted))
-		}
-		if len(failedMsgs) > 0 {
-			lines = append(lines, "部分提交失败："+formatOfflineSubmitFailureSummary(failedMsgs, offlineSubmitMaxFailedDetailItems))
-		}
-		if submitted == 0 && len(failedMsgs) == 0 {
-			lines = append(lines, "已广播入库链接事件，等待关联处理器接管。")
-		}
-		_ = rt.reply(ctx, ev.ChatID, "🔗 入库链接已接收", strings.Join(lines, "\n"), nil)
+		_ = rt.reply(ctx, ev.ChatID, "🔗 入库链接已接收", fmt.Sprintf("识别到 %d 条链接。\n已广播入库链接事件，等待关联处理器接管。", len(ev.Links)), nil)
 	}
 	return nil
-}
-
-func (rt *tgBotRuntime) handleDeleteConfirm(ctx context.Context, ev notify.DeleteConfirmEvent) (*notify.CallbackResponse, error) {
-	if !rt.isAdminUserID(ev.UserID, ev.Username) {
-		return &notify.CallbackResponse{ToastText: "仅管理员可执行删片确认操作", ShowAlert: true}, nil
-	}
-	action := "reject"
-	if ev.Confirmed {
-		action = "strm"
-	}
-	return dispatchEmbyDeleteCallback(ctx, rt.deps.WebhookProc, ev.ItemID, action)
 }
 
 func (rt *tgBotRuntime) handleRequestApproval(ctx context.Context, ev notify.RequestApprovalEvent) (*notify.CallbackResponse, error) {
@@ -608,17 +561,6 @@ func (rt *tgBotRuntime) handleCallback(ctx context.Context, cb *notify.TelegramC
 	data := strings.TrimSpace(cb.Data)
 	fromCopy := cb.From
 
-	// 1. Emby 删片三按钮
-	if strings.HasPrefix(data, "emby_del:") {
-		if !rt.isAdmin(&fromCopy) {
-			return &notify.CallbackResponse{ToastText: "仅管理员可执行删片操作", ShowAlert: true}, nil
-		}
-		parts := strings.Split(data, ":")
-		if len(parts) >= 3 {
-			return dispatchEmbyDeleteCallback(ctx, rt.deps.WebhookProc, parts[1], parts[2])
-		}
-	}
-
 	// 2. 快捷导航按钮
 	if strings.HasPrefix(data, "tg_nav:") {
 		target := strings.TrimPrefix(data, "tg_nav:")
@@ -696,7 +638,7 @@ func (rt *tgBotRuntime) buildHelpView() tgBotView {
 		"",
 		"快捷交互：",
 		"• 直接发送影视名称即可搜索并点击按钮一键订阅",
-		"• 直接发送磁力 / ed2k / 115 分享链接将自动提交入库",
+		"• 直接发送磁力 / ed2k 链接将自动提交入库",
 	}
 	var rich strings.Builder
 	rich.WriteString("<p><b>MoviePilot-Neo-Go</b> · 交互指南</p>\n")
@@ -710,7 +652,7 @@ func (rt *tgBotRuntime) buildHelpView() tgBotView {
 	rich.WriteString("<tr><td><code>/transfer</code></td><td>触发下载文件立即整理（管理员）</td></tr>\n")
 	rich.WriteString("<tr><td><code>/clear_cache</code></td><td>清理内存与识别缓存（管理员）</td></tr>\n")
 	rich.WriteString("</table>\n<hr/>\n")
-	rich.WriteString("<p><b>快捷交互</b><br/>发送片名即可搜片一键订阅；发送磁力 / ed2k / 115 链接自动入库。</p>")
+	rich.WriteString("<p><b>快捷交互</b><br/>发送片名即可搜片一键订阅；发送磁力 / ed2k 链接自动入库。</p>")
 	btns := [][]domain.ActionButton{
 		{
 			{Text: "订阅列表", CallbackData: "tg_nav:sub"},

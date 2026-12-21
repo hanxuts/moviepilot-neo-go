@@ -175,9 +175,9 @@ type Client struct {
 	shadowCnt  atomic.Int64
 	shadowDiff atomic.Int64
 
-	diffMu      sync.Mutex
-	shadowLog   []ShadowDiffRecord
-	nowFn       func() time.Time
+	diffMu    sync.Mutex
+	shadowLog []ShadowDiffRecord
+	nowFn     func() time.Time
 }
 
 // NewClient 创建外置 TSLM HTTP 网关客户端。

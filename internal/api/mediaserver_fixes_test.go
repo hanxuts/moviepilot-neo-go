@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,13 +16,12 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/cache"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
-	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 )
 
-func setupMediaServerFixesTestServer(t *testing.T, msMgr *mediaserver.Manager, bus *eventbus.Bus, wp *mediaserver.WebhookProcessor) (*api.Server, *db.DB, string, string) {
+func setupMediaServerFixesTestServer(t *testing.T, msMgr *mediaserver.Manager, bus *eventbus.Bus) (*api.Server, *db.DB, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
@@ -70,7 +68,6 @@ func setupMediaServerFixesTestServer(t *testing.T, msMgr *mediaserver.Manager, b
 		Auth:        authSvc,
 		Bus:         bus,
 		MediaServer: msMgr,
-		WebhookProc: wp,
 	})
 
 	form := url.Values{}
@@ -149,7 +146,7 @@ func TestMediaServerImageProxyJellyfinAndEmbySuffix(t *testing.T) {
 		Name: "Emby-Suffix", Type: mediaserver.ServerTypeEmby, Host: embySrv.URL + "/emby", APIKey: "ekey", Enabled: true,
 	})
 
-	srv, _, jwtTok, _ := setupMediaServerFixesTestServer(t, msMgr, bus, nil)
+	srv, _, jwtTok, _ := setupMediaServerFixesTestServer(t, msMgr, bus)
 	handler := srv.Handler()
 
 	for _, tc := range []struct {
@@ -183,7 +180,7 @@ func TestMediaServerExistsAndNotExistsIsolateItemType(t *testing.T) {
 	msMgr := mediaserver.NewManager(time.Second, bus)
 	defer msMgr.Close(ctx)
 
-	srv, database, jwtTok, _ := setupMediaServerFixesTestServer(t, msMgr, bus, nil)
+	srv, database, jwtTok, _ := setupMediaServerFixesTestServer(t, msMgr, bus)
 	handler := srv.Handler()
 
 	// 仅插入一条电视剧记录（tmdbid=55555, item_type=Series）与一条电视剧整理历史
@@ -260,44 +257,5 @@ func TestMediaServerExistsAndNotExistsIsolateItemType(t *testing.T) {
 	}
 	if len(missing) != 1 {
 		t.Fatalf("库内仅有剧集时，notexists 查电影应返回缺失(len=1)，实际=%s", rwNotExists.Body.String())
-	}
-}
-
-// TestWebhookSingleEventPublish 验证 P1-10：
-// 收到 Webhook 请求时，EventWebhookReceived 严格仅发布 1 次（消除路由与 WebhookProc 的双重发布）。
-func TestWebhookSingleEventPublish(t *testing.T) {
-	bus := eventbus.New(16)
-	defer bus.Close()
-
-	var publishCount atomic.Int32
-	unsub := bus.Subscribe(domain.EventWebhookReceived, func(_ context.Context, _ domain.Event) {
-		publishCount.Add(1)
-	})
-	defer unsub()
-
-	wp := &mediaserver.WebhookProcessor{
-		Publisher:    bus,
-		ConfirmStore: mediaserver.NewMemoryDeleteConfirmStore(),
-	}
-	srv, _, _, _ := setupMediaServerFixesTestServer(t, nil, bus, wp)
-	handler := srv.Handler()
-
-	payload := `{"Event":"playback.start","Server":{"Name":"Emby"},"Item":{"Id":"101","Name":"Dune","Type":"Movie"}}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook?token=ms_fix_api_token", strings.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	rw := httptest.NewRecorder()
-	handler.ServeHTTP(rw, req)
-	if rw.Code != http.StatusOK {
-		t.Fatalf("Webhook 期望 200，实际=%d body=%s", rw.Code, rw.Body.String())
-	}
-
-	// 等待异步事件总线投递稳定
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) && publishCount.Load() == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(80 * time.Millisecond)
-	if got := publishCount.Load(); got != 1 {
-		t.Fatalf("EventWebhookReceived 必须严格发布 1 次，实际=%d", got)
 	}
 }

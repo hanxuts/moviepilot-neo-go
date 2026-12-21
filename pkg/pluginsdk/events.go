@@ -59,8 +59,6 @@ type TransferCompleteEventData struct {
 	SrcPath     string `json:"src_path,omitempty"`
 	DestPath    string `json:"dest_path,omitempty"`
 	DestStorage string `json:"dest_storage,omitempty"`
-	CloudPath   string `json:"cloud_path,omitempty"`
-	StrmPath    string `json:"strm_path,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Year        string `json:"year,omitempty"`
 	MediaType   string `json:"media_type,omitempty"`

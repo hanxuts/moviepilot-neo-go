@@ -306,11 +306,6 @@ var specialRouteAuthPolicies = map[string]specialRouteAuthPolicy{
 		},
 		Notes: "Telegram Bot Webhook 端点：优先校验 X-Telegram-Bot-Api-Secret-Token 请求头，未配置 Secret 时回退校验全局 API_TOKEN。",
 	},
-	"/redirect": {
-		AuthLevel: authLevelSignedOrWebhook,
-		Security:  []map[string][]string{},
-		Notes:     "STRM 302 直链重定向端点：依赖 HMAC 短时签名与过期时间戳校验，无有效签名返回 403。",
-	},
 	"/api/v1/mcp": {
 		AuthLevel: authLevelSignedOrWebhook,
 		Security: []map[string][]string{
@@ -340,11 +335,6 @@ var specialRouteAuthPolicies = map[string]specialRouteAuthPolicy{
 		AuthLevel: authLevelSignedOrWebhook,
 		Security:  []map[string][]string{},
 		Notes:     "插件作用域短时签名资产端点：校验路径段 {token} 有效性与插件归属，无效或过期返回 401。",
-	},
-	"/api/v1/plugin/storage-stream": {
-		AuthLevel: authLevelSignedOrWebhook,
-		Security:  []map[string][]string{},
-		Notes:     "云盘短时 Range 流转发端点：校验查询参数 ?token= 短时签名令牌，无效或过期返回 403。",
 	},
 	"/api/v1/plugin/artwork": {
 		AuthLevel: authLevelSignedOrWebhook,
@@ -496,87 +486,82 @@ func buildOpenAPIOpOverrides(sb *openAPISchemaBuilder) map[string]openAPIOpOverr
 	storageBatchRespRef := sb.Ref(storageBatchResponse{})
 
 	storageListReqRef := sb.RegisterWithRequired(storageListRequest{}, []string{"storage"}, map[string]string{
-		"storage": "存储标识：local | u115 | u139（支持别名 115 / 139）",
+		"storage": "存储标识：仅支持 local",
 		"path":    "待浏览目录路径（默认根目录 /）",
-		"fileid":  "云盘目录 fileid（u115/u139 可选，优先于 path 定位）",
 	})
 	storageMkdirReqRef := sb.RegisterWithRequired(storageMkdirRequest{}, []string{"storage", "path"}, map[string]string{
-		"storage": "存储标识：local | u115 | u139",
+		"storage": "存储标识：仅支持 local",
 		"path":    "父目录路径或完整新建目录路径",
 		"name":    "可选子目录名称（与 path 拼接）",
 	})
 	storageDeleteReqRef := sb.RegisterWithRequired(storageDeleteRequest{}, []string{"storage"}, map[string]string{
-		"storage":        "存储标识：local | u115 | u139（API_TOKEN 模式下仅允许 u115/u139）",
+		"storage":        "存储标识：仅支持 local",
 		"path":           "单条模式待删除路径（与 items 二选一）",
-		"fileid":         "云盘文件/目录 fileid（u115/u139 单条模式可选）",
-		"items":          "批量删除列表，单次最多 50 项，禁止跨存储",
-		"only_empty_dir": "仅允许删除文件或空目录；API_TOKEN 模式下服务端强制为 true",
+		"items":          "批量删除列表，单次最多 50 项",
+		"only_empty_dir": "仅允许删除文件或空目录",
 	})
 	storageRenameReqRef := sb.RegisterWithRequired(storageRenameRequest{}, []string{"storage", "new_name"}, map[string]string{
-		"storage":   "存储标识：local | u115 | u139（API_TOKEN 模式下仅允许 u115/u139）",
-		"path":      "待重命名文件或目录路径（与 fileid 二选一）",
-		"fileid":    "云盘文件/目录 fileid（u115/u139 可选）",
+		"storage":   "存储标识：仅支持 local",
+		"path":      "待重命名文件或目录路径",
 		"new_name":  "目标新名称（禁止包含路径分隔符、.. 或空字符）",
 		"recursive": "目录重命名时是否联动更新内部关联字幕/伴生文件命名",
 	})
 	storageMoveReqRef := sb.RegisterWithRequired(storageMoveRequest{}, []string{"storage"}, map[string]string{
-		"storage":       "存储标识：local | u115 | u139（API_TOKEN 模式下仅允许 u115/u139，禁止跨存储）",
-		"item":          "单条待移动项对象（可选，亦可直接传 items 或顶层 path/fileid）",
-		"items":         "批量待移动列表，单次最多 50 项",
-		"target":        "目标目录对象（亦可传 target_path / target_fileid）",
-		"target_path":   "目标目录路径（与 target_fileid 二选一）",
-		"target_fileid": "目标云盘目录 fileid",
-		"on_conflict":   "同名冲突策略：error（默认报错）| skip（跳过冲突项）",
+		"storage":     "存储标识：仅支持 local",
+		"item":        "单条待移动项对象（可选，亦可直接传 items 或顶层 path）",
+		"items":       "批量待移动列表，单次最多 50 项",
+		"target":      "目标目录对象（亦可传 target_path）",
+		"target_path": "目标目录路径",
+		"on_conflict": "同名冲突策略：error（默认报错）| skip（跳过冲突项）",
 	})
 
 	manualTransferReqRef := sb.RegisterWithRequired(manualTransferRequest{}, nil, map[string]string{
-		"path":               "单路径整理源路径（与 src / fileitems / logid / logids 任选其一）",
-		"src_storage":        "源存储标识（local | u115 | u139）",
-		"fileitems":          "批量手动整理文件项列表（云盘目录会自动递归展开正片视频）",
-		"target_path":        "目标媒体库路径（留空则按目录配置自动路由）",
-		"target_storage":     "目标存储标识（local | u115 | u139）",
-		"transfer_type":      "整理方式：copy | move | link | softlink | rclone_copy | rclone_move",
-		"type_name":          "媒体类型覆盖：电影 | 电视剧",
-		"tmdbid":             "强制指定 TMDB ID",
-		"season":             "强制指定季号（0-100）",
-		"episode_offset":     "集号偏移表达式（如 EP+12 / EP-1）",
-		"episode_group":      "TMDB 剧集组 ID",
-		"non_rapid_strategy": "云盘非秒传上传策略覆盖",
-		"overwrite_mode":     "覆盖策略：always | size | never | latest",
-		"logid":              "按单条整理历史 ID 重整理",
-		"logids":             "按多条整理历史 ID 批量重整理",
-		"reorganize":         "设为 true 时对已入库目标执行重新整理",
-		"background":         "设为 true 时转入后台异步执行",
-		"dry_run":            "设为 true 时仅预览识别与目标路径，不落盘",
+		"path":           "单路径整理源路径（与 src / fileitems / logid / logids 任选其一）",
+		"src_storage":    "源存储标识：仅支持 local",
+		"fileitems":      "批量手动整理文件项列表",
+		"target_path":    "目标媒体库路径（留空则按目录配置自动路由）",
+		"target_storage": "目标存储标识：仅支持 local",
+		"transfer_type":  "整理方式：copy | move | link | softlink | rclone_copy | rclone_move",
+		"type_name":      "媒体类型覆盖：电影 | 电视剧",
+		"tmdbid":         "强制指定 TMDB ID",
+		"season":         "强制指定季号（0-100）",
+		"episode_offset": "集号偏移表达式（如 EP+12 / EP-1）",
+		"episode_group":  "TMDB 剧集组 ID",
+		"overwrite_mode": "覆盖策略：always | size | never | latest",
+		"logid":          "按单条整理历史 ID 重整理",
+		"logids":         "按多条整理历史 ID 批量重整理",
+		"reorganize":     "设为 true 时对已入库目标执行重新整理",
+		"background":     "设为 true 时转入后台异步执行",
+		"dry_run":        "设为 true 时仅预览识别与目标路径，不落盘",
 	})
 	queueKeyReqRef := sb.RegisterWithRequired(transferQueueTaskKeyRequest{}, []string{"key"}, map[string]string{
 		"key": "进行中整理任务的唯一标识 key（来自 GET /api/v1/transfer/queue）",
 	})
 	historyTransferDelReqRef := sb.RegisterWithRequired(historyTransferDeleteRequest{}, nil, map[string]string{
-		"id":          "整理历史记录 ID（亦可传 query ?id= 或 logid）",
-		"deletesrc":   "是否同步删除源文件（亦兼容 delete_src）",
-		"deletedest":  "是否同步删除目标入库文件（亦兼容 delete_dest）",
+		"id":         "整理历史记录 ID（亦可传 query ?id= 或 logid）",
+		"deletesrc":  "是否同步删除源文件（亦兼容 delete_src）",
+		"deletedest": "是否同步删除目标入库文件（亦兼容 delete_dest）",
 	})
 	historyTransferListRespRef := sb.Ref(openAPIHistoryTransferListData{})
 
 	subscribePayloadRef := sb.RegisterWithRequired(openAPISubscribePayload{}, []string{"name"}, map[string]string{
-		"id":                      "订阅 ID（PUT /api/v1/subscribe 更新时必填；PUT /api/v1/subscribe/{id} 可从路径提供）",
-		"name":                    "订阅媒体名称（创建时必填）",
-		"type":                    "媒体类型：电影 | 电视剧（兼容 movie / tv）",
-		"tmdbid":                  "TMDB ID",
-		"doubanid":                "豆瓣 ID",
-		"bangumiid":               "Bangumi ID",
-		"season":                  "订阅季号（电视剧适用）",
-		"state":                   "订阅状态：N(新建) | R(订阅中) | P(暂停) | S(待定) | H(洗版待机)",
-		"skip_notify":             "设为 true 时跳过本次新订阅默认的「已添加订阅」通知（仅创建时生效）",
-		"best_version":            "是否开启洗版",
-		"hold_for_best_version":   "完结后转洗版待机开关",
-		"replace_old_on_upgrade":  "洗版命中更优版本时自动清理旧版入库文件",
-		"episode_group":           "剧集组 ID（可空三态：null 未设 / 空串显式清空 / ID 锁定）",
-		"filter_groups":           "绑定的过滤规则组名称列表",
-		"sites":                   "限定搜索的站点 ID 列表",
-		"save_path":               "自定义保存路径",
-		"target_storage":          "目标存储标识",
+		"id":                     "订阅 ID（PUT /api/v1/subscribe 更新时必填；PUT /api/v1/subscribe/{id} 可从路径提供）",
+		"name":                   "订阅媒体名称（创建时必填）",
+		"type":                   "媒体类型：电影 | 电视剧（兼容 movie / tv）",
+		"tmdbid":                 "TMDB ID",
+		"doubanid":               "豆瓣 ID",
+		"bangumiid":              "Bangumi ID",
+		"season":                 "订阅季号（电视剧适用）",
+		"state":                  "订阅状态：N(新建) | R(订阅中) | P(暂停) | S(待定) | H(洗版待机)",
+		"skip_notify":            "设为 true 时跳过本次新订阅默认的「已添加订阅」通知（仅创建时生效）",
+		"best_version":           "是否开启洗版",
+		"hold_for_best_version":  "完结后转洗版待机开关",
+		"replace_old_on_upgrade": "洗版命中更优版本时自动清理旧版入库文件",
+		"episode_group":          "剧集组 ID（可空三态：null 未设 / 空串显式清空 / ID 锁定）",
+		"filter_groups":          "绑定的过滤规则组名称列表",
+		"sites":                  "限定搜索的站点 ID 列表",
+		"save_path":              "自定义保存路径",
+		"target_storage":         "目标存储标识",
 	})
 	subscribeStatusReqRef := sb.RegisterWithRequired(openAPISubscribeStatusRequest{}, []string{"state"}, map[string]string{
 		"state": "目标状态：R(启用) | P(暂停) | S(待定) | H(洗版待机)",
@@ -661,39 +646,39 @@ func buildOpenAPIOpOverrides(sb *openAPISchemaBuilder) map[string]openAPIOpOverr
 
 		// Storage 存储管理（含 X-API-KEY 安全护栏显式标注）
 		"POST /api/v1/storage/list": {
-			Summary:     "列出指定存储下的目录文件列表",
-			Description: "支持本地存储（local）与云盘（u115 / u139）。",
+			Summary:     "列出指定本地存储目录下的文件列表",
+			Description: "仅支持本地存储（local），禁止路径穿越与访问受保护目录。",
 			RequestBody: storageListReqRef,
 			RequestReq:  true,
 			Response200: apiRespRef,
 		},
 		"POST /api/v1/storage/mkdir": {
-			Summary:     "在指定存储中创建目录",
-			Description: "支持本地存储（local）与云盘（u115 / u139），禁止路径穿越与写入受保护目录。",
+			Summary:     "在本地存储中创建目录",
+			Description: "仅支持本地存储（local），禁止路径穿越与写入受保护目录。",
 			RequestBody: storageMkdirReqRef,
 			RequestReq:  true,
 			Response200: apiRespRef,
 		},
 		"POST /api/v1/storage/delete": {
-			Summary:     "删除文件或目录（支持单条兼容与最多 50 项批量删除）",
-			Description: "支持传单条 path/fileid 或批量 items[]，禁止跨存储批量操作。",
-			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。X-API-KEY 安全护栏：仅允许操作云盘存储（u115/u139），操作 local 本地存储强制返回 403；X-API-KEY 模式下服务端强制开启 only_empty_dir=true（仅允许删除文件或空目录）；全存储均禁止删除受保护根目录（ConfigDir、系统目录及媒体库/下载根目录）。",
+			Summary:     "删除本地文件或目录（支持单条兼容与最多 50 项批量删除）",
+			Description: "支持传单条 path 或批量 items[]，仅支持本地存储。",
+			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。出于安全限制，API_TOKEN 禁止操作 local 本地存储；仅允许删除文件或空目录（only_empty_dir）；禁止删除受保护根目录（ConfigDir、系统目录及媒体库/下载根目录）。",
 			RequestBody: storageDeleteReqRef,
 			RequestReq:  true,
 			Response200: storageBatchRespRef,
 		},
 		"POST /api/v1/storage/rename": {
-			Summary:     "重命名文件或目录",
-			Description: "支持本地存储与云盘（u115 / u139），云盘同名冲突返回 409，可选 recursive 联动更新目录内关联字幕命名。",
-			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。X-API-KEY 安全护栏：仅允许操作云盘存储（u115/u139），操作 local 本地存储强制返回 403；全存储禁止重命名受保护根目录及非法含路径分隔符/.. 名称。",
+			Summary:     "重命名本地文件或目录",
+			Description: "仅支持本地存储（local），同名冲突返回 409，可选 recursive 联动更新目录内关联字幕命名。",
+			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。出于安全限制，API_TOKEN 禁止操作 local 本地存储；禁止重命名受保护根目录及非法含路径分隔符/.. 名称。",
 			RequestBody: storageRenameReqRef,
 			RequestReq:  true,
 			Response200: apiRespRef,
 		},
 		"POST /api/v1/storage/move": {
-			Summary:     "同存储内移动文件或目录（支持最多 50 项批量移动）",
-			Description: "支持传 item、items[] 或顶层 path/fileid，以及 target 或 target_path/target_fileid；on_conflict 支持 error（默认）与 skip；严禁跨存储移动。",
-			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。X-API-KEY 安全护栏：仅允许操作云盘存储（u115/u139），操作 local 本地存储强制返回 403；全存储禁止移动受保护根目录或移入自身子目录。",
+			Summary:     "移动本地文件或目录（支持最多 50 项批量移动）",
+			Description: "仅支持本地存储（local）；支持传 item、items[] 或顶层 path，以及 target 或 target_path；on_conflict 支持 error（默认）与 skip。",
+			AuthNotes:   "支持管理员 JWT 与全局 X-API-KEY。出于安全限制，API_TOKEN 禁止操作 local 本地存储；禁止移动受保护根目录或移入自身子目录。",
 			RequestBody: storageMoveReqRef,
 			RequestReq:  true,
 			Response200: storageBatchRespRef,
@@ -708,17 +693,11 @@ func buildOpenAPIOpOverrides(sb *openAPISchemaBuilder) map[string]openAPIOpOverr
 			Response200: apiRespRef,
 		},
 		"GET /api/v1/transfer/queue": {
-			Summary:     "查询当前正在执行的整理与上传队列任务",
+			Summary:     "查询当前正在执行的整理队列任务",
 			Response200: openAPISchema{"type": "array", "items": openAPISchema{"type": "object", "additionalProperties": true}},
 		},
-		"POST /api/v1/transfer/queue/force-upload": {
-			Summary:     "触发队列中待秒传任务立即上传云盘",
-			RequestBody: queueKeyReqRef,
-			RequestReq:  true,
-			Response200: apiRespRef,
-		},
 		"POST /api/v1/transfer/queue/cancel": {
-			Summary:     "取消队列中指定的整理/上传任务",
+			Summary:     "取消队列中指定的整理任务",
 			RequestBody: queueKeyReqRef,
 			RequestReq:  true,
 			Response200: apiRespRef,
@@ -1089,8 +1068,6 @@ var tagDescriptions = map[string]string{
 	"anilist":      "AniList 动画榜单与人物元数据",
 	"auth":         "登录认证、登出与认证方式查询",
 	"bangumi":      "Bangumi 番组日历与人物元数据",
-	"cloud":        "115/移动云盘、离线下载、分享转存、STRM 与同步删除",
-	"cloud115":     "115 网盘上传与秒传策略",
 	"cookiecloud":  "内置本地 CookieCloud 协议端点",
 	"dashboard":    "仪表盘统计与系统资源监控指标",
 	"discover":     "跨源影视发现列表",
@@ -1101,17 +1078,15 @@ var tagDescriptions = map[string]string{
 	"login":        "用户登录、登出与登录页壁纸",
 	"mcp":          "MCP 2.0 Streamable HTTP 服务端与个人密钥管理",
 	"media":        "媒体识别、搜索、详情、刮削与二级分类配置",
-	"mediaproxy":   "Neo-Warp 302 媒体直链反代控制与遥测",
 	"mediaserver":  "Emby/Jellyfin/Plex 媒体库查询与刷新",
 	"message":      "站内消息与通知已读状态",
 	"mfa":          "TOTP 二步验证与 WebAuthn Passkey 管理",
 	"notification": "通知模板预览与测试推送",
 	"plugin":       "插件生命周期、配置、代理、资产与去中心化商店",
 	"recommend":    "媒体推荐与基于媒体库的智能推荐",
-	"redirect":     "STRM 签名 302 直链重定向",
 	"search":       "站点种子同步搜索与 SSE 流式搜索",
 	"site":         "PT/BT 站点管理、认证、测活、统计与 CookieCloud 同步",
-	"storage":      "本地与云盘文件浏览、建目录、删除、重命名、移动与下载",
+	"storage":      "本地文件浏览、建目录、删除、重命名、移动与下载",
 	"subscribe":    "影视订阅增删改查、状态切换、强制搜索与进度维护",
 	"system":       "系统配置、环境变量、日志中心、调度器与诊断工具",
 	"tmdb":         "TMDB 演职员、分季、相似与推荐元数据",
@@ -1128,8 +1103,6 @@ func classifyOpenAPITag(normPath string) string {
 		return "health"
 	case strings.HasPrefix(normPath, "/cookiecloud"):
 		return "cookiecloud"
-	case strings.HasPrefix(normPath, "/redirect"):
-		return "redirect"
 	case normPath == "/plugin-bridge.js":
 		return "plugin"
 	case strings.HasPrefix(normPath, "/api/v1/"):
@@ -1152,8 +1125,6 @@ func expandRouteMethods(normPath, method string) []string {
 	switch normPath {
 	case "/api/v1/mcp":
 		return []string{http.MethodGet, http.MethodPost, http.MethodDelete}
-	case "/redirect":
-		return []string{http.MethodGet, http.MethodHead}
 	default:
 		return []string{http.MethodGet}
 	}

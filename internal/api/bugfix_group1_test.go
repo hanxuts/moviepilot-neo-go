@@ -26,7 +26,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/metadata"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
 
 type bugfixGroup1StubDownloader struct {
@@ -36,9 +35,9 @@ type bugfixGroup1StubDownloader struct {
 	removed  []string
 }
 
-func (d *bugfixGroup1StubDownloader) Name() string                               { return "qb-bugfix" }
-func (d *bugfixGroup1StubDownloader) Type() string                               { return downloader.TypeQBittorrent }
-func (d *bugfixGroup1StubDownloader) Ping(context.Context) (string, error)       { return "4.6.5", nil }
+func (d *bugfixGroup1StubDownloader) Name() string                         { return "qb-bugfix" }
+func (d *bugfixGroup1StubDownloader) Type() string                         { return downloader.TypeQBittorrent }
+func (d *bugfixGroup1StubDownloader) Ping(context.Context) (string, error) { return "4.6.5", nil }
 func (d *bugfixGroup1StubDownloader) ListTorrents(_ context.Context, _ downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	// 故意模拟部分驱动忽略 Hashes 过滤返回全量的情况，验证 controlDownload 精确比对 hash
 	return append([]downloader.TorrentItem(nil), d.torrents...), nil
@@ -109,8 +108,7 @@ func TestBugfixGroup1_PathGuardsForManualTransferNamePreviewAndStrmDirs(t *testi
 	ctx := context.Background()
 	tmpRoot := t.TempDir()
 	cfgDir := filepath.Join(tmpRoot, "config")
-	defaultStrmRoot := filepath.Join(cfgDir, "strm")
-	if err := os.MkdirAll(defaultStrmRoot, 0o755); err != nil {
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	safeDlDir := filepath.Join(t.TempDir(), "downloads")
@@ -166,39 +164,23 @@ func TestBugfixGroup1_PathGuardsForManualTransferNamePreviewAndStrmDirs(t *testi
 		t.Fatal(err)
 	}
 
-	proj := domain.PathProjector{LocalRoot: safeLibDir, CloudRoot: "/media", StrmRoot: defaultStrmRoot}
-	strmWriter := strm.NewWriter(strm.WriterConfig{
-		Projector:       proj,
-		RedirectBaseURL: "http://127.0.0.1:3891/redirect",
-		ProtectedDirs:   []string{cfgDir},
-		ProtectedFiles:  []string{boot.DBSQLitePath},
-		Store:           database,
-	})
-	strmGen := strm.NewGenerator(strmWriter, database, func(context.Context, string, string, string) ([]strm.CloudEntry, error) {
-		return []strm.CloudEntry{{FileID: "f1", Name: "Dune.mkv", Path: "/media/Dune.mkv", PickCode: "pc1", Size: 100}}, nil
-	}, func(context.Context, string, string) (string, error) { return "cid1", nil }, nil, nil)
-
 	lex := metainfo.NewEngine(metainfo.ParseOptions{})
 	tc := chain.NewTransferChain(chain.TransferChainDeps{
-		Projector:    proj,
+		Projector:    domain.PathProjector{LocalRoot: safeLibDir},
 		HistoryStore: chain.NewDBTransferHistoryStore(database),
 		Events:       bus,
 	})
 	defer tc.Close()
 
 	srv := NewServer(Dependencies{
-		Config:                 cfgMgr,
-		DB:                     database,
-		Logs:                   logMgr,
-		Cache:                  cache.NewShardedLRU(64, 4),
-		Bus:                    bus,
-		Auth:                   authSvc,
-		Recognizer:             lex,
-		TransferChain:          tc,
-		StrmWriter:             strmWriter,
-		StrmGenerator:          strmGen,
-		DefaultStrmRoot:        defaultStrmRoot,
-		DefaultRedirectBaseURL: "http://127.0.0.1:3891/redirect",
+		Config:        cfgMgr,
+		DB:            database,
+		Logs:          logMgr,
+		Cache:         cache.NewShardedLRU(64, 4),
+		Bus:           bus,
+		Auth:          authSvc,
+		Recognizer:    lex,
+		TransferChain: tc,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -241,45 +223,6 @@ func TestBugfixGroup1_PathGuardsForManualTransferNamePreviewAndStrmDirs(t *testi
 		"/api/v1/transfer/name?filename=Fight.Club.1999.1080p.mkv&dest_root="+url.QueryEscape(safeLibDir), nil)
 	if okCode != http.StatusOK {
 		t.Fatalf("合法重命名预览应返回 200，实际=%d", okCode)
-	}
-
-	// 3. BUG-033: STRM 映射保存与生成校验 strm_dir（放行默认 <ConfigDir>/strm，拒绝 <ConfigDir>、<ConfigDir>/bt-strm-probe、/etc、相对路径、..）
-	for _, badStrmDir := range []string{cfgDir, filepath.Join(cfgDir, "bt-strm-probe"), "/config", "/etc/strm", "rel/strm", defaultStrmRoot + "/../probe"} {
-		code, raw := doBugfixAuthedReq(t, ts.URL, jwt, http.MethodPost, "/api/v1/cloud/strm/mappings", map[string]any{
-			"custom_mappings": []map[string]any{
-				{"cloud_dir": "/media/Movies", "strm_dir": badStrmDir, "enabled": true},
-			},
-		})
-		if code != http.StatusBadRequest && code != http.StatusForbidden {
-			t.Fatalf("保存非法 strm_dir=%q 应返回 400/403，实际=%d body=%s", badStrmDir, code, string(raw))
-		}
-		gCode, gRaw := doBugfixAuthedReq(t, ts.URL, jwt, http.MethodPost, "/api/v1/cloud/strm/generate", map[string]any{
-			"cloud_dir": "/media/Movies",
-			"strm_dir":  badStrmDir,
-			"sync":      true,
-		})
-		if gCode != http.StatusBadRequest && gCode != http.StatusForbidden {
-			t.Fatalf("使用非法 ad-hoc strm_dir=%q 生成 STRM 应返回 400/403，实际=%d body=%s", badStrmDir, gCode, string(gRaw))
-		}
-	}
-
-	// 默认 <ConfigDir>/strm 子目录应正常允许保存并生成
-	allowedSubStrm := filepath.Join(defaultStrmRoot, "Movies")
-	saveCode, saveRaw := doBugfixAuthedReq(t, ts.URL, jwt, http.MethodPost, "/api/v1/cloud/strm/mappings", map[string]any{
-		"custom_mappings": []map[string]any{
-			{"cloud_dir": "/media/Movies", "strm_dir": allowedSubStrm, "enabled": true},
-		},
-	})
-	if saveCode != http.StatusOK {
-		t.Fatalf("默认 DefaultStrmRoot 子目录应允许保存，实际=%d body=%s", saveCode, string(saveRaw))
-	}
-
-	// 4. BUG-039: resolveManualTransferMode 对 u139 返回 upload_139 / rapid_139
-	if got := resolveManualTransferMode("local", "u139", ""); got != chain.TransferModeLocalUpload139 {
-		t.Fatalf("resolveManualTransferMode(local, u139) 应为 upload_139，实际=%q", got)
-	}
-	if got := resolveManualTransferMode("local", "u139", "rapid_139"); got != chain.TransferModeLocalRapid139 {
-		t.Fatalf("resolveManualTransferMode(local, u139, rapid_139) 应为 rapid_139，实际=%q", got)
 	}
 }
 
@@ -351,9 +294,9 @@ func TestBugfixGroup1_NotFoundChecksMediaServerLiveFallbackAndNotExistsExplicitT
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/3/tv/100088" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":            100088,
-				"name":          "最后生还者",
-				"original_name": "The Last of Us",
+				"id":             100088,
+				"name":           "最后生还者",
+				"original_name":  "The Last of Us",
 				"first_air_date": "2023-01-15",
 				"seasons": []map[string]any{
 					{"season_number": 1, "episode_count": 9},

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
@@ -118,11 +117,11 @@ func TestStage0ExplicitAnchorsAndEpisodeFormatRules(t *testing.T) {
 func TestFourDialectsAndHardEdgeCases(t *testing.T) {
 	// 1. 纯数字片名 / 片名内年份 / 大小写保留 / 离散多集 / 粘连季碟 / 小数集不误判 .1080p
 	cases := []struct {
-		name     string
-		title    string
-		sub      string
-		isPath   bool
-		checkFn  func(t *testing.T, pm *domain.ParsedMedia)
+		name    string
+		title   string
+		sub     string
+		isPath  bool
+		checkFn func(t *testing.T, pm *domain.ParsedMedia)
 	}{
 		{
 			name:  "数字片名 1917",
@@ -685,72 +684,6 @@ tv:
 	}
 	if _, err := os.Stat(catPath + ".bak"); err != nil {
 		t.Fatalf("原子保存应生成 .bak 备份: %v", err)
-	}
-}
-
-// =========================================================================
-// Stage 5: probe.go MediaInfo/FFprobe JSON 解析 + zstd 压缩 (<400B) + LRU
-// =========================================================================
-
-func TestProbeParsingAndZstdCompression(t *testing.T) {
-	miJSON := []byte(`{
-		"media": {
-			"track": [
-				{"@type": "General", "Duration": "7200.5", "FileExtension": "mkv"},
-				{"@type": "Video", "Format": "HEVC", "Width": "3840", "Height": "2160", "BitRate": "25000000", "BitDepth": "10", "HDR_Format": "Dolby Vision / SMPTE ST 2086", "HDR_Format_Profile": "dvhe.08.06", "HDR_Format_Compatibility": "HDR10"},
-				{"@type": "Audio", "Format": "MLP FBA", "Format_Commercial_IfAny": "Dolby TrueHD with Dolby Atmos", "Language": "en", "Title": "English TrueHD 7.1 Atmos", "Channels": "8", "ChannelLayout": "7.1", "SamplingRate": "48000", "Default": "Yes"},
-				{"@type": "Text", "Format": "ASS", "Language": "zh", "Title": "简繁特效", "Default": "Yes", "Forced": "No"}
-			]
-		}
-	}`)
-	info, err := ParseMediainfoJSON(miJSON, "/tmp/movie.mkv", 1234567890)
-	if err != nil {
-		t.Fatalf("ParseMediainfoJSON 失败: %v", err)
-	}
-	if info.Container != "mkv" || info.VideoRange != "DoVi" || info.DVProfile != "DVP8" {
-		t.Fatalf("DV P8 解析偏差: container=%q range=%q dvp=%q", info.Container, info.VideoRange, info.DVProfile)
-	}
-	if len(info.Streams) != 3 || info.Streams[0].Width != 3840 || info.Streams[1].Channels != 8 {
-		t.Fatalf("Streams 提取异常: %+v", info.Streams)
-	}
-
-	// zstd 压缩体积目标 < 400B 并无损解压
-	prober := NewLocalProber(ProbeOptions{Timeout: 5 * time.Second})
-	blob, err := prober.CompressMediaStreams(info.Streams)
-	if err != nil {
-		t.Fatalf("CompressMediaStreams 失败: %v", err)
-	}
-	if len(blob) >= 400 {
-		t.Fatalf("单条精简 MediaStreams zstd 压缩后超 400B: got %dB", len(blob))
-	}
-	restored, err := prober.DecompressMediaStreams(blob)
-	if err != nil || len(restored) != len(info.Streams) || restored[0].Width != 3840 || restored[2].Codec != "ass" {
-		t.Fatalf("DecompressMediaStreams 还原失败: err=%v restored=%+v", err, restored)
-	}
-
-	// FFprobe 降级 JSON 解析验证（HDR10+ / HLG）
-	ffJSON := []byte(`{
-		"format": {"duration": "3600.0", "format_name": "matroska,webm"},
-		"streams": [
-			{"codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2160, "color_transfer": "arib-std-b67", "bits_per_raw_sample": "10"},
-			{"codec_type": "audio", "codec_name": "eac3", "channels": 6, "channel_layout": "5.1(side)", "sample_rate": "48000", "tags": {"language": "chi", "title": "国语"}}
-		]
-	}`)
-	ffInfo, err := ParseFFprobeJSON(ffJSON, "/tmp/movie.mkv", 987654321)
-	if err != nil || ffInfo.VideoRange != "HLG" || len(ffInfo.Streams) != 2 {
-		t.Fatalf("ParseFFprobeJSON 失败: err=%v info=%+v", err, ffInfo)
-	}
-
-	// 验证 64 槽 LRU 缓存淘汰不越界
-	for i := 0; i < 80; i++ {
-		prober.putCached(probeCacheKey{absPath: filepath.Join("/tmp", string(rune('a'+i%26)), strconvItoa(i)), size: int64(i)}, info)
-	}
-	if prober.lruList.Len() != probeLRUMaxEntries {
-		t.Fatalf("LRU 槽数未限制在 %d, got %d", probeLRUMaxEntries, prober.lruList.Len())
-	}
-	prober.ClearCache()
-	if prober.lruList.Len() != 0 {
-		t.Fatalf("ClearCache 未清空 LRU")
 	}
 }
 

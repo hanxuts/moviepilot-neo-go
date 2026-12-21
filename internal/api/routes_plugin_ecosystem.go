@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/pluginhost"
 )
@@ -25,9 +24,6 @@ func (s *Server) registerPluginEcosystemRoutes() {
 	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		s.mux.HandleFunc(m+" /api/v1/plugin/proxy/{id}/{rest...}", s.handlePluginProxy)
 	}
-
-	// Stage B：115 5 分钟短时 Range 流代理端点（GET 自动涵盖 HEAD；仅校验 HMAC 短时令牌，115 Cookie 永不出宿主）
-	s.mux.HandleFunc("GET /api/v1/plugin/storage-stream", s.handlePluginStorageStream)
 
 	// 轻量只读媒体库社区沙箱安全封面代理端点（GET 自动涵盖 HEAD；仅校验 HMAC 短时令牌，无 Cookie / 无 allow-same-origin 沙箱可直接 <img src> 加载）
 	s.mux.HandleFunc("GET /api/v1/plugin/artwork", s.handlePluginArtwork)
@@ -210,62 +206,6 @@ func (s *Server) handlePluginProxy(w http.ResponseWriter, r *http.Request) {
 		IsSuperuser: isSuper,
 		TraceID:     traceID,
 	})
-}
-
-// ==================== Stage B：115 5 分钟短时 Range 流转发端点 ====================
-
-func (s *Server) handlePluginStorageStream(w http.ResponseWriter, r *http.Request) {
-	secret := ""
-	if s.deps.Config != nil && s.deps.Config.Bootstrap != nil {
-		secret = s.deps.Config.Bootstrap.ResourceSecretKey
-	}
-	claims, ok := VerifyPluginStorageStreamToken(secret, r.URL.Query().Get("token"))
-	if !ok {
-		writeDetailError(w, http.StatusForbidden, "无效或已过期的短时存储流令牌")
-		return
-	}
-	if s.deps.Cloud115 == nil {
-		writeDetailError(w, http.StatusServiceUnavailable, "115 存储客户端未配置")
-		return
-	}
-	link, err := s.deps.Cloud115.ResolveDirectLink(r.Context(), domain.CloudLinkRequest{
-		StorageSlug: claims.Storage,
-		PickCode:    claims.PickCode,
-		CloudPath:   claims.Path,
-		Priority:    domain.QoSP1Transfer,
-	})
-	if err != nil {
-		writeDetailError(w, http.StatusBadGateway, "解析云端流失败")
-		return
-	}
-	res, err := proxyCloudDirectLinkStream(r.Context(), nil, link, r.Header.Get("Range"), claims.Name)
-	if err != nil {
-		writeDetailError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	defer res.Stream.Close()
-
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Accept-Ranges", "bytes")
-	if res.ContentType != "" {
-		w.Header().Set("Content-Type", res.ContentType)
-	} else {
-		w.Header().Set("Content-Type", "application/octet-stream")
-	}
-	if res.ContentRange != "" {
-		w.Header().Set("Content-Range", res.ContentRange)
-	}
-	if res.Size > 0 {
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", res.Size))
-	}
-	code := res.StatusCode
-	if code == 0 {
-		code = http.StatusOK
-	}
-	w.WriteHeader(code)
-	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, res.Stream)
-	}
 }
 
 // ==================== C3：去中心化插件源与目录 ====================

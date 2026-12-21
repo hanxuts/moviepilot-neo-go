@@ -420,9 +420,9 @@ type customFuncAction struct {
 	fn       func(ctx context.Context, req ActionRequest) ActionResult
 }
 
-func (c customFuncAction) Type() string            { return c.typ }
-func (c customFuncAction) Name() string            { return c.typ }
-func (c customFuncAction) Description() string     { return c.typ }
+func (c customFuncAction) Type() string             { return c.typ }
+func (c customFuncAction) Name() string             { return c.typ }
+func (c customFuncAction) Description() string      { return c.typ }
 func (c customFuncAction) Contract() ActionContract { return c.contract }
 func (c customFuncAction) DefaultData() map[string]any {
 	return map[string]any{}
@@ -1219,8 +1219,8 @@ func TestAddDownloadActionOnlyLackSkipsExistingEpisodesAndCachesMediaLookup(t *t
 		Flows: []ActionFlow{{ID: "f1", Source: "fetch", Target: "dl"}},
 	}
 	res := ExecuteWorkflow(context.Background(), wf, ExecuteOptions{
-		Registry: reg,
-		Deps:     &ActionDeps{Search: searchGW, Media: mediaGW, Download: dlGW},
+		Registry:  reg,
+		Deps:      &ActionDeps{Search: searchGW, Media: mediaGW, Download: dlGW},
 		FromBegin: true,
 	})
 	if !res.Success {

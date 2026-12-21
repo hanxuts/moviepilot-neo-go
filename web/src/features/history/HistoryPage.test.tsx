@@ -6,105 +6,7 @@ import HistoryPage from './HistoryPage'
 import { toast } from '@/design-system'
 import { api } from '@/lib/api/client'
 
-describe('HistoryPage 实时上传与秒传置顶记录行', () => {
-  it('将进行中的 115 上传任务直接作为置顶行融入表格，不再渲染顶部独立横幅', async () => {
-    const getSpy = vi.spyOn(api, 'get').mockImplementation((url: string) => {
-      if (url === 'transfer/queue') {
-        return Promise.resolve([
-          {
-            key: 'upload-1',
-            title: '光阴之外',
-            type: '电视剧',
-            seasons: 'S01',
-            episodes: 'E52',
-            category: '国漫',
-            quality: '2160p',
-            src: '/media/Raw/Beyond.Time.S01E52.2160p.mkv',
-            dest: 'Anime/国漫/光阴之外 (2025)/Season 01/光阴之外 - S01E52 - [2160p] WEB-DL.H265.HQ.AAC-ADWeb.mkv',
-            mode: 'upload_115',
-            state: 'uploading',
-            stage_label: '115 上传中',
-            uploaded_bytes: 1600 * 1024 * 1024,
-            total_bytes: 3500 * 1024 * 1024,
-            progress: 44.3,
-            speed_bps: 38 * 1024 * 1024,
-            eta_seconds: 53,
-            part_num: 26,
-            total_parts: 57,
-            can_cancel: true,
-          },
-        ]) as never
-      }
-      if (url === 'history/transfer') {
-        return Promise.resolve({
-          data: {
-            list: [
-              {
-                id: 101,
-                title: '轻松熊',
-                type: '电视剧',
-                seasons: 'S01',
-                episodes: 'E36',
-                category: '日番',
-                src: '/media/Raw/Rilakkuma.S01E36.1080p.mkv',
-                src_storage: 'local',
-                dest: 'Anime/日番/轻松熊/Season 01/轻松熊 - S01E36 - [1080p].mkv',
-                dest_storage: 'u115',
-                mode: 'rapid_115',
-                status: true,
-                date: '2026-12-12 10:15:00',
-              },
-              {
-                id: 102,
-                title: '不擅交际的未亡人雪女与诅咒戒指',
-                type: '电视剧',
-                seasons: 'S01',
-                episodes: 'E05',
-                category: '日番',
-                image: 'https://image.tmdb.org/t/p/w500/example.jpg',
-                src: '/media/Raw/SnowWoman.S01E05.1080p.mkv',
-                src_storage: 'local',
-                dest: 'Anime/日番/不擅交际的未亡人雪女与诅咒戒指/Season 01/不擅交际的未亡人雪女与诅咒戒指 - S01E05 - [1080p].mkv',
-                dest_storage: 'u115',
-                mode: 'rapid_115',
-                status: true,
-                date: '2026-12-12 10:12:00',
-              },
-            ],
-            total: 2,
-          },
-        }) as never
-      }
-      return Promise.resolve([]) as never
-    })
-
-    const qc = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <HistoryPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    const activeRow = await screen.findByTestId('history-active-transfer-row')
-    expect(activeRow.tagName).toBe('TR')
-    expect(screen.queryByTestId('history-live-upload-panel')).toBeNull()
-    expect(within(activeRow).getByText('光阴之外')).toBeTruthy()
-    expect(within(activeRow).getByText('S01E52')).toBeTruthy()
-    expect(within(activeRow).getByText('44.3%')).toBeTruthy()
-    expect(within(activeRow).getByText('115 上传中')).toBeTruthy()
-    expect(within(activeRow).getByRole('progressbar')).toBeTruthy()
-    // 去海报高密度排版：不渲染海报 img，长日番片名与季集完整展示
-    expect(document.querySelectorAll('table img').length).toBe(0)
-    expect(screen.getAllByText('不擅交际的未亡人雪女与诅咒戒指').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText('S01E05').length).toBeGreaterThanOrEqual(1)
-
-    getSpy.mockRestore()
-  })
-
+describe('HistoryPage 整理历史交互与批量操作', () => {
   it('批量重新整理不沿用首条旧 TMDB ID、季号与指定集数，支持右栏独立列表与后台加入整理队列', async () => {
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'history/transfer') {
@@ -117,7 +19,7 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
                 src: '/media/Raw/Anime/Show.S01E01.mkv',
                 src_storage: 'local',
                 dest: '/media/TV/Wrong/S01E01.mkv',
-                dest_storage: 'u115',
+                dest_storage: 'local',
                 type: '电视剧',
                 title: 'Kimi ga Shinu made Koi wo Shitai',
                 tmdbid: 338046,
@@ -131,7 +33,7 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
                 src: '/media/Raw/Anime/Show.S01E02.mkv',
                 src_storage: 'local',
                 dest: '/media/TV/Wrong/S01E02.mkv',
-                dest_storage: 'u115',
+                dest_storage: 'local',
                 type: '电视剧',
                 title: 'Kimi ga Shinu made Koi wo Shitai',
                 tmdbid: 338046,
@@ -145,7 +47,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
           },
         }
       }
-      if (path === 'transfer/queue') return []
       if (path === 'transfer/name') return { success: true, data: { name: '' } }
       return { data: [] }
     })
@@ -222,7 +123,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
 
   it('分组模式 Shift 连选严格按当前可见渲染顺序切片，绝不越界误选无关分组或折叠分组', async () => {
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-      if (url === 'transfer/queue') return []
       if (url === 'history/transfer') {
         return {
           data: {
@@ -316,7 +216,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
 
   it('状态分段（失败）与关键词搜索支持正交叠加筛选', async () => {
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-      if (url === 'transfer/queue') return []
       if (url === 'history/transfer') {
         return {
           data: {
@@ -330,7 +229,7 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
                 src: '/media/Raw/Beyond.Time.S01E09.mkv',
                 dest: '/media/TV/光阴之外/S01E09.mkv',
                 status: false,
-                errmsg: '115 秒传超时',
+                errmsg: '整理超时',
               },
             ],
             total: 1,
@@ -374,96 +273,8 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
     getSpy.mockRestore()
   })
 
-  it('队列接口出错时弹窗展示 QueryErrorState 与重试按钮，而非伪装为空队列', async () => {
+  it('勾选记录后呈现底部浮动批量栏，展开单条记录渲染 2 步状态生命线与 /logs?domain=transfer 直达入口', async () => {
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-      if (url === 'transfer/queue') {
-        throw new Error('队列服务连接超时')
-      }
-      if (url === 'history/transfer') {
-        return { data: { list: [], total: 0 } }
-      }
-      return []
-    })
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <HistoryPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    // 打开整理队列弹窗
-    fireEvent.click(screen.getByRole('button', { name: '整理队列' }))
-    const dialog = await screen.findByRole('dialog')
-
-    expect(await within(dialog).findByText('加载整理队列失败')).toBeTruthy()
-    expect(within(dialog).getByText('队列服务连接超时')).toBeTruthy()
-    expect(within(dialog).getByRole('button', { name: /重新加载/ })).toBeTruthy()
-    expect(within(dialog).queryByText('当前整理队列为空')).toBeNull()
-
-    getSpy.mockRestore()
-  })
-
-  it('正确渲染 upload_139 与 rapid_139 移动云盘传输模式标签', async () => {
-    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-      if (url === 'history/transfer') {
-        return {
-          data: {
-            list: [
-              {
-                id: 901,
-                src: '/downloads/Fight.Club.1999.1080p.mkv',
-                src_storage: 'local',
-                dest: '/media/电影/搏击俱乐部 (1999)/搏击俱乐部 (1999).mkv',
-                dest_storage: 'u139',
-                mode: 'upload_139',
-                type: '电影',
-                title: '搏击俱乐部',
-                year: '1999',
-                status: true,
-                date: '2026-12-15 20:00:00',
-              },
-              {
-                id: 902,
-                src: '/downloads/Dune.2021.2160p.mkv',
-                src_storage: 'local',
-                dest: '/media/电影/沙丘 (2021)/沙丘 (2021).mkv',
-                dest_storage: 'u139',
-                mode: 'rapid_139',
-                type: '电影',
-                title: '沙丘',
-                year: '2021',
-                status: true,
-                date: '2026-12-15 20:05:00',
-              },
-            ],
-            total: 2,
-          },
-        }
-      }
-      return []
-    })
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <HistoryPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    expect((await screen.findAllByText('移动云盘上传')).length).toBeGreaterThan(0)
-    expect((await screen.findAllByText('移动云盘秒传')).length).toBeGreaterThan(0)
-
-    getSpy.mockRestore()
-  })
-
-  it('勾选记录后呈现底部浮动批量栏，展开单条记录渲染 3 步状态生命线与 /logs?domain=transfer 直达入口', async () => {
-    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-      if (url === 'transfer/queue') return []
       if (url === 'history/transfer') {
         return {
           data: {
@@ -473,9 +284,8 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
                 src: '/downloads/Frieren.S01E01.mkv',
                 src_storage: 'local',
                 dest: '/media/Anime/Frieren/S01E01.mkv',
-                dest_storage: 'u115',
-                strm_path: '/strm/Anime/Frieren/S01E01.strm',
-                mode: 'rapid_115',
+                dest_storage: 'local',
+                mode: 'link',
                 type: '电视剧',
                 title: '葬送的芙莉莲',
                 seasons: 'S01',
@@ -511,14 +321,12 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
     fireEvent.click(within(floatingBar).getByRole('button', { name: '取消' }))
     expect(screen.queryByTestId('history-floating-batch-bar')).toBeNull()
 
-    // 展开单条记录 -> 渲染 3 步状态生命线（源文件 → 整理/移动 → STRM/入库）及 /logs?domain=transfer 链接
+    // 展开单条记录 -> 渲染 2 步状态生命线（源文件 → 整理/移动）及 /logs?domain=transfer 链接
     const expandButtons = screen.getAllByRole('button', { name: '展开完整路径' })
     fireEvent.click(expandButtons[0])
     const lifeline = await screen.findByTestId('transfer-lifeline-951')
     expect(within(lifeline).getByText('源文件')).toBeTruthy()
     expect(within(lifeline).getByText('整理/移动')).toBeTruthy()
-    expect(within(lifeline).getByText('STRM/入库')).toBeTruthy()
-    expect(within(lifeline).getByText(/已生成 STRM/)).toBeTruthy()
     const logLink = within(lifeline).getByRole('link', { name: /查看相关日志/ })
     expect(logLink.getAttribute('href')).toContain('/logs?domain=transfer')
 
@@ -664,74 +472,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
     getSpy.mockRestore()
   })
 
-  it('本地跨盘移动与刮削阶段置顶活跃行展示实时进度、速率与阶段徽标', async () => {
-    const getSpy = vi.spyOn(api, 'get').mockImplementation((url: string) => {
-      if (url === 'transfer/queue') {
-        return Promise.resolve([
-          {
-            key: 'local-move-1',
-            title: '凡人修仙传',
-            type: '电视剧',
-            seasons: 'S01',
-            episodes: 'E205',
-            src: '/media/TV/Mortal.S01E205.mkv',
-            dest: 'TV/凡人修仙传/Season 01/凡人修仙传 - S01E205.mkv',
-            src_storage: 'local',
-            dest_storage: 'local',
-            mode: 'move',
-            state: 'moving',
-            stage_label: '正在跨盘移动',
-            uploaded_bytes: 1200 * 1024 * 1024,
-            total_bytes: 2400 * 1024 * 1024,
-            progress: 50.0,
-            speed_bps: 120 * 1024 * 1024,
-            eta_seconds: 10,
-          },
-          {
-            key: 'local-scrape-2',
-            title: '火旺',
-            type: '电视剧',
-            seasons: 'S01',
-            episodes: 'E05',
-            src: '/media/TV/HuoWang.S01E05.mkv',
-            dest: 'TV/火旺/Season 01/火旺 - S01E05.mkv',
-            src_storage: 'local',
-            dest_storage: 'local',
-            mode: 'move',
-            state: 'completing',
-            stage_label: '正在刮削元数据',
-            total_bytes: 1800 * 1024 * 1024,
-            progress: 100,
-          },
-        ]) as never
-      }
-      if (url === 'history/transfer') {
-        return Promise.resolve({ data: { list: [], total: 0 } }) as never
-      }
-      return Promise.resolve([]) as never
-    })
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <HistoryPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    const activeRows = await screen.findAllByTestId('history-active-transfer-row')
-    expect(activeRows.length).toBe(2)
-    expect(within(activeRows[0]).getByText('凡人修仙传')).toBeTruthy()
-    expect(within(activeRows[0]).getByText('正在跨盘移动')).toBeTruthy()
-    expect(within(activeRows[0]).getByText('50.0%')).toBeTruthy()
-    expect(within(activeRows[0]).getByText(/120\.0 MB\/s/)).toBeTruthy()
-    expect(within(activeRows[1]).getByText('火旺')).toBeTruthy()
-    expect(within(activeRows[1]).getAllByText('正在刮削元数据').length).toBeGreaterThanOrEqual(1)
-
-    getSpy.mockRestore()
-  })
-
   it('LOOP10-06: 删除最后一页末条记录后自动将页码钳制回 totalPages，不停留在越界空页', async () => {
     let items = Array.from({ length: 51 }, (_, idx) => ({
       id: idx + 1,
@@ -748,7 +488,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
 
     const requestedPages: number[] = []
     const getSpy = vi.spyOn(api, 'get').mockImplementation((async (url: string, params?: Record<string, any>) => {
-      if (url === 'transfer/queue') return []
       if (url === 'history/transfer') {
         const p = Number(params?.page || 1)
         const c = Number(params?.count || 50)
@@ -819,7 +558,6 @@ describe('HistoryPage 实时上传与秒传置顶记录行', () => {
     }))
     const requestedPages: number[] = []
     const getSpy = vi.spyOn(api, 'get').mockImplementation((async (url: string, params?: Record<string, any>) => {
-      if (url === 'transfer/queue') return []
       if (url === 'history/transfer') {
         const p = Number(params?.page || 1)
         const c = Number(params?.count || 50)

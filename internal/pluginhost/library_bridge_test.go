@@ -78,7 +78,7 @@ func TestHostBridgeLibraryRoutesGrantsAndPassthrough(t *testing.T) {
 	ctx := context.Background()
 	dirsGW := &stubDirectoryGateway{
 		dirs: []pluginsdk.DirectoryMapping{
-			{Name: "电影库", Storage: "local", LibraryStorage: "local", LibraryPath: "/media/movies"},
+			{Name: "电影库", LibraryPath: "/media/movies"},
 		},
 	}
 	season1 := 1

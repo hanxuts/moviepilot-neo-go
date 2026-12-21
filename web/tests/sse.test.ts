@@ -46,7 +46,7 @@ describe('Fetch-SSE 客户端', () => {
     const received: Array<{ event: string; id?: string; data: string }> = []
     await new Promise<void>(resolve => {
       createFetchSSE('system/logging/stream', {
-        params: { scope: 'cloud115' },
+        params: { scope: 'transfer' },
         token: 'jwt-test-secret',
         lastEventId: '41',
         reconnect: false,
@@ -57,7 +57,7 @@ describe('Fetch-SSE 客户端', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     const [calledUrl, init] = fetchSpy.mock.calls[0]
-    expect(String(calledUrl)).toBe('/api/v1/system/logging/stream?scope=cloud115')
+    expect(String(calledUrl)).toBe('/api/v1/system/logging/stream?scope=transfer')
     expect(String(calledUrl)).not.toContain('token=')
     const headers = init?.headers as Record<string, string>
     expect(headers.Authorization).toBe('Bearer jwt-test-secret')

@@ -2,10 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +21,6 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -36,40 +32,33 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/metadata"
 	"github.com/4Nest/moviepilot-neo-go/internal/notify"
 	"github.com/4Nest/moviepilot-neo-go/internal/pluginhost"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 	"github.com/4Nest/moviepilot-neo-go/internal/workflow"
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 	"golang.org/x/net/http/httpproxy"
 )
 
-const pluginStorageStreamTTL = 5 * time.Minute
-
 // PluginCapabilitiesDeps 汇总阶段 A + 阶段 B 装配 pluginhost.Capabilities 所需的全部宿主组件。
 type PluginCapabilitiesDeps struct {
-	Config                 *config.Manager
-	DB                     *db.DB
-	Logs                   *logging.Manager
-	Bus                    domain.EventBus
-	Downloader             *downloader.MultiManager
-	MediaServer            *mediaserver.Manager
-	SubscribeChain         *chain.SubscribeChain
-	SubscribeRepo          *chain.DBSubscribeRepository
-	Notifier               domain.NotificationSender
-	Cloud115               *cloud115.Client
-	StrmWriter             *strm.Writer
-	Recognizer             domain.MediaRecognizer
-	MediaChain             *chain.MediaChain
-	TMDB                   *metadata.TMDBClient
-	Douban                 *metadata.DoubanClient
-	SiteRegistry           *indexer.BundleRegistry
-	TVDB                   *metadata.TVDBClient
-	Bangumi                *metadata.BangumiClient
-	DefaultMediaRoot       string
-	DefaultStrmRoot        string
-	DefaultRedirectBaseURL string
-	StreamSignSecret       string
-	HTTPClient             *http.Client
-	ProxyURLProvider       func(ctx context.Context) string
+	Config           *config.Manager
+	DB               *db.DB
+	Logs             *logging.Manager
+	Bus              domain.EventBus
+	Downloader       *downloader.MultiManager
+	MediaServer      *mediaserver.Manager
+	SubscribeChain   *chain.SubscribeChain
+	SubscribeRepo    *chain.DBSubscribeRepository
+	Notifier         domain.NotificationSender
+	Recognizer       domain.MediaRecognizer
+	MediaChain       *chain.MediaChain
+	TMDB             *metadata.TMDBClient
+	Douban           *metadata.DoubanClient
+	SiteRegistry     *indexer.BundleRegistry
+	TVDB             *metadata.TVDBClient
+	Bangumi          *metadata.BangumiClient
+	DefaultMediaRoot string
+	StreamSignSecret string
+	HTTPClient       *http.Client
+	ProxyURLProvider func(ctx context.Context) string
 }
 
 // NewFullPluginCapabilities 构建涵盖阶段 A + 阶段 B 全部海拉鲁级能力桥的 pluginhost.Capabilities。
@@ -88,20 +77,10 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	caps.SystemConfig = deps.DB
 	caps.EventBus = deps.Bus
 	caps.Directories = &pluginDirectoryAdapter{
-		db:                     deps.DB,
-		defaultMediaRoot:       deps.DefaultMediaRoot,
-		defaultStrmRoot:        deps.DefaultStrmRoot,
-		defaultRedirectBaseURL: deps.DefaultRedirectBaseURL,
+		db:               deps.DB,
+		defaultMediaRoot: deps.DefaultMediaRoot,
 	}
-	caps.Storage = &pluginStorageAdapter{
-		db:                     deps.DB,
-		cloud115:               deps.Cloud115,
-		strmWriter:             deps.StrmWriter,
-		defaultStrmRoot:        deps.DefaultStrmRoot,
-		defaultRedirectBaseURL: deps.DefaultRedirectBaseURL,
-		signSecret:             deps.StreamSignSecret,
-		httpClient:             deps.HTTPClient,
-	}
+	caps.Storage = &pluginStorageAdapter{}
 	caps.MediaRecognize = &pluginMediaRecognizeAdapter{
 		recognizer: deps.Recognizer,
 		mediaChain: deps.MediaChain,
@@ -164,22 +143,17 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 // ==================== 1. 目录映射目录适配器 ====================
 
 type pluginDirectoryAdapter struct {
-	db                     *db.DB
-	defaultMediaRoot       string
-	defaultStrmRoot        string
-	defaultRedirectBaseURL string
+	db               *db.DB
+	defaultMediaRoot string
+}
+
+func isLocalStorageLabel(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return s == "" || s == "local" || s == "本地"
 }
 
 func (a *pluginDirectoryAdapter) ListDirectories(ctx context.Context) ([]pluginsdk.DirectoryMapping, error) {
 	out := make([]pluginsdk.DirectoryMapping, 0)
-	var defaultStrmDir string
-	if a.db != nil {
-		strmCfg := LoadStrmRuntimeConfig(ctx, a.db, a.defaultStrmRoot, a.defaultRedirectBaseURL)
-		defaultStrmDir = strings.TrimSpace(strmCfg.StrmOutputDir)
-	} else {
-		defaultStrmDir = strings.TrimSpace(a.defaultStrmRoot)
-	}
-
 	if a.db != nil {
 		raw, ok, err := a.db.GetConfig(ctx, "Directories")
 		if err != nil {
@@ -197,479 +171,125 @@ func (a *pluginDirectoryAdapter) ListDirectories(ctx context.Context) ([]plugins
 				if !ok || !isDirectoryEntryEnabled(m) {
 					continue
 				}
-				dlStorage := strings.ToLower(strings.TrimSpace(firstNonEmptyMapStr(m, "storage", "download_storage")))
-				if dlStorage == "" {
-					dlStorage = "local"
-				}
-				libStorage := strings.ToLower(strings.TrimSpace(firstNonEmptyMapStr(m, "library_storage", "dir_dest_storage")))
-				if libStorage == "" {
-					libStorage = dlStorage
-				}
-				dlPath := strings.TrimSpace(firstNonEmptyMapStr(m, "download_path", "dir_src_path"))
-				libPath := strings.TrimSpace(firstNonEmptyMapStr(m, "library_path", "dir_dest_path"))
-				strmPath := strings.TrimSpace(firstNonEmptyMapStr(m, "strm_dir", "strm_path", "dir_strm_path"))
-				if strmPath == "" && IsSupportedCloudStorage(libStorage) && defaultStrmDir != "" {
-					strmPath = defaultStrmDir
+				dlStorage := firstNonEmptyMapStr(m, "storage", "download_storage")
+				libStorage := firstNonEmptyMapStr(m, "library_storage", "dir_dest_storage")
+				if !isLocalStorageLabel(dlStorage) || !isLocalStorageLabel(libStorage) {
+					continue
 				}
 				out = append(out, pluginsdk.DirectoryMapping{
-					Name:           strings.TrimSpace(firstNonEmptyMapStr(m, "name")),
-					Storage:        dlStorage,
-					LibraryStorage: libStorage,
-					DownloadPath:   dlPath,
-					LibraryPath:    libPath,
-					StrmPath:       strmPath,
-					MediaType:      strings.TrimSpace(firstNonEmptyMapStr(m, "media_type")),
-					MediaCategory:  strings.TrimSpace(firstNonEmptyMapStr(m, "media_category")),
-					MonitorType:    strings.TrimSpace(firstNonEmptyMapStr(m, "monitor_type")),
-					TransferType:   strings.TrimSpace(firstNonEmptyMapStr(m, "transfer_type")),
+					Name:          strings.TrimSpace(firstNonEmptyMapStr(m, "name")),
+					DownloadPath:  strings.TrimSpace(firstNonEmptyMapStr(m, "download_path", "dir_src_path")),
+					LibraryPath:   strings.TrimSpace(firstNonEmptyMapStr(m, "library_path", "dir_dest_path")),
+					MediaType:     strings.TrimSpace(firstNonEmptyMapStr(m, "media_type")),
+					MediaCategory: strings.TrimSpace(firstNonEmptyMapStr(m, "media_category")),
+					MonitorType:   strings.TrimSpace(firstNonEmptyMapStr(m, "monitor_type")),
+					TransferType:  strings.TrimSpace(firstNonEmptyMapStr(m, "transfer_type")),
 				})
 			}
 		}
 	}
 
-	// 若用户尚未在 Directories 中显式配置，但存在默认本地媒体库 / STRM 目录，补充只读默认根以便开箱即用
-	if len(out) == 0 && (strings.TrimSpace(a.defaultMediaRoot) != "" || defaultStrmDir != "") {
+	if len(out) == 0 && strings.TrimSpace(a.defaultMediaRoot) != "" {
 		out = append(out, pluginsdk.DirectoryMapping{
-			Name:           "default",
-			Storage:        "local",
-			LibraryStorage: "local",
-			LibraryPath:    strings.TrimSpace(a.defaultMediaRoot),
-			StrmPath:       defaultStrmDir,
+			Name:        "default",
+			LibraryPath: strings.TrimSpace(a.defaultMediaRoot),
 		})
-	} else if defaultStrmDir != "" {
-		hasStrm := false
-		for _, d := range out {
-			if strings.TrimSpace(d.StrmPath) != "" {
-				hasStrm = true
-				break
-			}
-		}
-		if !hasStrm {
-			out = append(out, pluginsdk.DirectoryMapping{
-				Name:           "default-strm",
-				Storage:        "u115",
-				LibraryStorage: "u115",
-				StrmPath:       defaultStrmDir,
-			})
-		}
 	}
 	return out, nil
 }
 
-// ==================== 2. 受控存储读写 + 115 5 分钟短时 Range 流适配器 ====================
+// ==================== 2. 受控本地存储读写适配器 ====================
 
-type pluginStorageStreamClaims struct {
-	Storage  string `json:"s"`
-	PickCode string `json:"pc,omitempty"`
-	Path     string `json:"p,omitempty"`
-	Name     string `json:"n,omitempty"`
-	Exp      int64  `json:"exp"`
-}
+type pluginStorageAdapter struct{}
 
-// SignPluginStorageStreamToken 签发有效期不超过 5 分钟的 115 Range 流代理令牌（零 Cookie 泄露）。
-func SignPluginStorageStreamToken(secret, storage, pickCode, cloudPath, name string, ttl time.Duration) (token string, expiresAt int64, err error) {
-	if strings.TrimSpace(secret) == "" {
-		return "", 0, errors.New("未配置资源签名密钥")
-	}
-	if ttl <= 0 || ttl > pluginStorageStreamTTL {
-		ttl = pluginStorageStreamTTL
-	}
-	exp := time.Now().Add(ttl).Unix()
-	claims := pluginStorageStreamClaims{
-		Storage:  strings.TrimSpace(storage),
-		PickCode: strings.TrimSpace(pickCode),
-		Path:     strings.TrimSpace(cloudPath),
-		Name:     strings.TrimSpace(name),
-		Exp:      exp,
-	}
-	raw, err := json.Marshal(claims)
-	if err != nil {
-		return "", 0, err
-	}
-	b64 := base64.RawURLEncoding.EncodeToString(raw)
-	mac := computeStorageStreamHMAC(secret, b64)
-	return b64 + "." + mac, exp, nil
-}
-
-// VerifyPluginStorageStreamToken 校验短时存储流代理令牌是否合法且未过期。
-func VerifyPluginStorageStreamToken(secret, token string) (*pluginStorageStreamClaims, bool) {
-	if strings.TrimSpace(secret) == "" {
-		return nil, false
-	}
-	parts := strings.Split(strings.TrimSpace(token), ".")
-	if len(parts) != 2 {
-		return nil, false
-	}
-	expected := computeStorageStreamHMAC(secret, parts[0])
-	if !hmac.Equal([]byte(expected), []byte(parts[1])) {
-		return nil, false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil, false
-	}
-	var claims pluginStorageStreamClaims
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return nil, false
-	}
-	if time.Now().Unix() > claims.Exp {
-		return nil, false
-	}
-	return &claims, true
-}
-
-func computeStorageStreamHMAC(secret, payload string) string {
-	h := hmac.New(sha256.New, []byte(secret))
-	_, _ = h.Write([]byte("mp-plugin-storage-stream:"))
-	_, _ = h.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-}
-
-type pluginStorageAdapter struct {
-	db                     *db.DB
-	cloud115               *cloud115.Client
-	strmWriter             *strm.Writer
-	defaultStrmRoot        string
-	defaultRedirectBaseURL string
-	signSecret             string
-	httpClient             *http.Client
-}
-
-func isCloud115Slug(storage string) bool {
-	s := strings.ToLower(strings.TrimSpace(storage))
-	return s == "u115" || s == "115" || s == "cloud115"
-}
-
-func (a *pluginStorageAdapter) ListFiles(ctx context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error) {
-	storage = strings.ToLower(strings.TrimSpace(storage))
-	if storage == "" || storage == "local" {
-		entries, err := os.ReadDir(dirPath)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]pluginsdk.StorageEntry, 0, len(entries))
-		for _, e := range entries {
-			info, iErr := e.Info()
-			if iErr != nil {
-				continue
-			}
-			// 跳过符号链接防止目录越权探测
-			if info.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-			out = append(out, pluginsdk.StorageEntry{
-				Name:    e.Name(),
-				Path:    filepath.Join(dirPath, e.Name()),
-				IsDir:   e.IsDir(),
-				Size:    info.Size(),
-				ModTime: info.ModTime().Unix(),
-				Storage: "local",
-			})
-		}
-		return out, nil
-	}
-
-	if isCloud115Slug(storage) {
-		if a.cloud115 == nil {
-			return nil, errors.New("115 网盘客户端未配置")
-		}
-		cleanDir := path.Clean("/" + strings.TrimSpace(dirPath))
-		cid := "0"
-		if cleanDir != "/" {
-			item, err := a.cloud115.GetItemStrict(ctx, cleanDir)
-			if err != nil {
-				return nil, fmt.Errorf("定位 115 目录 %s 失败: %w", cleanDir, err)
-			}
-			if item == nil {
-				return nil, fmt.Errorf("115 目录不存在: %s", cleanDir)
-			}
-			if !item.IsDir {
-				return nil, fmt.Errorf("115 路径不是目录: %s", cleanDir)
-			}
-			cid = item.FileID
-		}
-		items, err := a.cloud115.ListDir(ctx, domain.QoSP2Backfill, cid, cleanDir)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]pluginsdk.StorageEntry, 0, len(items))
-		for _, it := range items {
-			out = append(out, pluginsdk.StorageEntry{
-				Name:     it.Name,
-				Path:     it.Path,
-				IsDir:    it.IsDir,
-				Size:     it.Size,
-				ModTime:  it.ModifyTime,
-				Storage:  "u115",
-				FileID:   it.FileID,
-				PickCode: it.PickCode,
-			})
-		}
-		return out, nil
-	}
-
-	return nil, fmt.Errorf("不支持的存储类型: %s", storage)
-}
-
-func (a *pluginStorageAdapter) OpenRead(ctx context.Context, req pluginhost.StorageReadRequest) (*pluginhost.StorageReadResult, error) {
-	storage := strings.ToLower(strings.TrimSpace(req.Storage))
-	if storage == "" || storage == "local" {
-		f, err := os.Open(req.Path)
-		if err != nil {
-			return nil, err
-		}
-		st, sErr := f.Stat()
-		if sErr != nil {
-			_ = f.Close()
-			return nil, sErr
-		}
-		if st.IsDir() {
-			_ = f.Close()
-			return nil, errors.New("目标路径为目录，不能按文件读取")
-		}
-		return &pluginhost.StorageReadResult{
-			Stream:  f,
-			Name:    st.Name(),
-			Size:    st.Size(),
-			ModTime: st.ModTime(),
-		}, nil
-	}
-
-	if !isCloud115Slug(storage) {
-		return nil, fmt.Errorf("不支持的存储读取类型: %s", storage)
-	}
-	if a.cloud115 == nil {
-		return nil, errors.New("115 网盘客户端未配置")
-	}
-
-	pickCode := strings.TrimSpace(req.PickCode)
-	cloudPath := strings.TrimSpace(req.Path)
-	var fileName string
-	var fileSize int64
-
-	if pickCode == "" && cloudPath != "" {
-		// 先查本地 strm_record 索引加速定位 pick_code，未命中再实时查 115 目录树
-		if a.db != nil {
-			if rec, _ := a.db.GetStrmByPath(ctx, cloudPath); rec != nil && rec.PickCode != "" {
-				pickCode = rec.PickCode
-				fileSize = rec.FileSize
-				if rec.CloudPath != "" {
-					cloudPath = rec.CloudPath
-				}
-			} else if rec, _ := a.db.GetStrmByRelPath(ctx, strings.TrimPrefix(cloudPath, "/")); rec != nil && rec.PickCode != "" {
-				pickCode = rec.PickCode
-				fileSize = rec.FileSize
-				if rec.CloudPath != "" {
-					cloudPath = rec.CloudPath
-				}
-			}
-		}
-		if pickCode == "" {
-			item, err := a.cloud115.GetItemStrict(ctx, cloudPath)
-			if err != nil {
-				return nil, fmt.Errorf("定位 115 文件失败: %w", err)
-			}
-			if item == nil || item.IsDir {
-				return nil, fmt.Errorf("115 文件不存在或为目录: %s", cloudPath)
-			}
-			pickCode = item.PickCode
-			fileName = item.Name
-			fileSize = item.Size
-		}
-	}
-	if fileName == "" && cloudPath != "" {
-		fileName = path.Base(cloudPath)
-	}
-	if pickCode == "" {
-		return nil, errors.New("115 存储读取缺少有效的 pick_code 或可定位路径")
-	}
-
-	// mode=url：签发 5 分钟短时 Range 流 URL（经宿主/Neo-Warp 转发，不含 115 Cookie/Token）
-	if strings.EqualFold(strings.TrimSpace(req.Mode), "url") {
-		tok, exp, err := SignPluginStorageStreamToken(a.signSecret, "u115", pickCode, cloudPath, fileName, pluginStorageStreamTTL)
-		if err != nil {
-			return nil, err
-		}
-		origin := a.resolveStreamOrigin(ctx)
-		streamURL := fmt.Sprintf("%s/api/v1/plugin/storage-stream?token=%s", origin, url.QueryEscape(tok))
-		return &pluginhost.StorageReadResult{
-			ShortURL: &pluginsdk.StorageReadURLResponse{
-				URL:       streamURL,
-				ExpiresAt: exp,
-				Size:      fileSize,
-				Storage:   "u115",
-			},
-		}, nil
-	}
-
-	// mode=stream：宿主内部代请求 115 直链并流式透传（透传 Range 请求头，115 Cookie 永不出宿主）
-	link, err := a.cloud115.ResolveDirectLink(ctx, domain.CloudLinkRequest{
-		StorageSlug: "u115",
-		PickCode:    pickCode,
-		CloudPath:   cloudPath,
-		Priority:    domain.QoSP1Transfer,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("解析 115 读取直链失败: %w", err)
-	}
-	return proxyCloudDirectLinkStream(ctx, a.httpClient, link, req.RangeHeader, fileName)
-}
-
-func (a *pluginStorageAdapter) resolveStreamOrigin(ctx context.Context) string {
-	var raw string
-	if a.strmWriter != nil {
-		raw = strings.TrimSpace(a.strmWriter.RedirectBaseURL())
-	}
-	if raw == "" && a.db != nil {
-		raw = LoadStrmRuntimeConfig(ctx, a.db, a.defaultStrmRoot, a.defaultRedirectBaseURL).EffectiveRedirectURL
-	}
-	if raw == "" {
-		raw = strings.TrimSpace(a.defaultRedirectBaseURL)
-	}
-	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
-		return u.Scheme + "://" + u.Host
-	}
-	return ""
-}
-
-func proxyCloudDirectLinkStream(ctx context.Context, cli *http.Client, link *domain.CloudDirectLink, rangeHeader, fallbackName string) (*pluginhost.StorageReadResult, error) {
-	if link == nil || strings.TrimSpace(link.URL) == "" {
-		return nil, errors.New("云端直链为空")
-	}
-	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL, nil)
+func (a *pluginStorageAdapter) ListFiles(_ context.Context, dirPath string) ([]pluginsdk.StorageEntry, error) {
+	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range link.Headers {
-		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			upstreamReq.Header.Set(k, v)
+	out := make([]pluginsdk.StorageEntry, 0, len(entries))
+	for _, e := range entries {
+		info, iErr := e.Info()
+		if iErr != nil {
+			continue
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		out = append(out, pluginsdk.StorageEntry{
+			Name:    e.Name(),
+			Path:    filepath.Join(dirPath, e.Name()),
+			IsDir:   e.IsDir(),
+			Size:    info.Size(),
+			ModTime: info.ModTime().Unix(),
+		})
 	}
-	if strings.TrimSpace(rangeHeader) != "" {
-		upstreamReq.Header.Set("Range", strings.TrimSpace(rangeHeader))
-	}
-	httpCli := cli
-	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 60 * time.Second}
-	}
-	resp, err := httpCli.Do(upstreamReq)
+	return out, nil
+}
+
+func (a *pluginStorageAdapter) OpenRead(_ context.Context, req pluginhost.StorageReadRequest) (*pluginhost.StorageReadResult, error) {
+	f, err := os.Open(req.Path)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
-		_ = resp.Body.Close()
-		return nil, fmt.Errorf("上游存储流返回 HTTP %d", resp.StatusCode)
+	st, sErr := f.Stat()
+	if sErr != nil {
+		_ = f.Close()
+		return nil, sErr
+	}
+	if st.IsDir() {
+		_ = f.Close()
+		return nil, errors.New("目标路径为目录，不能按文件读取")
 	}
 	return &pluginhost.StorageReadResult{
-		Stream:       resp.Body,
-		Name:         fallbackName,
-		Size:         resp.ContentLength,
-		ContentType:  resp.Header.Get("Content-Type"),
-		StatusCode:   resp.StatusCode,
-		ContentRange: resp.Header.Get("Content-Range"),
+		Stream:  f,
+		Name:    st.Name(),
+		Size:    st.Size(),
+		ModTime: st.ModTime(),
 	}, nil
 }
 
-func (a *pluginStorageAdapter) WriteFile(ctx context.Context, req pluginhost.StorageWriteFileRequest, content io.Reader) (*pluginsdk.StorageWriteResponse, error) {
-	switch req.Target {
-	case pluginsdk.StorageWriteTargetLibraryLocal, pluginsdk.StorageWriteTargetStrmDir:
-		if !req.Overwrite {
-			if _, err := os.Stat(req.Path); err == nil {
-				return nil, fmt.Errorf("目标文件已存在且未开启 overwrite: %s", req.Path)
-			}
-		}
-		dir := filepath.Dir(req.Path)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		tmpF, err := os.CreateTemp(dir, ".mp-plugin-write-*")
-		if err != nil {
-			return nil, err
-		}
-		tmpPath := tmpF.Name()
-		n, copyErr := io.Copy(tmpF, content)
-		closeErr := tmpF.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(tmpPath)
-			if copyErr != nil {
-				return nil, copyErr
-			}
-			return nil, closeErr
-		}
-		if err := os.Chmod(tmpPath, 0o644); err != nil {
-			_ = os.Remove(tmpPath)
-			return nil, err
-		}
-		if err := os.Rename(tmpPath, req.Path); err != nil {
-			_ = os.Remove(tmpPath)
-			return nil, err
-		}
-		return &pluginsdk.StorageWriteResponse{
-			Success: true,
-			Path:    req.Path,
-			Target:  req.Target,
-			Size:    n,
-		}, nil
-
-	case pluginsdk.StorageWriteTargetCloud:
-		if a.cloud115 == nil {
-			return nil, errors.New("115 云端上传网关未配置")
-		}
-		cleanCloudPath := path.Clean("/" + strings.TrimSpace(req.Path))
-		cloudDir := path.Dir(cleanCloudPath)
-		fileName := path.Base(cleanCloudPath)
-		if fileName == "" || fileName == "." || fileName == "/" {
-			return nil, errors.New("无效的云端目标文件名")
-		}
-		if !req.Overwrite {
-			if existing, err := a.cloud115.GetItemStrict(ctx, cleanCloudPath); err == nil && existing != nil {
-				return nil, fmt.Errorf("115 云端文件已存在且未开启 overwrite: %s", cleanCloudPath)
-			}
-		}
-		tmpF, err := os.CreateTemp("", "mp-plugin-cloud-up-*")
-		if err != nil {
-			return nil, err
-		}
-		tmpPath := tmpF.Name()
-		defer os.Remove(tmpPath)
-		n, copyErr := io.Copy(tmpF, content)
-		closeErr := tmpF.Close()
-		if copyErr != nil || closeErr != nil {
-			if copyErr != nil {
-				return nil, copyErr
-			}
-			return nil, closeErr
-		}
-		targetDir, err := a.cloud115.EnsureFolder(ctx, cloudDir)
-		if err != nil {
-			return nil, fmt.Errorf("准备 115 目标目录 %s 失败: %w", cloudDir, err)
-		}
-		// 若开启 overwrite 且目标已存在，先删除旧文件再走 115 限速队列上传
-		if req.Overwrite {
-			if existing, err := a.cloud115.GetItemStrict(ctx, cleanCloudPath); err == nil && existing != nil {
-				_ = a.cloud115.Delete(ctx, *existing)
-			}
-		}
-		// 走 115 客户端内置 QoS 限速队列与秒传/分片上传
-		outcome, err := a.cloud115.UploadWithOptions(ctx, *targetDir, tmpPath, fileName, cloud115.UploadOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("上传文件至 115 失败: %w", err)
-		}
-		finalPath := cleanCloudPath
-		if outcome != nil && outcome.Item != nil && outcome.Item.Path != "" {
-			finalPath = outcome.Item.Path
-		}
-		return &pluginsdk.StorageWriteResponse{
-			Success: true,
-			Path:    finalPath,
-			Target:  req.Target,
-			Size:    n,
-			Message: "已通过 115 限速队列写入云端",
-		}, nil
-
-	default:
+func (a *pluginStorageAdapter) WriteFile(_ context.Context, req pluginhost.StorageWriteFileRequest, content io.Reader) (*pluginsdk.StorageWriteResponse, error) {
+	if req.Target != pluginsdk.StorageWriteTargetLibraryLocal {
 		return nil, fmt.Errorf("不支持的写入目标: %s", req.Target)
 	}
+	if !req.Overwrite {
+		if _, err := os.Stat(req.Path); err == nil {
+			return nil, fmt.Errorf("目标文件已存在且未开启 overwrite: %s", req.Path)
+		}
+	}
+	dir := filepath.Dir(req.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	tmpF, err := os.CreateTemp(dir, ".mp-plugin-write-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmpF.Name()
+	n, copyErr := io.Copy(tmpF, content)
+	closeErr := tmpF.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		if copyErr != nil {
+			return nil, copyErr
+		}
+		return nil, closeErr
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, req.Path); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	return &pluginsdk.StorageWriteResponse{
+		Success: true,
+		Path:    req.Path,
+		Target:  req.Target,
+		Size:    n,
+	}, nil
 }
 
 // ==================== 3. NeoLex v2 识别适配器 ====================
@@ -1655,7 +1275,6 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 	defer rows.Close()
 
 	items := make([]pluginsdk.TransferHistoryEntry, 0, limit)
-	keys := make([]db.TransferHistoryStrmKey, 0, limit)
 	hasMore := false
 	for rows.Next() {
 		var it pluginsdk.TransferHistoryEntry
@@ -1688,33 +1307,12 @@ func (a *pluginTransferHistoryAdapter) ListTransferHistorySince(ctx context.Cont
 			hasMore = true
 			break
 		}
-		keys = append(keys, db.TransferHistoryStrmKey{
-			ID:           it.ID,
-			Status:       it.Status,
-			Dest:         it.DestPath,
-			DestStorage:  it.DestStorage,
-			DestFileItem: destItemRaw.String,
-			Src:          it.SrcPath,
-		})
 		items = append(items, it)
 	}
 	rowsErr := rows.Err()
 	_ = rows.Close()
 	if rowsErr != nil {
 		return nil, false, rowsErr
-	}
-	if len(keys) > 0 {
-		matchedStrms, merr := a.db.BatchFindMatchedStrmByTransferHistory(ctx, keys)
-		if merr != nil {
-			return nil, false, merr
-		}
-		for i := range items {
-			if rec := matchedStrms[items[i].ID]; rec != nil {
-				items[i].StrmPath = rec.StrmPath
-				items[i].CloudPath = rec.CloudPath
-				items[i].CloudUploaded = rec.CloudUploaded
-			}
-		}
 	}
 	return items, hasMore, nil
 }
@@ -2307,7 +1905,7 @@ type pluginMetadataOptionsAdapter struct {
 
 func (a *pluginMetadataOptionsAdapter) GetMetadataOptions(ctx context.Context) (*pluginsdk.MetadataOptionsResponse, error) {
 	out := &pluginsdk.MetadataOptionsResponse{
-		TargetStorages: []string{"local", "u115", "u139"},
+		TargetStorages: []string{"local"},
 	}
 	if a.db != nil {
 		if raw, ok, err := a.db.GetConfig(ctx, "UserFilterRuleGroups"); err == nil && ok {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useInRouterContext, useNavigate, useSearchParams } from 'react-router-dom'
+import { useInRouterContext, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowDown,
@@ -14,9 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Cloud,
   Download,
-  ExternalLink,
   Eye,
   File as FileIcon,
   FileAudio,
@@ -75,7 +73,7 @@ import {
 } from '@/design-system'
 import { api, apiRequest } from '@/lib/api/client'
 import { stripHtmlToPlainText } from '@/lib/plainText'
-import type { Cloud115AccountInfo, FileItem, MediaItem, ParsedMetaInfo } from '@/lib/api/types'
+import type { FileItem, MediaItem, ParsedMetaInfo } from '@/lib/api/types'
 import { useUIStore } from '@/stores/uiStore'
 import { FileInfoDrawer } from './FileInfoDrawer'
 import { ReorganizeDialog } from './ReorganizeDialog'
@@ -125,11 +123,6 @@ interface MoveResultModalState {
   results: StorageMoveItemResult[]
 }
 
-function isCloudRecycleBinStorage(storageKey: string): boolean {
-  const s = (storageKey || '').trim().toLowerCase()
-  return s === 'u115' || s === 'u139'
-}
-
 function extractApiErrorStatusAndPayload(err: unknown): { status?: number; message: string; payload?: unknown } {
   if (err && typeof err === 'object') {
     const obj = err as { status?: number; message?: string; payload?: unknown }
@@ -162,7 +155,7 @@ const TREE_WIDTH_KEY = 'mp-files-tree-width'
 const DEFAULT_PATH_KEY_PREFIX = 'mp-files-default-path:'
 const DEFAULT_PATHS_CONFIG_KEY = 'FileManagerDefaultPaths'
 
-const VIDEO_EXTS = new Set(['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'iso', 'rmvb', 'strm'])
+const VIDEO_EXTS = new Set(['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'iso', 'rmvb'])
 const SUB_EXTS = new Set(['srt', 'ass', 'ssa', 'sub', 'idx', 'vtt', 'sup', 'pgs'])
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'aac', 'wav', 'ogg', 'm4a', 'dts', 'ac3', 'opus'])
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'ico', 'svg'])
@@ -403,27 +396,6 @@ function isAbortError(err: unknown): boolean {
   )
 }
 
-function GoCloudAuthRouterButton({ to = '/cloud', label = '前往 115 授权' }: { to?: string; label?: string }) {
-  const navigate = useNavigate()
-  return (
-    <Button size="sm" variant="primary" onClick={() => navigate(to)}>
-      <ExternalLink className="h-3.5 w-3.5" />
-      {label}
-    </Button>
-  )
-}
-
-function GoCloudAuthButton({ to = '/cloud', label = '前往 115 授权' }: { to?: string; label?: string }) {
-  const inRouter = useInRouterContext()
-  if (inRouter) return <GoCloudAuthRouterButton to={to} label={label} />
-  return (
-    <Button size="sm" variant="primary" onClick={() => window.location.assign(to)}>
-      <ExternalLink className="h-3.5 w-3.5" />
-      {label}
-    </Button>
-  )
-}
-
 interface RowAction {
   key: string
   label: string
@@ -455,7 +427,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   const privacyMode = useUIStore(s => s.privacyMode)
 
   const initialQuery = parseFilesQueryParams(querySearch)
-  // 存储与路径（含 URL 查询参数直达 ?storage=u115&path=... 与 115 目录钻取 fileid 缓存映射）
+  // 存储与路径（含 URL 查询参数直达 ?storage=...&path=... 与目录钻取 fileid 缓存映射）
   const [storage, setStorage] = useState<string>(() => initialQuery.storage || 'local')
   const [currentPath, setCurrentPath] = useState<string>(
     () => initialQuery.path || loadDefaultPath(initialQuery.storage || 'local') || '/',
@@ -602,7 +574,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   const [scrapeDefaultTmdbId, setScrapeDefaultTmdbId] = useState('')
   const [scrapeDefaultMediaType, setScrapeDefaultMediaType] = useState('')
 
-  // 读取已配置存储（内置 local + u115 兜底）
+  // 读取已配置存储（内置 local 兜底）
   const storagesQ = useQuery({
     queryKey: ['system', 'public', 'Storages'],
     queryFn: async () => {
@@ -688,7 +660,6 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
   const storageOptions = useMemo<StorageOption[]>(() => {
     const byType = new Map<string, StorageOption>([
       ['local', { type: 'local', name: '本地存储' }],
-      ['u115', { type: 'u115', name: '115 网盘' }],
     ])
     for (const s of storagesQ.data || []) {
       const key = (s.type || '').toLowerCase()
@@ -704,15 +675,6 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
     }
     return Array.from(byType.values())
   }, [storagesQ.data])
-
-  const isCloudStorage = storage === 'u115' || storage === 'u139'
-
-  const u115UsageQ = useQuery({
-    queryKey: ['storage', 'usage', storage],
-    queryFn: () => api.get<Cloud115AccountInfo>(`storage/usage/${storage}`).catch(() => null),
-    enabled: isCloudStorage,
-    staleTime: 60_000,
-  })
 
   const currentStorageMeta = storageOptions.find(s => s.type === storage) || storageOptions[0]
 
@@ -1363,7 +1325,6 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
       void queryClient.invalidateQueries({ queryKey: ['storage', 'list', storage, currentPath] })
     }
 
-    const isCloudDelete = isCloudRecycleBinStorage(items[0]?.storage || storage || 'local')
     const showSummary = items.length > 1 || failCount > 0 || cancelledCount > 0
     if (showSummary) {
       setDeleteOutcomes(outcomes)
@@ -1376,12 +1337,12 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             : firstError || '删除失败',
         )
       } else {
-        toast.success(isCloudDelete ? `已移入回收站 ${okCount} 项` : `已删除 ${okCount} 项`)
+        toast.success(`已删除 ${okCount} 项`)
       }
       return
     }
 
-    toast.success(isCloudDelete ? `已移入回收站 ${okCount} 项` : `已删除 ${okCount} 项`)
+    toast.success(`已删除 ${okCount} 项`)
     setDeleteTargets([])
     setDeleteProgress(null)
     setDeleteOutcomes(null)
@@ -1807,11 +1768,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 type="button"
                 className="h-8 max-sm:h-10 px-2.5 rounded-lg bg-[var(--surface-recessed)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--fg-primary)] shrink-0 transition-colors cursor-pointer"
               >
-                {storage === 'u115' || storage === 'u139' ? (
-                  <Cloud className="h-[15px] w-[15px] text-[var(--accent-text)] shrink-0" />
-                ) : (
-                  <HardDrive className="h-[15px] w-[15px] text-[var(--accent-text)] shrink-0" />
-                )}
+                <HardDrive className="h-[15px] w-[15px] text-[var(--accent-text)] shrink-0" />
                 <span>{currentStorageMeta.name}</span>
                 <ChevronDown className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
               </button>
@@ -1819,11 +1776,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
             <DropdownMenuContent align="start">
               {storageOptions.map(opt => (
                 <DropdownMenuItem key={opt.type} onSelect={() => switchStorage(opt.type)}>
-                  {opt.type === 'u115' || opt.type === 'u139' ? (
-                    <Cloud className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                  ) : (
-                    <HardDrive className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                  )}
+                  <HardDrive className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
                   <span className="flex-1">{opt.name}</span>
                   {opt.type === storage && <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" />}
                 </DropdownMenuItem>
@@ -2079,7 +2032,6 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     <DropdownMenuItem
                       onSelect={() => {
                         void listQ.refetch()
-                        if (isCloudStorage) void u115UsageQ.refetch()
                       }}
                     >
                       <RefreshCw className={cn('h-3.5 w-3.5', listQ.isFetching && 'animate-spin')} />
@@ -2233,31 +2185,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
 
           {/* 右侧文件舞台 */}
           <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-            {/* 极简状态条（仅展示目录统计与云盘余量，消除冗余二级工具栏按钮堆叠） */}
-            {(statsText || (isCloudStorage && u115UsageQ.data?.configured)) && (
+            {/* 极简状态条（仅展示目录统计，消除冗余二级工具栏按钮堆叠） */}
+            {statsText && (
               <div className="min-h-[30px] px-4 py-1 border-b border-[var(--mp-hairline)] bg-[var(--surface-recessed)]/50 flex flex-wrap items-center justify-between gap-2 mp-text-ui text-[var(--fg-muted)] shrink-0">
                 <span className="tabular-nums">{statsText}</span>
-                {isCloudStorage && u115UsageQ.data?.configured && (
-                  <div className="inline-flex items-center gap-1.5 mp-text-ui text-[var(--fg-secondary)]">
-                    <Cloud className="h-3 w-3 text-[var(--accent-text)] shrink-0" />
-                    {u115UsageQ.data.user_name && (
-                      <span className="font-medium text-[var(--fg-primary)] max-w-[110px] truncate mp-privacy">
-                        {u115UsageQ.data.user_name}
-                      </span>
-                    )}
-                    {u115UsageQ.data.vip_level && (
-                      <span className="px-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui">
-                        {u115UsageQ.data.vip_level}
-                      </span>
-                    )}
-                    {(u115UsageQ.data.total || 0) > 0 && (
-                      <span className="tabular-nums text-[var(--fg-muted)]">
-                        剩余 {u115UsageQ.data.remain_format || formatBytes(u115UsageQ.data.available || 0)} /{' '}
-                        {u115UsageQ.data.total_format || formatBytes(u115UsageQ.data.total || 0)}
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 
@@ -2295,7 +2226,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                 </div>
               ) : listQ.isError && !listQ.isPlaceholderData ? (
                 <EmptyState
-                  icon={<Cloud className="h-8 w-8 text-[var(--status-err)]" />}
+                  icon={<HardDrive className="h-8 w-8 text-[var(--status-err)]" />}
                   title="读取目录失败"
                   description={listQ.error instanceof Error ? listQ.error.message : '无法获取目录列表，请稍后重试'}
                   action={
@@ -2305,37 +2236,18 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                   }
                 />
               ) : filteredItems.length === 0 ? (
-                isCloudStorage && u115UsageQ.data && !u115UsageQ.data.configured ? (
-                  <EmptyState
-                    icon={<Cloud className="h-8 w-8" />}
-                    title={storage === 'u139' ? '尚未配置中国移动云盘凭据' : '尚未完成 115 网盘授权'}
-                    description={
-                      storage === 'u139'
-                        ? '请前往「设定 → 存储 & 目录」填写移动云盘 Authorization 凭据后再浏览目录'
-                        : '请前往「云盘与 STRM」完成 115 Open 授权后再浏览云盘目录'
-                    }
-                    action={
-                      storage === 'u139' ? (
-                        <GoCloudAuthButton to="/settings?tab=directory" label="前往配置移动云盘" />
-                      ) : (
-                        <GoCloudAuthButton />
-                      )
-                    }
-                  />
-                ) : (
-                  <EmptyState
-                    icon={isCloudStorage ? <Cloud className="h-8 w-8" /> : <Folder className="h-8 w-8" />}
-                    title={rawItems.length === 0 ? '当前目录为空' : '无匹配文件'}
-                    action={
-                      <span
-                        className="font-mono text-xs text-[var(--fg-muted)] mp-privacy"
-                        title={privacyMode ? undefined : currentPath}
-                      >
-                        {currentPath}
-                      </span>
-                    }
-                  />
-                )
+                <EmptyState
+                  icon={<Folder className="h-8 w-8" />}
+                  title={rawItems.length === 0 ? '当前目录为空' : '无匹配文件'}
+                  action={
+                    <span
+                      className="font-mono text-xs text-[var(--fg-muted)] mp-privacy"
+                      title={privacyMode ? undefined : currentPath}
+                    >
+                      {currentPath}
+                    </span>
+                  }
+                />
               ) : (
                 <div
                   role="list"
@@ -2817,17 +2729,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
         </DialogContent>
       </Dialog>
 
-      {/* 删除二次确认（区分网盘移入回收站 vs 本地永久删除）/ 实时进度 / 可中止 / 逐项汇总弹窗 */}
+      {/* 删除二次确认 / 实时进度 / 可中止 / 逐项汇总弹窗 */}
       {(() => {
         const dirCount = deleteTargets.filter(t => t.type === 'dir').length
-        const targetStorageKey = (deleteTargets[0]?.storage || storage || 'local').toLowerCase()
-        const isCloudRecycle = isCloudRecycleBinStorage(targetStorageKey)
-        const storageLabel =
-          targetStorageKey === 'u115'
-            ? '115 网盘'
-            : targetStorageKey === 'u139'
-              ? '中国移动云盘'
-              : currentStorageMeta.name
+        const storageLabel = currentStorageMeta.name
         const previewPaths = deleteTargets
           .slice(0, 3)
           .map(t => t.path)
@@ -2839,11 +2744,8 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
           deleteProgress && deleteProgress.total > 0
             ? Math.round((deleteProgress.done / deleteProgress.total) * 100)
             : 0
-        const confirmBtnLabel = isCloudRecycle
-          ? deleteTargets.length === 1
-            ? '移入回收站'
-            : `移入回收站 (${deleteTargets.length} 项)`
-          : deleteTargets.length === 1
+        const confirmBtnLabel =
+          deleteTargets.length === 1
             ? dirCount > 0
               ? '确认删除目录'
               : '确认删除'
@@ -2858,12 +2760,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
               <DialogHeader className="flex items-start gap-3">
                 <span
                   aria-hidden="true"
-                  className={cn(
-                    'mt-0.5 h-8 w-8 shrink-0 rounded-full flex items-center justify-center',
-                    isCloudRecycle
-                      ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
-                      : 'bg-[var(--status-err-soft)] text-[var(--status-err)]',
-                  )}
+                  className="mt-0.5 h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-[var(--status-err-soft)] text-[var(--status-err)]"
                 >
                   <AlertTriangle className="h-4 w-4" />
                 </span>
@@ -2872,19 +2769,11 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     {deleteOutcomes ? (
                       '删除任务结果'
                     ) : deleteRunning ? (
-                      isCloudRecycle ? '正在移入回收站…' : '正在永久删除…'
+                      '正在永久删除…'
                     ) : deleteTargets.length === 1 ? (
-                      isCloudRecycle ? (
-                        <>
-                          移入回收站「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
-                        </>
-                      ) : (
-                        <>
-                          永久删除「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
-                        </>
-                      )
-                    ) : isCloudRecycle ? (
-                      `将所选 ${deleteTargets.length} 项移入回收站？`
+                      <>
+                        永久删除「<span className="mp-privacy">{deleteTargets[0].name}</span>」？
+                      </>
                     ) : (
                       `永久删除所选 ${deleteTargets.length} 项？`
                     )}
@@ -2893,14 +2782,10 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                     {deleteOutcomes
                       ? `来自「${storageLabel}」的删除任务已结束，请核对以下逐项结果。`
                       : deleteRunning
-                        ? isCloudRecycle
-                          ? `正在将「${storageLabel}」条目逐项移入回收站，可随时停止剩余任务。`
-                          : `正在从「${storageLabel}」逐项删除，可随时停止剩余任务。`
-                        : isCloudRecycle
-                          ? `将把所选内容从「${storageLabel}」移入网盘回收站（可在网盘回收站恢复）。`
-                          : dirCount > 0
-                            ? `将从「${storageLabel}」永久删除所选内容（含文件夹及子项），无法恢复。`
-                            : `将从「${storageLabel}」直接永久删除所选内容，无法恢复。`}
+                        ? `正在从「${storageLabel}」逐项删除，可随时停止剩余任务。`
+                        : dirCount > 0
+                          ? `将从「${storageLabel}」永久删除所选内容（含文件夹及子项），无法恢复。`
+                          : `将从「${storageLabel}」直接永久删除所选内容，无法恢复。`}
                   </DialogDescription>
                 </div>
               </DialogHeader>
@@ -2976,9 +2861,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                                 )}
                               >
                                 {entry.status === 'ok'
-                                  ? isCloudRecycle
-                                    ? '已移入网盘回收站'
-                                    : '已永久删除'
+                                  ? '已永久删除'
                                   : entry.message || (entry.status === 'fail' ? '删除失败' : '已手动停止')}
                               </div>
                             </div>
@@ -2992,7 +2875,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                         <div className="flex items-start gap-2 rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-3 py-2 text-xs text-[var(--status-warn)]">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                           <span>
-                            所选包含 <strong>{dirCount}</strong> 个文件夹，将连同其全部子项一并{isCloudRecycle ? '移入网盘回收站' : '永久删除'}。
+                            所选包含 <strong>{dirCount}</strong> 个文件夹，将连同其全部子项一并永久删除。
                           </span>
                         </div>
                       )}
@@ -3302,7 +3185,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
         }}
       />
 
-      {/* 通用全功能手动整理弹窗（默认自动按系统目录规则，不硬编码云盘与移动方式） */}
+      {/* 通用全功能手动整理弹窗（默认自动按系统目录规则，不硬编码目标存储方式） */}
       <ReorganizeDialog
         open={transferOpen}
         onOpenChange={setTransferOpen}
@@ -3417,9 +3300,7 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
       {/* 移动目标目录选择弹窗（单元素 storageOptions 锁定当前存储，严禁跨存储选择） */}
       {(() => {
         const moveStorageKey = (moveTargets[0]?.storage || storage || 'local').toLowerCase()
-        const moveStorageLabel =
-          storageOptions.find(s => s.type === moveStorageKey)?.name ||
-          (moveStorageKey === 'u115' ? '115 网盘' : moveStorageKey === 'u139' ? '中国移动云盘' : currentStorageMeta.name)
+        const moveStorageLabel = storageOptions.find(s => s.type === moveStorageKey)?.name || currentStorageMeta.name
         const moveTitle =
           moveTargets.length === 1
             ? privacyMode

@@ -86,9 +86,9 @@ func TestSearchEngineSSEOrderReplaceAndSlimMedia(t *testing.T) {
 	}
 
 	var (
-		appended      []SearchResultItem
-		replaceEvent  *SearchSSEEvent
-		doneCount     int
+		appended     []SearchResultItem
+		replaceEvent *SearchSSEEvent
+		doneCount    int
 	)
 	final := engine.Search(context.Background(), SearchRequest{
 		Keywords:        []string{"Frieren"},

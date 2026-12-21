@@ -19,7 +19,6 @@ const SubscribePage = lazy(() => import('@/features/subscribe/SubscribePage'))
 const DownloadsPage = lazy(() => import('@/features/downloads/DownloadsPage'))
 const FilesPage = lazy(() => import('@/features/files/FilesPage'))
 const HistoryPage = lazy(() => import('@/features/history/HistoryPage'))
-const CloudWorkbenchPage = lazy(() => import('@/features/cloud/CloudWorkbenchPage'))
 const SitesPage = lazy(() => import('@/features/sites/SitesPage'))
 const WorkflowsPage = lazy(() => import('@/features/workflows/WorkflowsPage'))
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'))
@@ -142,7 +141,6 @@ export const routes = [
           { path: 'downloads', element: withSuspense(<DownloadsPage />) },
           { path: 'files', element: withSuspense(<FilesPage />) },
           { path: 'history', element: withSuspense(<HistoryPage />) },
-          { path: 'cloud', element: withSuspense(<CloudWorkbenchPage />) },
           { path: 'sites', element: withSuspense(<SitesPage />) },
           { path: 'workflows', element: withSuspense(<WorkflowsPage />) },
           { path: 'settings', element: withSuspense(<SettingsPage />) },

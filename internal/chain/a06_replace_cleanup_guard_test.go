@@ -16,7 +16,6 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 	ctx := context.Background()
 	tmp := t.TempDir()
 	localRoot := filepath.Join(tmp, "library")
-	strmRoot := filepath.Join(tmp, "strm")
 	rawDir := filepath.Join(tmp, "downloads")
 
 	// 1. 本地标准二级分类：电视剧/国产剧/OldShow (2024)/Season 01/OldShow.S01E01.mkv
@@ -36,14 +35,7 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 	mustWriteFile(t, oldAnimeVideo, "old-anime")
 	mustWriteFile(t, filepath.Join(oldAnimeDir, "tvshow.nfo"), "<tvshow/>")
 
-	// 3. STRM 标准二级分类：电影/华语电影/OldMovie (2024)/OldMovie.strm
-	strmCatDir := filepath.Join(strmRoot, "电影", "华语电影")
-	oldStrmMovieDir := filepath.Join(strmCatDir, "OldMovie (2024)")
-	oldStrm := filepath.Join(oldStrmMovieDir, "OldMovie.strm")
-	mustWriteFile(t, oldStrm, "http://example.com/redirect/old")
-	mustWriteFile(t, filepath.Join(oldStrmMovieDir, "movie.nfo"), "<movie/>")
-
-	// 4. 无二级分类的直接剧集目录：电视剧/DirectShow (2024)/Season 01/DirectShow.S01E01.mkv（剧集目录应被回收，止步「电视剧」）
+	// 3. 无二级分类的直接剧集目录：电视剧/DirectShow (2024)/Season 01/DirectShow.S01E01.mkv（剧集目录应被回收，止步「电视剧」）
 	directShowDir := filepath.Join(localRoot, "电视剧", "DirectShow (2024)")
 	directSeasonDir := filepath.Join(directShowDir, "Season 01")
 	directVideo := filepath.Join(directSeasonDir, "DirectShow - S01E01.mkv")
@@ -53,8 +45,8 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 	mustWriteFile(t, newSrc, "new-video")
 
 	tc := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{LocalRoot: localRoot, StrmRoot: strmRoot},
-		LocalExec: &reorgLocalExec{},
+		Projector: domain.PathProjector{LocalRoot: localRoot},
+		LocalExec: &testCopyLocalExec{},
 	})
 	defer tc.Close()
 
@@ -74,7 +66,6 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 			{Dest: oldLocalVideo, DestStorage: "local"},
 			{Dest: oldAnimeVideo, DestStorage: "local"},
 			{Dest: directVideo, DestStorage: "local"},
-			{StrmPath: oldStrm, DestStorage: "u115"},
 		},
 	})
 	if err != nil || !out.Status {
@@ -82,7 +73,7 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 	}
 
 	// 空影片/季目录均应被回收
-	for _, gone := range []string{oldLocalVideo, oldSeasonDir, oldShowDir, oldAnimeVideo, oldAnimeSeasonDir, oldAnimeDir, directVideo, directSeasonDir, directShowDir, oldStrm, oldStrmMovieDir} {
+	for _, gone := range []string{oldLocalVideo, oldSeasonDir, oldShowDir, oldAnimeVideo, oldAnimeSeasonDir, oldAnimeDir, directVideo, directSeasonDir, directShowDir} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Fatalf("期望旧文件/空影片目录被清理(%s): err=%v", gone, err)
 		}
@@ -94,9 +85,6 @@ func TestA06_CleanupReplacedOldTargetsProtectsCategoryBoundaryDirs(t *testing.T)
 		filepath.Join(localRoot, "电视剧"),
 		stdCatDir,
 		customCatDir,
-		strmRoot,
-		filepath.Join(strmRoot, "电影"),
-		strmCatDir,
 	} {
 		if _, err := os.Stat(keep); err != nil {
 			t.Fatalf("A-06 回归：受保护类型/二级分类边界目录绝不可被误删(%s): %v", keep, err)
@@ -140,7 +128,7 @@ func TestA06_CustomDestRootOldBDMVAndSingleFileBoundarySafety(t *testing.T) {
 
 	tc := NewTransferChain(TransferChainDeps{
 		Projector: domain.PathProjector{LocalRoot: defaultRoot},
-		LocalExec: &reorgLocalExec{},
+		LocalExec: &testCopyLocalExec{},
 	})
 	defer tc.Close()
 
@@ -177,11 +165,7 @@ func TestA06_CustomDestRootOldBDMVAndSingleFileBoundarySafety(t *testing.T) {
 		ctx,
 		task,
 		domain.PathProjector{LocalRoot: defaultRoot},
-		"",
 		filepath.Join(customRoot, "电影", "4K原盘", "NewMovie (2025)", "NewMovie.mkv"),
-		"",
-		"",
-		"",
 	)
 
 	// 自定义 DestRoot 下的旧 BDMV 与旧单文件及其空影片目录应被清理
@@ -207,4 +191,17 @@ func TestA06_CustomDestRootOldBDMVAndSingleFileBoundarySafety(t *testing.T) {
 			t.Fatalf("A-06 回归：受保护目录/自定义 DestRoot/根外文件绝不可被误删(%s): %v", keep, err)
 		}
 	}
+}
+
+type testCopyLocalExec struct{}
+
+func (testCopyLocalExec) TransferLocal(_ context.Context, srcPath, destPath string, _ TransferMode) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(destPath, data, 0o644)
 }

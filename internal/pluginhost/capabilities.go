@@ -127,46 +127,37 @@ type LogSink interface {
 
 // ---------------- 阶段 B：海拉鲁级能力桥窄接口 ----------------
 
-// DirectoryGateway 提供宿主已配置的下载/媒体库/STRM 目录映射（仅路径与存储类型，无凭据）。
+// DirectoryGateway 提供宿主已配置的本地下载/媒体库目录映射（仅路径，无凭据）。
 type DirectoryGateway interface {
 	ListDirectories(ctx context.Context) ([]pluginsdk.DirectoryMapping, error)
 }
 
-// StorageReadRequest 描述宿主代读文件或签发 115 短时 Range 流 URL 的入参。
+// StorageReadRequest 描述宿主代读本地媒体库文件的入参。
 type StorageReadRequest struct {
-	Storage     string // local | u115 | ...
 	Path        string
-	PickCode    string
-	Mode        string // stream | url
 	RangeHeader string
 }
 
-// StorageReadResult 描述读取结果：
-// - 若 Stream != nil，宿主直接流式透传（支持本地 ReadSeekCloser 自动 Range 处理）；
-// - 若 ShortURL != nil，宿主返回 5 分钟短时 Range 流 URL（经 Neo-Warp 转发，不含 115 Cookie）。
+// StorageReadResult 描述本地文件读取结果。
 type StorageReadResult struct {
-	Stream       io.ReadCloser // 若同时实现 io.ReadSeeker，host_bridge 自动用 http.ServeContent 支持 Range
-	Name         string
-	Size         int64
-	ModTime      time.Time
-	ContentType  string
-	StatusCode   int    // 可选：透传远端 Range 206 状态码
-	ContentRange string // 可选：透传远端 Content-Range
-	ShortURL     *pluginsdk.StorageReadURLResponse
+	Stream      io.ReadCloser // 若同时实现 io.ReadSeeker，host_bridge 自动用 http.ServeContent 支持 Range
+	Name        string
+	Size        int64
+	ModTime     time.Time
+	ContentType string
 }
 
 // StorageWriteFileRequest 描述校验通过后的文件写入请求（宿主已完成扩展名白名单、≤20MB 与媒体库根校验）。
 type StorageWriteFileRequest struct {
-	Target    string // library_local | strm_dir | cloud
-	Storage   string // cloud 写入时可选存储 slug（如 u115）
+	Target    string // library_local
 	Path      string // 已规范化的目标绝对路径
 	Size      int64
 	Overwrite bool
 }
 
-// StorageGateway 为插件提供受控的媒体库目录列举、流式 Range 读取、115 短时流与附属文件写回能力。
+// StorageGateway 为插件提供受控的本地媒体库目录列举、流式 Range 读取与附属文件写回能力。
 type StorageGateway interface {
-	ListFiles(ctx context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error)
+	ListFiles(ctx context.Context, dirPath string) ([]pluginsdk.StorageEntry, error)
 	OpenRead(ctx context.Context, req StorageReadRequest) (*StorageReadResult, error)
 	WriteFile(ctx context.Context, req StorageWriteFileRequest, content io.Reader) (*pluginsdk.StorageWriteResponse, error)
 }
@@ -284,15 +275,12 @@ func (a DomainTransferSafetyAdapter) ListSafeTransferredItems(ctx context.Contex
 	out := make([]pluginsdk.TransferSafetyItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, pluginsdk.TransferSafetyItem{
-			TransferID:    it.TransferID,
-			DownloadHash:  it.DownloadHash,
-			SrcPath:       it.SrcPath,
-			DestPath:      it.DestPath,
-			DestStorage:   it.DestStorage,
-			CloudUploaded: it.CloudUploaded,
-			CloudPath:     it.CloudPath,
-			StrmPath:      it.StrmPath,
-			Status:        it.Status,
+			TransferID:   it.TransferID,
+			DownloadHash: it.DownloadHash,
+			SrcPath:      it.SrcPath,
+			DestPath:     it.DestPath,
+			DestStorage:  it.DestStorage,
+			Status:       it.Status,
 		})
 	}
 	return out, nil

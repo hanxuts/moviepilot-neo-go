@@ -9,27 +9,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
 
 func TestManualTransfer_ExcludeWordsAppliesToDirectoryExpandNotExplicitSingleFile(t *testing.T) {
 	ctx := context.Background()
-	c115, closeMock := newMockCloud115ForDirExpand(t)
-	defer closeMock()
-
-	media := &domain.MediaInfo{
-		Title:    "Synthetic Drama",
-		Year:     "2024",
-		Type:     domain.MediaTypeTV,
-		TMDBID:   241535,
-		Category: "日番",
-	}
-	_, database, _, ts, tok := setupReorgE2EEnv(t, media, c115)
-	defer ts.Close()
+	env := newGroup2TestEnv(t)
+	defer env.cleanup()
+	ts := env.ts
+	tok := env.token
 
 	// 1. 验证 API_TOKEN 允许读写 TransferExcludeWords（通过设置接口落库）
-	if err := database.SetConfig(ctx, "TransferExcludeWords", []string{"SpecialPromo", "S01E02"}); err != nil {
+	if err := env.db.SetConfig(ctx, "TransferExcludeWords", []string{"SpecialPromo", "S01E02"}); err != nil {
 		t.Fatalf("写入 TransferExcludeWords 失败: %v", err)
 	}
 
@@ -89,30 +79,13 @@ func TestManualTransfer_ExcludeWordsAppliesToDirectoryExpandNotExplicitSingleFil
 		t.Fatalf("显式点选单文件应返回 1 项，实际=%d", len(singleItems))
 	}
 
-	// 4. 云端 115 目录展开：同样叠加 TransferExcludeWords（mock 中有 S01E01、S01E02、NCOP01，配置屏蔽了 S01E02）
-	_, cloudOut := callManualPreview(map[string]any{
-		"src_storage":    "u115",
-		"target_storage": "u115",
-		"dest_root":      "/media/Anime",
-		"path":           "/MediaVault/电视剧/日番/败犬女主太多了！(2024) {tmdb-241535}",
-		"dry_run":        true,
-	})
-	if cloudOut["success"] != true {
-		t.Fatalf("115 目录展开预览应成功: %+v", cloudOut)
-	}
-	cloudItems := cloudOut["data"].(map[string]any)["items"].([]any)
-	if len(cloudItems) != 1 {
-		t.Fatalf("115 目录展开应过滤 NCOP01 与命中屏蔽词的 S01E02，仅剩 S01E01，实际=%d (%+v)", len(cloudItems), cloudItems)
-	}
-	if src := cloudItems[0].(map[string]any)["src"].(string); !strings.Contains(src, "S01E01") {
-		t.Fatalf("115 目录展开保留项应为 S01E01，实际=%s", src)
-	}
 }
 
 func TestSystemSetting_APITokenAllowsTransferExcludeWords(t *testing.T) {
-	media := &domain.MediaInfo{Title: "Synthetic Film", Year: "2022", Type: domain.MediaTypeMovie, TMDBID: 1001}
-	_, _, _, ts, tok := setupReorgE2EEnv(t, media, nil)
-	defer ts.Close()
+	env := newGroup2TestEnv(t)
+	defer env.cleanup()
+	ts := env.ts
+	tok := env.token
 
 	// 先通过管理员写入，再校验读出
 	body, _ := json.Marshal([]string{"Sample", "Trailer"})

@@ -110,7 +110,7 @@ type TransferGateway interface {
 	Transfer(ctx context.Context, item FileItem) error
 }
 
-// TransferOutcomeGateway 是 TransferGateway 的可选增强接口，返回整理后的实际落盘文件列表（存在 STRM 优先或目标路径），
+// TransferOutcomeGateway 是 TransferGateway 的可选增强接口，返回整理后的实际落盘文件列表（优先返回目标路径），
 // 供下游 ScrapeFileAction 直接刮削整理后的目标路径。
 type TransferOutcomeGateway interface {
 	TransferWithOutcomes(ctx context.Context, item FileItem) ([]FileItem, error)
@@ -190,7 +190,7 @@ func (d *ActionDeps) now() time.Time {
 
 func (d *ActionDeps) allowedMediaExts() map[string]struct{} {
 	exts := []string{
-		".mp4", ".mkv", ".ts", ".iso", ".rmvb", ".avi", ".mov", ".mpeg", ".mpg", ".wmv", ".3gp", ".asf", ".m4v", ".flv", ".m2ts", ".bdmv", ".strm", ".tp", ".f4v",
+		".mp4", ".mkv", ".ts", ".iso", ".rmvb", ".avi", ".mov", ".mpeg", ".mpg", ".wmv", ".3gp", ".asf", ".m4v", ".flv", ".m2ts", ".bdmv", ".tp", ".f4v",
 		".srt", ".ass", ".ssa", ".sup", ".sub", ".vtt",
 		".flac", ".mp3", ".aac", ".m4a", ".wav", ".ogg",
 	}
@@ -2189,9 +2189,9 @@ func (invokePluginAction) Execute(ctx context.Context, req ActionRequest) Action
 
 type noteAction struct{}
 
-func (noteAction) Type() string            { return "NoteAction" }
-func (noteAction) Name() string            { return "备注" }
-func (noteAction) Description() string     { return "给工作流添加备注" }
+func (noteAction) Type() string             { return "NoteAction" }
+func (noteAction) Name() string             { return "备注" }
+func (noteAction) Description() string      { return "给工作流添加备注" }
 func (noteAction) Contract() ActionContract { return ActionContract{} }
 func (noteAction) DefaultData() map[string]any {
 	return map[string]any{}
@@ -2378,9 +2378,9 @@ func (scrapeFileAction) Execute(ctx context.Context, req ActionRequest) ActionRe
 
 type sendEventAction struct{}
 
-func (sendEventAction) Type() string            { return "SendEventAction" }
-func (sendEventAction) Name() string            { return "发送事件" }
-func (sendEventAction) Description() string     { return "发送任务执行事件" }
+func (sendEventAction) Type() string             { return "SendEventAction" }
+func (sendEventAction) Name() string             { return "发送事件" }
+func (sendEventAction) Description() string      { return "发送任务执行事件" }
 func (sendEventAction) Contract() ActionContract { return ActionContract{} }
 func (sendEventAction) DefaultData() map[string]any {
 	return map[string]any{"loop": false, "loop_interval": 0}
@@ -2432,9 +2432,9 @@ func (sendEventAction) Execute(ctx context.Context, req ActionRequest) ActionRes
 
 type sendMessageAction struct{}
 
-func (sendMessageAction) Type() string            { return "SendMessageAction" }
-func (sendMessageAction) Name() string            { return "发送消息" }
-func (sendMessageAction) Description() string     { return "发送任务执行消息" }
+func (sendMessageAction) Type() string             { return "SendMessageAction" }
+func (sendMessageAction) Name() string             { return "发送消息" }
+func (sendMessageAction) Description() string      { return "发送任务执行消息" }
 func (sendMessageAction) Contract() ActionContract { return ActionContract{} }
 func (sendMessageAction) DefaultData() map[string]any {
 	return map[string]any{

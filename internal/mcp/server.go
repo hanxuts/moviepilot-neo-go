@@ -3,8 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,18 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 )
-
-// cloudDeleteConfirmTTL 为受控云盘删除二阶段确认令牌有效期（120 秒一次性消费）。
-const cloudDeleteConfirmTTL = 120 * time.Second
-
-type pendingCloudDeleteToken struct {
-	subject   string
-	storage   string
-	fileID    string
-	path      string
-	isDir     bool
-	expiresAt time.Time
-}
 
 // Server 是完整的 MCP 2.0 Streamable HTTP 服务端，实现 http.Handler 供 L4 internal/api 挂载至 /api/v1/mcp。
 type Server struct {
@@ -47,12 +33,9 @@ type Server struct {
 	notifySubs       map[chan string]struct{}
 	notifyHooks      []func(payload string)
 	toolsListVersion atomic.Uint64
-
-	deleteTokenMu sync.Mutex
-	deleteTokens  map[string]*pendingCloudDeleteToken
 }
 
-// NewServer 构建 MCP 2.0 Streamable HTTP 服务实例，自动注册全部 26 内建工具、动态插件工具、4 资源与 3 提示词。
+// NewServer 构建 MCP 2.0 Streamable HTTP 服务实例，自动注册全部内建工具、动态插件工具、4 资源与 3 提示词。
 func NewServer(auth *Authenticator, backend *Backend) *Server {
 	if backend == nil {
 		backend = &Backend{}
@@ -61,10 +44,9 @@ func NewServer(auth *Authenticator, backend *Backend) *Server {
 		auth = NewAuthenticator(AuthConfig{Superuser: backend.superuser()})
 	}
 	s := &Server{
-		auth:         auth,
-		backend:      backend,
-		notifySubs:   make(map[chan string]struct{}),
-		deleteTokens: make(map[string]*pendingCloudDeleteToken),
+		auth:       auth,
+		backend:    backend,
+		notifySubs: make(map[chan string]struct{}),
 	}
 	s.registerAllTools()
 	s.registerAllResourcesAndPrompts()
@@ -76,102 +58,6 @@ func (s *Server) now() time.Time {
 		return s.backend.Clock()
 	}
 	return time.Now()
-}
-
-func principalDeleteBinding(principal *Principal) string {
-	if principal == nil {
-		return ""
-	}
-	// 个人密钥严格绑定 KeyID，全局 API_TOKEN 绑定认证类型与超管身份，避免不同令牌互相复用确认码
-	if strings.TrimSpace(principal.KeyID) != "" {
-		return "key:" + strings.TrimSpace(principal.KeyID)
-	}
-	return principal.AuthType + ":" + strings.TrimSpace(principal.Username)
-}
-
-func (s *Server) issueCloudDeleteToken(principal *Principal, preview *CloudDeletePreview) (string, time.Time, error) {
-	if preview == nil {
-		return "", time.Time{}, errors.New("缺少删除预览目标")
-	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", time.Time{}, err
-	}
-	token := "mpcd_" + hex.EncodeToString(buf)
-	now := s.now().UTC()
-	expiresAt := now.Add(cloudDeleteConfirmTTL)
-
-	s.deleteTokenMu.Lock()
-	defer s.deleteTokenMu.Unlock()
-	if s.deleteTokens == nil {
-		s.deleteTokens = make(map[string]*pendingCloudDeleteToken)
-	}
-	// 顺带清理过期令牌，控制内存有界
-	for k, v := range s.deleteTokens {
-		if v == nil || !v.expiresAt.After(now) {
-			delete(s.deleteTokens, k)
-		}
-	}
-	if len(s.deleteTokens) >= 256 {
-		var oldestKey string
-		var oldestExp time.Time
-		for k, v := range s.deleteTokens {
-			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-				oldestKey = k
-				oldestExp = v.expiresAt
-			}
-		}
-		if oldestKey != "" {
-			delete(s.deleteTokens, oldestKey)
-		}
-	}
-	s.deleteTokens[token] = &pendingCloudDeleteToken{
-		subject:   principalDeleteBinding(principal),
-		storage:   strings.ToLower(strings.TrimSpace(preview.Storage)),
-		fileID:    strings.TrimSpace(preview.FileID),
-		path:      normalizeCloudGuardPath(preview.Path),
-		isDir:     preview.IsDir,
-		expiresAt: expiresAt,
-	}
-	return token, expiresAt, nil
-}
-
-func (s *Server) consumeCloudDeleteToken(principal *Principal, token, storage, fileID, reqPath string, allowDir bool) (*pendingCloudDeleteToken, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return nil, invalidArg("执行真实删除（dry_run=false）必须提供有效的 confirm_token，请先执行 dry_run=true 获取确认令牌")
-	}
-	now := s.now().UTC()
-	s.deleteTokenMu.Lock()
-	defer s.deleteTokenMu.Unlock()
-	rec, ok := s.deleteTokens[token]
-	if !ok || rec == nil {
-		return nil, invalidArg("confirm_token 无效或已失效，请重新执行 dry_run=true 预览获取新令牌")
-	}
-	if !rec.expiresAt.After(now) {
-		delete(s.deleteTokens, token)
-		return nil, invalidArg("confirm_token 已过期（有效期 120 秒），请重新执行 dry_run=true 获取新令牌")
-	}
-	if rec.subject != principalDeleteBinding(principal) {
-		return nil, permissionDenied("confirm_token 与当前 MCP 密钥主体不匹配，拒绝跨主体使用")
-	}
-	wantStorage := strings.ToLower(strings.TrimSpace(storage))
-	if wantStorage != "" && rec.storage != wantStorage {
-		return nil, invalidArg("confirm_token 绑定的存储 (%s) 与当前请求 (%s) 不一致", rec.storage, wantStorage)
-	}
-	if strings.TrimSpace(fileID) == "" || rec.fileID != strings.TrimSpace(fileID) {
-		return nil, invalidArg("confirm_token 绑定的 fileid 与当前请求不精确匹配，已拒绝删除")
-	}
-	if strings.TrimSpace(reqPath) != "" && normalizeCloudGuardPath(reqPath) != rec.path {
-		return nil, invalidArg("confirm_token 绑定的路径与当前请求不一致，已拒绝删除")
-	}
-	if rec.isDir && !allowDir {
-		return nil, invalidArg("目标为目录，默认禁止删除目录；如需删除请显式传入 allow_dir=true")
-	}
-	// 一次性原子消费，立即作废防止重放
-	delete(s.deleteTokens, token)
-	cp := *rec
-	return &cp, nil
 }
 
 // SubscribeNotifications 订阅 MCP 服务端推送的 JSON-RPC 2.0 通知帧（如 notifications/tools/list_changed）。
@@ -508,7 +394,7 @@ func (s *Server) handleInitialize(params map[string]any) (map[string]any, error)
 			"version":     s.backend.version(),
 			"description": "MoviePilot Neo MCP Server - 影视识别、搜索、订阅、下载、整理与诊断工具",
 		},
-		"instructions": "MoviePilot Neo MCP 服务器，提供媒体搜索/识别/入库检查、站源检索、订阅全生命周期（含综艺衍生内容）、下载管理、115/139 云盘离线与受控文件管理、重命名预览与整理历史、站点/工作流及结构化日志排查能力。",
+		"instructions": "MoviePilot Neo MCP 服务器，提供媒体搜索/识别/入库检查、站源检索、订阅全生命周期（含综艺衍生内容）、下载管理、重命名预览与整理历史、站点/工作流及结构化日志排查能力。",
 	}, nil
 }
 

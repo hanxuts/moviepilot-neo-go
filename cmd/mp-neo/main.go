@@ -1,6 +1,6 @@
 // Command mp-neo 是 MoviePilot-Neo-Go 的单静态二进制主入口，
 // 负责引导配置收敛、数据库双池初始化与存量自动备份、NeoLog v2、全量 L1~L4 业务引擎总装配、
-// 独立端口 Neo-Warp 302 反代与 6 步确定性 SIGTERM 优雅停机/在线原地重启。
+// 6 步确定性 SIGTERM 优雅停机与在线原地重启。
 package main
 
 import (

@@ -390,21 +390,21 @@ func cloneTMDBDetailResult(src *TMDBDetailResult) *TMDBDetailResult {
 		return nil
 	}
 	cp := &TMDBDetailResult{
-		Media:           cloneMediaInfo(src.Media),
-		originalJSON: src.originalJSON,
-		Directors:       append([]string(nil), src.Directors...),
-		DirectorsInfo:   append([]TMDBActor(nil), src.DirectorsInfo...),
-		Writers:         append([]string(nil), src.Writers...),
-		Cast:            append([]string(nil), src.Cast...),
-		Actors:          append([]TMDBActor(nil), src.Actors...),
-		Certification:   src.Certification,
-		Posters:         append([]TMDBImageAsset(nil), src.Posters...),
-		Backdrops:       append([]TMDBImageAsset(nil), src.Backdrops...),
-		Logos:           append([]TMDBImageAsset(nil), src.Logos...),
-		LogoPath:        src.LogoPath,
-		ThumbPath:       src.ThumbPath,
-		EpisodeGroups:   append([]TMDBEpisodeGroup(nil), src.EpisodeGroups...),
-		Calendar:        cloneEpisodeAirInfos(src.Calendar),
+		Media:         cloneMediaInfo(src.Media),
+		originalJSON:  src.originalJSON,
+		Directors:     append([]string(nil), src.Directors...),
+		DirectorsInfo: append([]TMDBActor(nil), src.DirectorsInfo...),
+		Writers:       append([]string(nil), src.Writers...),
+		Cast:          append([]string(nil), src.Cast...),
+		Actors:        append([]TMDBActor(nil), src.Actors...),
+		Certification: src.Certification,
+		Posters:       append([]TMDBImageAsset(nil), src.Posters...),
+		Backdrops:     append([]TMDBImageAsset(nil), src.Backdrops...),
+		Logos:         append([]TMDBImageAsset(nil), src.Logos...),
+		LogoPath:      src.LogoPath,
+		ThumbPath:     src.ThumbPath,
+		EpisodeGroups: append([]TMDBEpisodeGroup(nil), src.EpisodeGroups...),
+		Calendar:      cloneEpisodeAirInfos(src.Calendar),
 	}
 	if src.Recommendations != nil {
 		cp.Recommendations = make([]DiscoverItem, len(src.Recommendations))
@@ -429,8 +429,8 @@ func cloneTMDBDetailResultLite(src *TMDBDetailResult) *TMDBDetailResult {
 	media := cloneMediaInfo(src.Media)
 	pruneHeavyMediaExtra(media.Extra)
 	cp := &TMDBDetailResult{
-		Media:    media,
-		Calendar: cloneEpisodeAirInfos(src.Calendar),
+		Media:        media,
+		Calendar:     cloneEpisodeAirInfos(src.Calendar),
 		originalJSON: src.originalJSON,
 	}
 	if len(src.PartialErrors) > 0 {

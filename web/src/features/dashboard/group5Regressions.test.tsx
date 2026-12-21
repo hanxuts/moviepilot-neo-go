@@ -66,13 +66,10 @@ describe('Group 5 前端回归测试（BUG-263 / BUG-270）', () => {
       }
       if (url === 'dashboard/storage') return Promise.resolve({ total_storage: 1000, used_storage: 400 })
       if (url === 'dashboard/statistic') return Promise.resolve({ movie_count: 1, tv_count: 2, user_count: 1 })
-      if (url === 'storage/usage/u115') return Promise.resolve({ configured: false })
-      if (url === 'cloud/guard') return Promise.resolve({ state: 'healthy' })
       if (url === 'subscribe/') return Promise.resolve([])
       if (url === 'subscribe/calendar') return Promise.resolve([])
       if (url === 'download/') return Promise.resolve([])
       if (url === 'site/statistic') return Promise.resolve([])
-      if (url === 'mediaproxy/metrics') return Promise.resolve({ enabled: false })
       if (url === 'history/transfer') return Promise.resolve({ list: [] })
       return Promise.resolve([])
     }) as any)

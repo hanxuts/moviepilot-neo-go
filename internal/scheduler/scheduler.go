@@ -133,16 +133,16 @@ type JobProgress struct {
 
 // JobInfo 表示面向前端/API 的定时任务列表条目。
 type JobInfo struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Provider    string       `json:"provider"`
-	Status      string       `json:"status"` // 正在运行 | 等待
-	Enabled     bool         `json:"enabled"`
-	NextRun     string       `json:"next_run,omitempty"`
-	NextRunAt   *time.Time   `json:"next_run_at,omitempty"`
-	Trigger     string       `json:"trigger,omitempty"`
-	LogScope    string       `json:"log_scope,omitempty"`
-	Progress    *JobProgress `json:"progress_detail,omitempty"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Provider  string       `json:"provider"`
+	Status    string       `json:"status"` // 正在运行 | 等待
+	Enabled   bool         `json:"enabled"`
+	NextRun   string       `json:"next_run,omitempty"`
+	NextRunAt *time.Time   `json:"next_run_at,omitempty"`
+	Trigger   string       `json:"trigger,omitempty"`
+	LogScope  string       `json:"log_scope,omitempty"`
+	Progress  *JobProgress `json:"progress_detail,omitempty"`
 }
 
 // RunResult 描述单次任务执行的返回结果。

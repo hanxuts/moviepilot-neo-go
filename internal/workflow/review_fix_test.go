@@ -13,9 +13,11 @@ type contractInputMutatorAction struct {
 	tag      string
 }
 
-func (a *contractInputMutatorAction) Type() string        { return a.typeName }
-func (a *contractInputMutatorAction) Name() string        { return a.tag }
-func (a *contractInputMutatorAction) Description() string { return "mutates contract-injected torrents and medias concurrently" }
+func (a *contractInputMutatorAction) Type() string { return a.typeName }
+func (a *contractInputMutatorAction) Name() string { return a.tag }
+func (a *contractInputMutatorAction) Description() string {
+	return "mutates contract-injected torrents and medias concurrently"
+}
 func (a *contractInputMutatorAction) Contract() workflow.ActionContract {
 	return workflow.ActionContract{
 		Inputs: []workflow.ContractField{

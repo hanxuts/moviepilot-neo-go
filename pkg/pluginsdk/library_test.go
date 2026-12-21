@@ -89,15 +89,13 @@ func TestHostClientLibraryLiteMethods(t *testing.T) {
 			Items: []LibraryTargetItem{
 				{
 					FileID:     "file:0123456789abcdef",
-					Storage:    "u115",
-					Path:       "/cloud/tv/Show/Season 01/S01E02.mkv",
-					PickCode:   "pc_demo_123",
+					Storage:    "local",
+					Path:       "/media/tv/Show/Season 01/S01E02.mkv",
 					FileName:   "S01E02.mkv",
 					Size:       102400,
 					Season:     &seasonOne,
 					Episode:    &epTwo,
 					TransferID: 42,
-					IsSTRM:     false,
 					UpdatedAt:  "2026-12-10 12:00:00",
 				},
 			},
@@ -168,7 +166,7 @@ func TestHostClientLibraryLiteMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListLibraryTargets 失败: %v", err)
 	}
-	if targets.Total != 1 || len(targets.Items) != 1 || targets.Items[0].PickCode != "pc_demo_123" || *targets.Items[0].Episode != 2 {
+	if targets.Total != 1 || len(targets.Items) != 1 || targets.Items[0].FileID != "file:0123456789abcdef" || targets.Items[0].Storage != "local" || *targets.Items[0].Episode != 2 {
 		t.Fatalf("ListLibraryTargets 返回异常: %+v", targets)
 	}
 

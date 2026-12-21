@@ -282,9 +282,9 @@ func TestPostSeasonYear_NonASCIILatinTitlesAndOshiNoKoAndPokemon(t *testing.T) {
 
 	// 3. An Observation Log of My Fiancée ... S01 2026 -> #288590
 	b3, err := agg.resolveBestTMDBCandidate(context.Background(), ScrapeQuery{
-		Title: "An Observation Log Of My Fiancée Who Calls Herself A Villainess",
+		Title:  "An Observation Log Of My Fiancée Who Calls Herself A Villainess",
 		ENName: "An Observation Log Of My Fiancée Who Calls Herself A Villainess",
-		Year: "2026", Season: 1, MediaType: domain.MediaTypeTV, RecognizeMode: true,
+		Year:   "2026", Season: 1, MediaType: domain.MediaTypeTV, RecognizeMode: true,
 	})
 	if err != nil || b3 == nil || b3.TMDBID != 288590 {
 		t.Fatalf("含重音字母 é 标题期望命中 #288590，实际=%+v err=%v", b3, err)
@@ -696,13 +696,13 @@ func TestPostSeasonYear_SequelSeasonStructuralDisambiguation(t *testing.T) {
 func TestPostSeasonYear_CrossYearLongAnimeAndSequelRetention(t *testing.T) {
 	// 验证跨年长番（S01E56 2026 / S01E1180 2026）与标准续季（Aoashi S02 2026 / ReZero S04 2026 / Fights Break Sphere S05 2022）持续稳健得分
 	cases := []struct {
-		name      string
-		item      DiscoverItem
-		kw        string
-		wantYear  int
-		season    int
-		episode   int
-		minTotal  float64
+		name     string
+		item     DiscoverItem
+		kw       string
+		wantYear int
+		season   int
+		episode  int
+		minTotal float64
 	}{
 		{
 			name:     "Aoashi S02E11 2026 -> 首播 2022",

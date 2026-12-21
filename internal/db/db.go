@@ -553,10 +553,10 @@ var rebindSQLKeywords = map[string]struct{}{
 	"FETCH": {}, "FILTER": {}, "FIRST": {}, "FOLLOWING": {}, "FOR": {}, "FROM": {}, "FULL": {},
 	"GLOB": {}, "GROUP": {}, "GROUPS": {},
 	"HAVING": {},
-	"ILIKE": {}, "IN": {}, "INNER": {}, "INSERT": {}, "INTERSECT": {}, "INTERVAL": {}, "INTO": {}, "IS": {},
+	"ILIKE":  {}, "IN": {}, "INNER": {}, "INSERT": {}, "INTERSECT": {}, "INTERVAL": {}, "INTO": {}, "IS": {},
 	"JOIN": {},
 	"LEFT": {}, "LIKE": {}, "LIMIT": {},
-	"MATCH": {},
+	"MATCH":   {},
 	"NATURAL": {}, "NEXT": {}, "NOT": {},
 	"OF": {}, "OFFSET": {}, "ON": {}, "ONLY": {}, "OR": {}, "ORDER": {}, "OUTER": {}, "OVER": {},
 	"PARTITION": {}, "PRECEDING": {},
@@ -565,7 +565,7 @@ var rebindSQLKeywords = map[string]struct{}{
 	"THEN": {}, "TIME": {}, "TO": {}, "TOP": {},
 	"UNION": {}, "UPDATE": {}, "USING": {},
 	"VALUES": {},
-	"WHEN": {}, "WHERE": {}, "WINDOW": {}, "WITH": {}, "WITHIN": {},
+	"WHEN":   {}, "WHERE": {}, "WINDOW": {}, "WITH": {}, "WITHIN": {},
 	"ZONE": {},
 }
 

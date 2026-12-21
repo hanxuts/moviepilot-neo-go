@@ -1071,113 +1071,71 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 	}))
 
 	mux.HandleFunc("/host/v1/storage/list", withAuth(pluginsdk.PermStorageRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
-		storage := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("storage")))
-		if storage == "" {
-			storage = "local"
-		}
 		reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
 		if err := rejectUnsafePath(reqPath); err != nil {
 			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
 		}
-
-		if storage == "local" {
-			roots, err := m.collectAllowedRoots(r.Context(), "")
-			if err != nil {
-				writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			realPath, err := validatePathInAllowedRoots(reqPath, roots, true)
-			if err != nil {
-				writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			if m.caps.Storage != nil {
-				entries, sErr := m.caps.Storage.ListFiles(r.Context(), storage, realPath)
-				if sErr != nil {
-					writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sErr.Error()})
-					return
-				}
-				writeBridgeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-				return
-			}
-			entries, lErr := listLocalDirectorySafe(realPath)
-			if lErr != nil {
-				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: lErr.Error()})
+		roots, err := m.collectAllowedRoots(r.Context(), "")
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		realPath, err := validatePathInAllowedRoots(reqPath, roots, true)
+		if err != nil {
+			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if m.caps.Storage != nil {
+			entries, sErr := m.caps.Storage.ListFiles(r.Context(), realPath)
+			if sErr != nil {
+				writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sErr.Error()})
 				return
 			}
 			writeBridgeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 			return
 		}
-
-		if m.caps.Storage == nil {
-			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "存储网关未配置"})
-			return
-		}
-		entries, err := m.caps.Storage.ListFiles(r.Context(), storage, reqPath)
-		if err != nil {
-			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+		entries, lErr := listLocalDirectorySafe(realPath)
+		if lErr != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: lErr.Error()})
 			return
 		}
 		writeBridgeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 	}))
 
 	mux.HandleFunc("/host/v1/storage/read", withAuth(pluginsdk.PermStorageRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
-		storage := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("storage")))
-		if storage == "" {
-			storage = "local"
-		}
 		reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
-		pickCode := strings.TrimSpace(r.URL.Query().Get("pick_code"))
-		mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-		if mode == "" {
-			mode = "stream"
+		if err := rejectUnsafePath(reqPath); err != nil {
+			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
 		}
-		if reqPath != "" {
-			if err := rejectUnsafePath(reqPath); err != nil {
-				writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
-				return
-			}
+		roots, err := m.collectAllowedRoots(r.Context(), "")
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
 		}
-
-		if storage == "local" {
-			roots, err := m.collectAllowedRoots(r.Context(), "")
-			if err != nil {
-				writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			realPath, err := validatePathInAllowedRoots(reqPath, roots, true)
-			if err != nil {
-				writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
-				return
-			}
-			if m.caps.Storage == nil {
-				f, oErr := os.Open(realPath)
-				if oErr != nil {
-					writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: oErr.Error()})
-					return
-				}
-				defer f.Close()
-				st, sErr := f.Stat()
-				if sErr != nil || st.IsDir() {
-					writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "目标不是普通文件"})
-					return
-				}
-				http.ServeContent(w, r, st.Name(), st.ModTime(), f)
-				return
-			}
-			reqPath = realPath
+		realPath, err := validatePathInAllowedRoots(reqPath, roots, true)
+		if err != nil {
+			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
 		}
-
 		if m.caps.Storage == nil {
-			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "存储网关未配置"})
+			f, oErr := os.Open(realPath)
+			if oErr != nil {
+				writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: oErr.Error()})
+				return
+			}
+			defer f.Close()
+			st, sErr := f.Stat()
+			if sErr != nil || st.IsDir() {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "目标不是普通文件"})
+				return
+			}
+			http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 			return
 		}
 		res, err := m.caps.Storage.OpenRead(r.Context(), StorageReadRequest{
-			Storage:     storage,
-			Path:        reqPath,
-			PickCode:    pickCode,
-			Mode:        mode,
+			Path:        realPath,
 			RangeHeader: r.Header.Get("Range"),
 		})
 		if err != nil {
@@ -1186,10 +1144,6 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 		}
 		if res == nil {
 			writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "未找到目标文件"})
-			return
-		}
-		if res.ShortURL != nil {
-			writeBridgeJSON(w, http.StatusOK, res.ShortURL)
 			return
 		}
 		if res.Stream == nil {
@@ -1204,7 +1158,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			}
 			name := res.Name
 			if name == "" {
-				name = filepath.Base(reqPath)
+				name = filepath.Base(realPath)
 			}
 			if res.ContentType != "" {
 				w.Header().Set("Content-Type", res.ContentType)
@@ -1217,17 +1171,10 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 		} else {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
-		if res.ContentRange != "" {
-			w.Header().Set("Content-Range", res.ContentRange)
-		}
 		if res.Size > 0 {
 			w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 		}
-		code := res.StatusCode
-		if code == 0 {
-			code = http.StatusOK
-		}
-		w.WriteHeader(code)
+		w.WriteHeader(http.StatusOK)
 		_, _ = io.Copy(w, res.Stream)
 	}))
 
@@ -1236,7 +1183,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
 			return
 		}
-		target, storage, destPath, overwrite, data, statusCode, err := parseStorageWritePayload(r)
+		target, destPath, overwrite, data, statusCode, err := parseStorageWritePayload(r)
 		if err != nil {
 			writeBridgeJSON(w, statusCode, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
@@ -1249,11 +1196,9 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 
-		// 安全约束 1：target 必须显式取值 library_local / strm_dir / cloud
-		switch target {
-		case pluginsdk.StorageWriteTargetLibraryLocal, pluginsdk.StorageWriteTargetStrmDir, pluginsdk.StorageWriteTargetCloud:
-		default:
-			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "target 仅允许 library_local、strm_dir 或 cloud"})
+		// 安全约束 1：target 仅允许 library_local
+		if target != pluginsdk.StorageWriteTargetLibraryLocal {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "target 仅允许 library_local"})
 			return
 		}
 
@@ -1277,25 +1222,20 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 
-		// 安全约束 4：本地与 STRM 目录必须在已配置媒体库根目录之内（防符号链接逃逸）
-		cleanTargetPath := destPath
-		if target == pluginsdk.StorageWriteTargetLibraryLocal || target == pluginsdk.StorageWriteTargetStrmDir {
-			roots, rErr := m.collectAllowedRoots(r.Context(), target)
-			if rErr != nil {
-				writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: rErr.Error()})
-				return
-			}
-			validated, vErr := validatePathInAllowedRoots(destPath, roots, false)
-			if vErr != nil {
-				writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: vErr.Error()})
-				return
-			}
-			cleanTargetPath = validated
+		// 安全约束 4：本地目标必须在已配置媒体库根目录之内（防符号链接逃逸）
+		roots, rErr := m.collectAllowedRoots(r.Context(), target)
+		if rErr != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: rErr.Error()})
+			return
+		}
+		cleanTargetPath, vErr := validatePathInAllowedRoots(destPath, roots, false)
+		if vErr != nil {
+			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: vErr.Error()})
+			return
 		}
 
 		writeReq := StorageWriteFileRequest{
 			Target:    target,
-			Storage:   storage,
 			Path:      cleanTargetPath,
 			Size:      int64(len(data)),
 			Overwrite: overwrite,
@@ -1311,11 +1251,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 
-		// 未注入自定义 StorageGateway 时：cloud 不可用，library_local/strm_dir 由宿主直接安全原子写入
-		if target == pluginsdk.StorageWriteTargetCloud {
-			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "云端存储写入网关未配置"})
-			return
-		}
+		// 未注入自定义 StorageGateway 时由宿主直接安全原子写入本地媒体库
 		if !overwrite {
 			if _, statErr := os.Stat(cleanTargetPath); statErr == nil {
 				writeBridgeJSON(w, http.StatusConflict, pluginsdk.APIResponse{Success: false, Message: "目标文件已存在且未开启 overwrite"})
@@ -1457,7 +1393,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 	mux.HandleFunc("/host/v1/metadata/options", withAuth(pluginsdk.PermConfigRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
 		if m.caps.MetadataOptions == nil {
 			writeBridgeJSON(w, http.StatusOK, pluginsdk.MetadataOptionsResponse{
-				TargetStorages: []string{"local", "u115", "u139"},
+				TargetStorages: []string{"local"},
 			})
 			return
 		}
@@ -1950,7 +1886,7 @@ func (m *Manager) listConfiguredDirectories(ctx context.Context) ([]pluginsdk.Di
 	return dirs, nil
 }
 
-// collectAllowedRoots 按用途收集宿主已配置的本地根目录白名单（target="" 表示所有本地可读目录；library_local/strm_dir 严格限定对应根）。
+// collectAllowedRoots 按用途收集宿主已配置的本地根目录白名单（target="" 表示所有本地可读目录；library_local 严格限定媒体库根）。
 func (m *Manager) collectAllowedRoots(ctx context.Context, target string) ([]string, error) {
 	dirs, err := m.listConfiguredDirectories(ctx)
 	if err != nil {
@@ -1976,19 +1912,10 @@ func (m *Manager) collectAllowedRoots(ctx context.Context, target string) ([]str
 	for _, d := range dirs {
 		switch target {
 		case pluginsdk.StorageWriteTargetLibraryLocal:
-			if d.LibraryStorage == "" || strings.EqualFold(d.LibraryStorage, "local") {
-				addRoot(d.LibraryPath)
-			}
-		case pluginsdk.StorageWriteTargetStrmDir:
-			addRoot(d.StrmPath)
+			addRoot(d.LibraryPath)
 		default:
-			if d.Storage == "" || strings.EqualFold(d.Storage, "local") {
-				addRoot(d.DownloadPath)
-			}
-			if d.LibraryStorage == "" || strings.EqualFold(d.LibraryStorage, "local") {
-				addRoot(d.LibraryPath)
-			}
-			addRoot(d.StrmPath)
+			addRoot(d.DownloadPath)
+			addRoot(d.LibraryPath)
 		}
 	}
 	return roots, nil
@@ -2086,23 +2013,22 @@ func listLocalDirectorySafe(dirPath string) ([]pluginsdk.StorageEntry, error) {
 			IsDir:   e.IsDir(),
 			Size:    info.Size(),
 			ModTime: info.ModTime().Unix(),
-			Storage: "local",
 		})
 	}
 	return out, nil
 }
 
-func parseStorageWritePayload(r *http.Request) (target, storage, destPath string, overwrite bool, data []byte, statusCode int, err error) {
+func parseStorageWritePayload(r *http.Request) (target, destPath string, overwrite bool, data []byte, statusCode int, err error) {
 	ct := r.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(ct)
 	if strings.EqualFold(mediaType, "multipart/form-data") {
 		if r.ContentLength > MaxStorageWriteBytes+(1<<20) {
-			return "", "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("上传文件超过 20 MB 上限")
+			return "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("上传文件超过 20 MB 上限")
 		}
 		r.Body = http.MaxBytesReader(nil, r.Body, MaxStorageWriteBytes+(1<<20))
 		mr, mErr := r.MultipartReader()
 		if mErr != nil {
-			return "", "", "", false, nil, http.StatusBadRequest, mErr
+			return "", "", false, nil, http.StatusBadRequest, mErr
 		}
 		var fileData []byte
 		hasFile := false
@@ -2114,17 +2040,14 @@ func parseStorageWritePayload(r *http.Request) (target, storage, destPath string
 			if pErr != nil {
 				var maxErr *http.MaxBytesError
 				if errors.As(pErr, &maxErr) {
-					return "", "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("上传文件超过 20 MB 上限")
+					return "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("上传文件超过 20 MB 上限")
 				}
-				return "", "", "", false, nil, http.StatusBadRequest, pErr
+				return "", "", false, nil, http.StatusBadRequest, pErr
 			}
 			switch part.FormName() {
 			case "target":
 				b, _ := io.ReadAll(io.LimitReader(part, 128))
 				target = strings.ToLower(strings.TrimSpace(string(b)))
-			case "storage":
-				b, _ := io.ReadAll(io.LimitReader(part, 128))
-				storage = strings.ToLower(strings.TrimSpace(string(b)))
 			case "path":
 				b, _ := io.ReadAll(io.LimitReader(part, 8192))
 				destPath = strings.TrimSpace(string(b))
@@ -2138,38 +2061,36 @@ func parseStorageWritePayload(r *http.Request) (target, storage, destPath string
 				if rErr != nil {
 					var maxErr *http.MaxBytesError
 					if errors.As(rErr, &maxErr) {
-						return "", "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
+						return "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
 					}
-					return "", "", "", false, nil, http.StatusBadRequest, rErr
+					return "", "", false, nil, http.StatusBadRequest, rErr
 				}
 				if int64(len(raw)) > MaxStorageWriteBytes {
-					return "", "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
+					return "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
 				}
 				fileData = raw
 			}
 			_ = part.Close()
 		}
 		if !hasFile {
-			return "", "", "", false, nil, http.StatusBadRequest, errors.New("缺少 multipart 文件字段 file")
+			return "", "", false, nil, http.StatusBadRequest, errors.New("缺少 multipart 文件字段 file")
 		}
-		return target, storage, destPath, overwrite, fileData, http.StatusOK, nil
+		return target, destPath, overwrite, fileData, http.StatusOK, nil
 	}
 
-	// JSON 模式：base64 膨胀约 4/3，超过上限立即返回 413 避免慢解码
 	const maxJSONBytes = (MaxStorageWriteBytes*4)/3 + (256 << 10)
 	if r.ContentLength > maxJSONBytes {
-		return "", "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
+		return "", "", false, nil, http.StatusRequestEntityTooLarge, errors.New("写入文件超过 20 MB 上限")
 	}
 	var req pluginsdk.StorageWriteRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxJSONBytes+1)).Decode(&req); err != nil {
-		return "", "", "", false, nil, http.StatusBadRequest, err
+		return "", "", false, nil, http.StatusBadRequest, err
 	}
 	raw, dErr := base64.StdEncoding.DecodeString(req.ContentBase64)
 	if dErr != nil {
-		return "", "", "", false, nil, http.StatusBadRequest, fmt.Errorf("content_base64 解码失败: %w", dErr)
+		return "", "", false, nil, http.StatusBadRequest, fmt.Errorf("content_base64 解码失败: %w", dErr)
 	}
 	return strings.ToLower(strings.TrimSpace(req.Target)),
-		strings.ToLower(strings.TrimSpace(req.Storage)),
 		strings.TrimSpace(req.Path),
 		req.Overwrite,
 		raw,
@@ -2496,10 +2417,6 @@ func (m *Manager) loadFilteredSafetyItems(ctx context.Context) ([]pluginsdk.Tran
 	safe := make([]pluginsdk.TransferSafetyItem, 0, len(rawItems))
 	for _, it := range rawItems {
 		if !it.Status {
-			continue
-		}
-		ds := strings.ToLower(strings.TrimSpace(it.DestStorage))
-		if ds != "u115" && ds != "u139" && !it.CloudUploaded {
 			continue
 		}
 		safe = append(safe, it)

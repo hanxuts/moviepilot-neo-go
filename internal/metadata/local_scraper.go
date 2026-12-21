@@ -314,13 +314,13 @@ type scrapeNFOEpisode struct {
 }
 
 var (
-	reSeasonFolder     = regexp.MustCompile(`(?i)^(season\s*(\d+)|specials|第\s*(\d+)\s*季)$`)
-	reFallbackSERange  = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4})|E(\d{1,4}))`)
-	reFallbackSE       = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,4})`)
-	reFallbackEp       = regexp.MustCompile(`(?i)(?:^|[\s._\-\[])(?:EP?|第)(\d{1,4})(?:[\s._\-\]集]|$)`)
+	reSeasonFolder    = regexp.MustCompile(`(?i)^(season\s*(\d+)|specials|第\s*(\d+)\s*季)$`)
+	reFallbackSERange = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4})|E(\d{1,4}))`)
+	reFallbackSE      = regexp.MustCompile(`(?i)S(\d{1,2})\s*E(\d{1,4})`)
+	reFallbackEp      = regexp.MustCompile(`(?i)(?:^|[\s._\-\[])(?:EP?|第)(\d{1,4})(?:[\s._\-\]集]|$)`)
 )
 
-// ScrapeLocalMedia 对已落盘的本地视频、STRM 或原盘目录执行 NFO 与封面图片刮削。
+// ScrapeLocalMedia 对已落盘的本地视频或原盘目录执行 NFO 与封面图片刮削。
 // 剧集场景下即使剧集根目录已存在旧 tvshow.nfo / poster.jpg，仍会独立检查并补齐当前新入库单集的 .nfo 与 -thumb.jpg。
 func (s *LocalScraper) ScrapeLocalMedia(ctx context.Context, req LocalScrapeRequest) (*LocalScrapeReport, error) {
 	report := &LocalScrapeReport{}

@@ -36,14 +36,12 @@ import { clearSiteFaviconCache } from '@/features/sites/siteHelpers'
 import PluginsPage from '@/features/plugins/PluginsPage'
 import FilesPage from '@/features/files/FilesPage'
 import { ReorganizeDialog } from '@/features/files/ReorganizeDialog'
-import { TransferQueueList } from '@/features/history/TransferQueuePanel'
 import { SubscribeSeasonDialog } from '@/features/discover/SubscribeSeasonDialog'
 import { SubscribeFormDialog } from '@/features/subscribe/SubscribeFormDialog'
 import DashboardPage from '@/features/dashboard/DashboardPage'
-import { Cloud115Widget, MediaRecommendHeroWidget } from '@/features/dashboard/DashboardWidgets'
+import { MediaRecommendHeroWidget } from '@/features/dashboard/DashboardWidgets'
 import { NumberInput, Select, ToastViewport, TooltipProvider, toast, useToastStore } from '@/design-system'
 import { useUIStore } from '@/stores/uiStore'
-import { Cloud115QrPanel, inferCloud115CookieApp } from './Cloud115QrPanel'
 import { FilterRuleGroupModal, decodeRuleSharePayload, encodeRuleShareBase64 } from './SettingModals'
 import {
   NOTIFICATION_TYPE_META,
@@ -52,7 +50,6 @@ import {
   createDefaultFilterProfile,
 } from './settingsTypes'
 import SettingsPage from './SettingsPage'
-import CloudWorkbenchPage from '@/features/cloud/CloudWorkbenchPage'
 
 function renderSettings(initialPath = '/settings') {
   const qc = new QueryClient({
@@ -82,7 +79,6 @@ function mockSettingsApi() {
           API_TOKEN: 'mp******99',
           GITHUB_TOKEN: 'gh******88',
           PROXY_HOST: 'http://127.0.0.1:7890',
-          NEOWARP_PORT: 8097,
         },
       }
     }
@@ -122,28 +118,10 @@ function mockSettingsApi() {
         },
       }
     }
-    if (url === 'cloud/sync-delete/config') {
-      return {
-        success: true,
-        data: {
-          enabled: true,
-          mode: 'confirm',
-          notify_telegram: true,
-          skip_virtual: true,
-          emby_path_prefix: '',
-          webhook_base_url: '',
-          effective_webhook_base_url: 'http://10.0.0.5:3801',
-          local_strm_root: '/media/strm',
-        },
-      }
-    }
     if (url === 'system/setting/Storages') {
       return {
         data: {
-          value: [
-            { name: '本地存储', type: 'local', config: { path: '/media' } },
-            { name: '115主盘', type: 'u115', config: { access_token: '11******55' } },
-          ],
+          value: [{ name: '本地存储', type: 'local', config: { path: '/media' } }],
         },
       }
     }
@@ -208,15 +186,6 @@ function mockSettingsApi() {
     if (url === 'dashboard/storage') {
       return { total_storage: 1000 * 1024 * 1024, used_storage: 450 * 1024 * 1024 }
     }
-    if (url === 'mediaproxy/status') {
-      return { data: { running: true } }
-    }
-    if (url === 'mediaproxy/metrics') {
-      return { enabled: true, requests_today: 128, redirect_hit_rate: 0.96, avg_latency_ms: 14.2 }
-    }
-    if (url === 'cloud/guard') {
-      return { data: { state: 'healthy', active_channel: 'hybrid', p0_queue: 0, p1_queue: 1, p2_queue: 2 } }
-    }
     if (url === 'dashboard/schedule') {
       return [{ id: 'job-sub', name: '订阅刷新', status: 'waiting', next_run: '2026-12-10 20:00:00' }]
     }
@@ -227,10 +196,7 @@ function mockSettingsApi() {
       return {
         success: true,
         data: {
-          modules: [
-            { id: 'database', name: '数据库连接', configured: true },
-            { id: 'cloud115', name: '115 云盘', configured: true },
-          ],
+          modules: [{ id: 'database', name: '数据库连接', configured: true }],
         },
       }
     }
@@ -262,15 +228,14 @@ afterEach(() => {
 })
 
 describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
-  it('展示 7 大顶栏分类（已将 115 & 302 迁至 STRM 页）并水合实例卡片，无损保留掩码密码', async () => {
+  it('展示 7 大顶栏分类并水合实例卡片，无损保留掩码密码', async () => {
     const { postSpy } = mockSettingsApi()
     renderSettings()
 
-    // 7 大分组 Tab 全部存在（115 & 302 反代已整体迁移至 /cloud「STRM」页）
+    // 7 大分组 Tab 全部存在
     for (const label of ['系统', '存储 & 目录', '规则', '搜索 & 下载', '订阅', '通知', '服务 & 自检']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
-    expect(screen.queryByRole('tab', { name: '115 & 302 反代' })).toBeNull()
     // 系统页不再夹带定时服务与系统自检
     expect(screen.queryByText('定时服务与系统自检')).toBeNull()
 
@@ -300,7 +265,7 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
     expect(await screen.findByText('订阅刷新')).toBeTruthy()
     expect(await screen.findByText('数据库连接')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /运行自检/ }))
-    expect((await screen.findAllByText('12ms')).length).toBeGreaterThanOrEqual(2)
+    expect((await screen.findAllByText('12ms')).length).toBeGreaterThanOrEqual(1)
   })
 
   it('支持折叠展开式 DirectoryCard 与全局配置搜索跳板跨 Tab 定位', async () => {
@@ -309,7 +274,7 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
 
     // 切到 存储 & 目录 Tab，验证存储卡与折叠目录卡
     fireEvent.click(screen.getByRole('tab', { name: '存储 & 目录' }))
-    await screen.findByText('115主盘')
+    expect((await screen.findAllByText('本地存储')).length).toBeGreaterThan(0)
     const dirTitle = await screen.findByText('电影自动硬链')
 
     // 初始折叠态不显示展开编辑按钮，点击后展开编辑表单
@@ -317,10 +282,10 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
     fireEvent.click(dirTitle)
     expect(await screen.findByRole('button', { name: /保存目录/ })).toBeTruthy()
 
-    // 使用顶栏右侧全局配置搜索跳板搜索 SEARCH_SOURCE 并跳转至 搜索 & 下载 Tab
+    // 使用顶栏右侧全局配置搜索跳板搜索 EXTMODEL_MODE 并命中外置识别模型
     const searchInput = screen.getByLabelText('全局配置搜索跳板')
-    fireEvent.change(searchInput, { target: { value: 'NEOWARP_PORT' } })
-    const hitBtn = await screen.findByText('Neo-Warp 302 反代与起播预热')
+    fireEvent.change(searchInput, { target: { value: 'EXTMODEL_MODE' } })
+    const hitBtn = await screen.findByText('外置识别模型（TSLM）')
     expect(hitBtn).toBeTruthy()
     fireEvent.change(searchInput, { target: { value: 'BACKUP_SCHEDULE' } })
     const schedHit = await screen.findByText('定时服务')
@@ -472,7 +437,6 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
     expect(screen.queryByRole('button', { name: /^保存$/ })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: '存储 & 目录' }))
     expect((await screen.findAllByText('即时生效')).length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByRole('button', { name: /云盘作业台/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: '搜索 & 下载' }))
     expect((await screen.findAllByText('即时生效')).length).toBeGreaterThanOrEqual(1)
     fireEvent.click(screen.getByRole('tab', { name: '订阅' }))
@@ -504,49 +468,20 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
     expect(decoded.customRules[0].id).toBe('R9')
   })
 
-  it('媒体服务器大卡片移除特定类型开关，Emby 同步删除联动与 Plex 精准局部刷新归入各自实例弹窗并同步落库', async () => {
+  it('媒体服务器大卡片移除特定类型开关，Plex 精准局部刷新归入实例弹窗并同步落库', async () => {
     const { postSpy } = mockSettingsApi()
     renderSettings()
 
     // 1. 媒体服务器大卡片仅保留通用的「局部刷新防抖窗口」，不再横排 Emby / Plex 专属开关
-    const embyCard = await screen.findByText('Emby 主库')
     const plexCard = await screen.findByText('Plex 影库')
     expect(screen.getByText('局部刷新防抖窗口')).toBeTruthy()
     expect(screen.queryByText('Emby 删片二次确认')).toBeNull()
     expect(screen.queryByText('Plex 精准局部刷新')).toBeNull()
 
-    // 2. 点击 Emby 实例弹窗：展示 Emby 同步删除联动（单一真相源 SyncDeleteConfig）与快捷跳转入口
-    fireEvent.click(embyCard)
-    await screen.findByText(/编辑媒体服务器 · Emby 主库/)
-    expect(await screen.findByText('Emby 同步删除联动')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /前往 STRM → 同步删除/ })).toBeTruthy()
-    expect(screen.queryByText('Plex 精准局部刷新')).toBeNull()
-
-    // 切换策略为自动同步删 STRM 与云端 (auto_both)：未勾选高危确认前禁点保存，勾选后正常保存
-    fireEvent.click(screen.getByRole('button', { name: /自动同步删 STRM 与云端/ }))
-    const saveMsBtn = screen.getByRole('button', { name: /保存媒体服务器/ })
-    expect(saveMsBtn).toBeDisabled()
-    fireEvent.click(screen.getByLabelText(/我已了解风险，确认允许自动同步删除云端原片/))
-    expect(saveMsBtn).not.toBeDisabled()
-    fireEvent.click(saveMsBtn)
-
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith(
-        'system/setting/MediaServers',
-        expect.arrayContaining([expect.objectContaining({ name: 'Emby 主库', type: 'emby' })]),
-      )
-      expect(postSpy).toHaveBeenCalledWith(
-        'cloud/sync-delete/config',
-        expect.objectContaining({ enabled: true, mode: 'auto_both' }),
-      )
-    })
-
-    // 3. 点击 Plex 实例弹窗：展示 Plex 精准局部刷新开关，不展示 Emby 同步删除联动
-    postSpy.mockClear()
+    // 2. 点击 Plex 实例弹窗：展示 Plex 精准局部刷新开关
     fireEvent.click(plexCard)
     await screen.findByText(/编辑媒体服务器 · Plex 影库/)
     expect(screen.getByText('Plex 精准局部刷新')).toBeTruthy()
-    expect(screen.queryByText('Emby 同步删除联动')).toBeNull()
 
     // 切换 Plex 精准局部刷新开关（true -> false）并保存
     const plexSwitch = screen.getByRole('switch', { name: /Plex 精准局部刷新/ })
@@ -570,44 +505,6 @@ describe('SettingsPage 1:1 复刻交互与数据无损保存验证', () => {
       )
       expect(postSpy).toHaveBeenCalledWith('system/setting/PlexPartialRefresh', false)
     })
-  })
-
-  it('设置页移除 115 & 302 反代 Tab 且存储区不再展示冗余跳转提示条，/cloud 完整承接 Neo-Warp 与 STRM 设置（无冗余直链前缀、无 BDMV 主流开关与重复启用开关）', async () => {
-    mockSettingsApi()
-    renderSettings('/settings?tab=storage')
-
-    // ?tab=storage 兼容定位至存储 & 目录页，保留 115 存储卡片与精简「云盘作业台」快捷按钮，不再展示冗余横幅
-    expect(await screen.findByText('115主盘')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /云盘作业台/ })).toBeTruthy()
-    expect(screen.queryByText(/云盘授权、速率防风控、STRM 与 302 反代已统一整合/)).toBeNull()
-    expect(screen.queryByRole('button', { name: /前往云盘与 STRM 管理网盘、STRM 与 302 反代/ })).toBeNull()
-    expect(screen.queryByRole('tab', { name: '115 & 302 反代' })).toBeNull()
-
-    cleanup()
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/cloud?tab=neowarp']}>
-          <CloudWorkbenchPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    // 302 反代 Tab：一体化展示实时指标与配置，不含冲突的「启用 Neo-Warp 302 反代」开关及废弃「直链前缀地址」
-    expect(await screen.findByText('Neo-Warp 极速直链引擎')).toBeTruthy()
-    expect(screen.getByText('监听端口')).toBeTruthy()
-    expect(screen.queryByText('直链前缀地址')).toBeNull()
-    expect(screen.queryByText('启用 Neo-Warp 302 反代')).toBeNull()
-
-    // 切换到「参数设置」Tab：承接 115 播放与请求限速 + STRM 生成与路径模板（折叠展开），不含已删的 BDMV 主流 STRM 开关
-    fireEvent.click(screen.getByRole('tab', { name: /参数设置/ }))
-    const strmBtn = await screen.findByRole('button', { name: /STRM 生成与路径模板/ })
-    expect(strmBtn.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(strmBtn)
-    expect(screen.getByLabelText('云盘变更实时监听')).toBeTruthy()
-    expect(screen.getByText('上传云盘时伴生外挂字幕同步至 STRM 同目录')).toBeTruthy()
-    expect(screen.queryByText(/为单正片 BDMV 生成主 m2ts/)).toBeNull()
   })
 })
 
@@ -807,237 +704,6 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     })
   })
 
-  it('Cloud115QrPanel 支持 115 Open OAuth2 官方授权与 Cookie 扫码轮询回调', async () => {
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
-    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (url: string) => {
-      if (url === 'cloud/auth/oauth/url') {
-        return {
-          success: true,
-          data: {
-            auth_url: 'https://passportapi.115.com/open/authorize?client_id=100197847&state=state-001',
-            state: 'state-001',
-          },
-        }
-      }
-      return {
-        success: true,
-        data: {
-          app: 'web',
-          uid: 'test-qr-uid-001',
-          qrcode: 'https://115.com/scan/dg-test-qr-uid-001',
-        },
-      }
-    }) as any)
-    const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
-      success: true,
-      data: { status: 2, authenticated: true, tip: '授权成功' },
-    } as any)
-
-    // 1. 验证默认 115 Open OAuth2 授权流
-    const onOAuth = vi.fn()
-    render(<Cloud115QrPanel defaultMode="oauth" onAuthorized={onOAuth} />)
-    fireEvent.click(screen.getByRole('button', { name: /前往 115 授权/ }))
-    const oauthImg = (await screen.findByAltText('115 Open 授权二维码')) as HTMLImageElement
-    expect(oauthImg.src.startsWith('data:image/png;base64,')).toBe(true)
-    expect(openSpy).toHaveBeenCalled()
-
-    await waitFor(
-      () => {
-        expect(onOAuth).toHaveBeenCalledWith({ mode: 'oauth', app: undefined })
-      },
-      { timeout: 4000 },
-    )
-    expect(getSpy).toHaveBeenCalledWith('cloud/auth/oauth/poll?state=state-001')
-
-    // 2. 验证多端 Cookie 扫码流（带 uid 轮询）
-    cleanup()
-    const onCookie = vi.fn()
-    render(<Cloud115QrPanel defaultMode="cookie" onAuthorized={onCookie} />)
-    fireEvent.click(screen.getByRole('button', { name: /生成二维码/ }))
-    const img = (await screen.findByAltText('115 授权二维码')) as HTMLImageElement
-    expect(img.src.startsWith('data:image/png;base64,')).toBe(true)
-
-    await waitFor(
-      () => {
-        expect(onCookie).toHaveBeenCalledWith({ mode: 'cookie', app: 'web' })
-      },
-      { timeout: 4000 },
-    )
-    expect(postSpy).toHaveBeenCalledWith('cloud/auth/cookie/qrcode', { app: 'web' })
-    expect(getSpy).toHaveBeenCalledWith('cloud/auth/cookie/poll?uid=test-qr-uid-001')
-    expect(screen.getByText('已授权')).toBeTruthy()
-  })
-
-  it('Cloud115QrPanel 支持 Cookie 手动填写、已保存明文回显复制、终端自动识别与保存更新状态', async () => {
-    // 1. 纯函数验证 ssoent 自动识别
-    expect(inferCloud115CookieApp('Cookie: UID=1001_A1_1700; CID=c; SEID=s')).toBe('web')
-    expect(inferCloud115CookieApp('UID=1001_F2_1700; CID=c; SEID=s')).toBe('android')
-    expect(inferCloud115CookieApp('UID=1001_I1_1700; CID=c; SEID=s')).toBe('tv')
-    expect(inferCloud115CookieApp('UID=1001_R2_1700; CID=c; SEID=s')).toBe('alipaymini')
-    expect(inferCloud115CookieApp('UID=1001_Z9_1700; CID=c; SEID=s')).toBeNull()
-
-    const writeTextMock = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: writeTextMock },
-    })
-
-    const savedWebCookie = 'UID=10001_A1_1700; CID=cid_web_old; SEID=seid_web_old'
-    const newTvCookie = 'UID=10001_I1_1799; CID=cid_tv_new; SEID=seid_tv_new; KID=kid_tv'
-    let currentCookies: Record<string, string> = { web: savedWebCookie }
-
-    const getSpy = vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'cloud/guard') {
-        return {
-          has_openapi: false,
-          has_cookie: true,
-        }
-      }
-      if (url === 'system/setting/Cloud115Credentials?reveal=all') {
-        return {
-          success: true,
-          data: {
-            value: {
-              openapi: {},
-              cookies: currentCookies,
-            },
-          },
-        }
-      }
-      return { success: true, data: {} }
-    }) as any)
-
-    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (url: string, body?: any) => {
-      if (url === 'cloud/auth/cookie/manual') {
-        currentCookies = { ...currentCookies, [body.app]: body.cookie }
-        return {
-          success: true,
-          message: '115 (tv) Cookie 已校验并保存生效',
-          data: {
-            app: body.app,
-            verified: body.verify,
-            account: { user_id: '10001', user_name: 'TVUser' },
-          },
-        }
-      }
-      return { success: true, data: {} }
-    }) as any)
-
-    const onAuthorized = vi.fn()
-    render(<Cloud115QrPanel defaultMode="cookie" onAuthorized={onAuthorized} />)
-
-    // 切换至「手动填写」子模式，校验已保存 Web Cookie 自动回显且遵循 mp-privacy 规范
-    fireEvent.click(screen.getByRole('tab', { name: '手动填写' }))
-    const textarea = (await screen.findByLabelText('115 Cookie 明文')) as HTMLTextAreaElement
-    await waitFor(() => {
-      expect(textarea.value).toBe(savedWebCookie)
-    })
-    expect(textarea.className).toContain('mp-privacy')
-    expect(getSpy).toHaveBeenCalledWith('system/setting/Cloud115Credentials?reveal=all')
-
-    // 点击「复制当前 Cookie」按钮，确认复制了明文
-    fireEvent.click(screen.getByRole('button', { name: /复制当前 Cookie/ }))
-    await waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalledWith(savedWebCookie)
-    })
-
-    // 粘贴 TV 端 Cookie，自动识别并切换终端槽位为电视端
-    fireEvent.change(textarea, { target: { value: newTvCookie } })
-    expect(await screen.findByText(/已识别为电视端 Cookie/)).toBeTruthy()
-    expect(screen.getByText('手动填写 Cookie（电视端）')).toBeTruthy()
-
-    // 点击「校验并保存」，触发后端手动保存接口、回调并更新顶部状态条
-    fireEvent.click(screen.getByRole('button', { name: /校验并保存/ }))
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('cloud/auth/cookie/manual', {
-        app: 'tv',
-        cookie: newTvCookie,
-        verify: true,
-      })
-    })
-    await waitFor(() => {
-      expect(onAuthorized).toHaveBeenCalledWith({ mode: 'cookie', app: 'tv' })
-    })
-    expect(await screen.findByText(/已登录 \(网页端 \/ 电视端\)/)).toBeTruthy()
-  })
-
-  it('Issue #186: Cloud115QrPanel 手动填写模式支持按当前槽位删除已导入 Cookie 并清空输入框与状态', async () => {
-    const savedWebCookie = 'UID=123456_A1_1700000000; CID=test_cid_placeholder; SEID=test_seid_placeholder'
-    let currentCookies: Record<string, string> = { web: savedWebCookie }
-
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'cloud/guard') {
-        const hasCookie = Object.keys(currentCookies).length > 0
-        return {
-          has_openapi: false,
-          has_cookie: hasCookie,
-        }
-      }
-      if (url === 'system/setting/Cloud115Credentials?reveal=all') {
-        return {
-          success: true,
-          data: {
-            value: {
-              openapi: {},
-              cookies: currentCookies,
-            },
-          },
-        }
-      }
-      return { success: true, data: {} }
-    }) as any)
-
-    const delSpy = vi.spyOn(api, 'delete').mockImplementation((async (url: string, opts?: any) => {
-      if (url === 'cloud/auth/cookie') {
-        const app = opts?.params?.app
-        if (app) {
-          const next = { ...currentCookies }
-          delete next[app]
-          currentCookies = next
-        } else {
-          currentCookies = {}
-        }
-        const remaining = Object.keys(currentCookies)
-        return {
-          success: true,
-          message: `已删除 115 (${app || 'all'}) Cookie 凭证`,
-          data: {
-            app: app || 'all',
-            removed_apps: app ? [app] : ['web'],
-            remaining_apps: remaining,
-            has_cookie: remaining.length > 0,
-          },
-        }
-      }
-      return { success: true }
-    }) as any)
-
-    const onCookieDeleted = vi.fn()
-    render(<Cloud115QrPanel defaultMode="cookie" onCookieDeleted={onCookieDeleted} />)
-
-    fireEvent.click(screen.getByRole('tab', { name: '手动填写' }))
-    const textarea = (await screen.findByLabelText('115 Cookie 明文')) as HTMLTextAreaElement
-    await waitFor(() => {
-      expect(textarea.value).toBe(savedWebCookie)
-    })
-
-    // 点击「删除 Cookie」-> 内联确认「确认删除」
-    fireEvent.click(screen.getByRole('button', { name: /删除 Cookie/ }))
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
-
-    await waitFor(() => {
-      expect(delSpy).toHaveBeenCalledWith('cloud/auth/cookie', { params: { app: 'web' } })
-    })
-    await waitFor(() => {
-      expect(onCookieDeleted).toHaveBeenCalledWith({ app: 'web', remainingApps: [] })
-    })
-    await waitFor(() => {
-      expect(textarea.value).toBe('')
-    })
-    expect(await screen.findByText(/Cookie：未登录/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /删除 Cookie/ })).toBeNull()
-  })
-
   it('SubscribeSeasonDialog 选中/取消季度时三态模式栏常驻渲染避免高度跳动', async () => {
     vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
       if (url.startsWith('tmdb/seasons/')) {
@@ -1226,15 +892,12 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(screen.queryByText('自定义规则')).toBeNull()
   })
 
-  it('ReorganizeDialog 支持点击目标目录按钮实时浏览 115 路径、归一化整理方式并分层渲染右侧预览', async () => {
+  it('ReorganizeDialog 支持点击目标目录按钮实时浏览本地路径、归一化整理方式并分层渲染右侧预览', async () => {
     vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
       if (url === 'system/setting/public/Storages') {
         return {
           data: {
-            value: [
-              { type: 'local', name: '本地' },
-              { type: 'u115', name: '115 网盘' },
-            ],
+            value: [{ type: 'local', name: '本地' }],
           },
         }
       }
@@ -1261,12 +924,12 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     }) as any)
 
     vi.spyOn(api, 'post').mockImplementation((async (url: string, payload: any) => {
-      if (url === 'storage/list' && payload?.storage === 'u115') {
+      if (url === 'storage/list' && payload?.storage === 'local') {
         if (payload.path === '/') {
-          return [{ storage: 'u115', type: 'dir', name: 'media', path: '/media', fileid: '3049440173814466540' }]
+          return [{ storage: 'local', type: 'dir', name: 'media', path: '/media', fileid: '3049440173814466540' }]
         }
         if (payload.path === '/media') {
-          return [{ storage: 'u115', type: 'dir', name: 'Series', path: '/media/Series', fileid: '3049440173814466999' }]
+          return [{ storage: 'local', type: 'dir', name: 'Series', path: '/media/Series', fileid: '3049440173814466999' }]
         }
       }
       return []
@@ -1283,7 +946,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
               logid: 1,
               src: '/Users/nest/Downloads/Signal.S02/Signal.S02E03.mkv',
               src_storage: 'local',
-              dest_storage: 'u115',
+              dest_storage: 'local',
               mode: 'hardlink',
               type: '电视剧',
               tmdbid: 64840,
@@ -1308,7 +971,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(screen.getAllByText('日韩剧').length).toBeGreaterThan(0)
     expect(screen.getByText('Season 02')).toBeTruthy()
 
-    // 点击目标目录右侧按钮，弹出实时目录选择器并浏览 115 -> /media -> 选定 /media/Series
+    // 点击目标目录右侧按钮，弹出实时目录选择器并浏览 / -> /media -> 选定 /media/Series
     fireEvent.click(screen.getByRole('button', { name: '浏览并选择目标路径' }))
     expect(await screen.findByText('media')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '进入 media' }))
@@ -1332,7 +995,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     vi.spyOn(api, 'get').mockImplementation((async (url: string, params?: Record<string, unknown>) => {
       getCalls.push({ url, params: params || {} })
       if (url === 'system/setting/public/Storages') {
-        return { data: { value: [{ type: 'u115', name: '115 网盘' }] } }
+        return { data: { value: [{ type: 'local', name: '本地' }] } }
       }
       if (url === 'system/setting/Directories') return { data: { value: [] } }
       if (url.startsWith('media/groups/')) return []
@@ -1343,7 +1006,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
             name: '与你相恋到生命尽头 (2026) {tmdb-285574}/Season 01/与你相恋到生命尽头 - S01E01.mkv',
             category: '日番',
             dest_root: '/media/Anime/日番',
-            dest_storage: 'u115',
+            dest_storage: 'local',
             library_type_folder: false,
             library_category_folder: false,
             media: { title: '与你相恋到生命尽头', year: '2026', type: '电视剧', tmdb_id: 285574, category: '日番' },
@@ -1370,7 +1033,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
               logid: 99,
               src: '/media/Raw/Anime/Kimi.S01E01.mkv',
               src_storage: 'local',
-              dest_storage: 'u115',
+              dest_storage: 'local',
               type: '电视剧',
               tmdbid: 285574,
               seasons: 'S01',
@@ -1439,7 +1102,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(await screen.findByText('包含衍生内容变体')).toBeTruthy()
   })
 
-  it('Dashboard 115 网盘卡片、横幅推荐相对路径解析与重试、所见即所得自定义编辑及隐私模式 data-privacy 验证', async () => {
+  it('Dashboard 推荐横幅相对路径解析与重试、所见即所得自定义编辑及隐私模式 data-privacy 验证', async () => {
     // 1. 隐私模式 store 开关正确同步 html[data-privacy="true"]
     useUIStore.getState().setPrivacyMode(false)
     expect(document.documentElement.dataset.privacy).toBeUndefined()
@@ -1449,33 +1112,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     useUIStore.getState().setPrivacyMode(false)
     expect(document.documentElement.dataset.privacy).toBeUndefined()
 
-    // 2. Cloud115Widget 展示 115 账号/VIP/容量/队列，并对敏感账号信息应用 mp-privacy
-    render(
-      <MemoryRouter>
-        <Cloud115Widget
-          loading={false}
-          account={{
-            configured: true,
-            user_id: '334455',
-            user_name: 'Nest115',
-            vip_level: '年费 VIP',
-            total: 100 * 1024 ** 4,
-            used: 20 * 1024 ** 4,
-            available: 80 * 1024 ** 4,
-            has_openapi: true,
-            has_cookie: true,
-          }}
-          guard={{ state: 'healthy', active_channel: 'hybrid', p0_queue: 2, p1_queue: 1, p2_queue: 0 }}
-        />
-      </MemoryRouter>,
-    )
-    const userEl = screen.getByText('Nest115')
-    expect(userEl.className).toContain('mp-privacy')
-    expect(screen.getByText('双通道')).toBeTruthy()
-    expect(screen.queryByText(/P0 直链/)).toBeNull()
-    cleanup()
-
-    // 3. MediaRecommendHeroWidget 解析 TMDB 相对路径为完整 URL，且空数据错误时提供重试按钮
+    // 2. MediaRecommendHeroWidget 解析 TMDB 相对路径为完整 URL，且空数据错误时提供重试按钮
     const onRetry = vi.fn()
     render(
       <MemoryRouter>
@@ -1511,12 +1148,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     useUIStore.getState().resetBentoWidgets()
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
     vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'storage/usage/u115') {
-        return { configured: true, user_name: 'Nest115', total: 1000, used: 200, available: 800, has_openapi: true }
-      }
-      if (url === 'cloud/guard') {
-        return { data: { state: 'healthy', active_channel: 'openapi', p0_queue: 0, p1_queue: 0, p2_queue: 0 } }
-      }
+      if (url === 'dashboard/storage') return { total_storage: 1000, used_storage: 200 }
       return []
     }) as any)
 
@@ -1529,7 +1161,7 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
       </QueryClientProvider>,
     )
 
-    expect(await screen.findByText('115 网盘')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '存储空间' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /自定义/ }))
     expect(await screen.findByText('布局预设')).toBeTruthy()
     // 编辑栏顶部弹出「添加卡片」面板并支持一键「自动排版」（底部不再残留可添加卡片区）
@@ -1540,19 +1172,19 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(await screen.findByLabelText('隐藏 CPU 占用')).toBeTruthy()
 
     // 单卡高度步进调节 + 自动排版清空参差高度并按 12 列重排持久化
-    fireEvent.click(screen.getByLabelText('增加 115 网盘 高度'))
-    const resetHeightBtn = await screen.findByLabelText('恢复 115 网盘 自动高度')
+    fireEvent.click(screen.getByLabelText('增加 存储空间 高度'))
+    const resetHeightBtn = await screen.findByLabelText('恢复 存储空间 自动高度')
     expect(resetHeightBtn.textContent).toBe('352px')
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith(
         'user/config/DashboardGridLayout',
         expect.objectContaining({
-          heights: expect.objectContaining({ cloud115: 352 }),
+          heights: expect.objectContaining({ storage: 352 }),
         }),
       )
     })
     fireEvent.click(screen.getByRole('button', { name: /自动排版/ }))
-    expect(await screen.findByLabelText('115 网盘 当前自动高度')).toBeTruthy()
+    expect(await screen.findByLabelText('存储空间 当前自动高度')).toBeTruthy()
 
     // 点击顶部编辑条「隐藏 CPU 占用」一键收回
     fireEvent.click(screen.getByLabelText('隐藏 CPU 占用'))
@@ -1564,9 +1196,9 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
   it('ToastViewport 固定在顶部居中避免遮挡右下角操作区，支持同文案去重与退场动画', async () => {
     useToastStore.setState({ items: [] })
     render(<ToastViewport />)
-    toast.success('整理任务已完成', '已写入 115 与 STRM')
+    toast.success('整理任务已完成', '已写入媒体库')
     // 相同文案连续触发应原地去重刷新，不堆叠多条遮屏
-    toast.success('整理任务已完成', '已写入 115 与 STRM')
+    toast.success('整理任务已完成', '已写入媒体库')
 
     const viewport = await screen.findByTestId('toast-viewport')
     expect(viewport.className).toContain('--safe-top')
@@ -1586,76 +1218,6 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
     expect(card.className).toContain('mp-anim-toast-out')
     await waitFor(() => {
       expect(screen.queryByRole('status')).toBeNull()
-    })
-  })
-
-  it('TransferQueueList 展示 115 分片上传进度条/速率/分片、延迟秒传本地 STRM 提示及立即上传/取消控制', async () => {
-    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <TransferQueueList
-            items={[
-              {
-                key: 'TV/Signal/S02E03.mkv',
-                title: '信号 S02E03',
-                dest: '电视剧/日韩剧/信号 (2016)/Season 02/信号 - S02E03.mkv',
-                mode: 'upload_115',
-                state: 'uploading',
-                stage_label: '正在上传至 115',
-                uploaded_bytes: 300 * 1024 * 1024,
-                total_bytes: 650 * 1024 * 1024,
-                progress: 46.2,
-                speed_bps: 25 * 1024 * 1024,
-                eta_seconds: 14,
-                part_num: 3,
-                total_parts: 7,
-                can_cancel: true,
-              },
-              {
-                key: 'TV/Signal/S02E04.mkv',
-                title: '信号 S02E04',
-                dest: '电视剧/日韩剧/信号 (2016)/Season 02/信号 - S02E04.mkv',
-                mode: 'upload_115',
-                state: 'waiting_rapid',
-                stage_label: '等待重试秒传 (1/3)',
-                total_bytes: 700 * 1024 * 1024,
-                progress: 0,
-                next_retry_at: '20:05:00',
-                upload_at: '20:55:00',
-                local_strm_ready: true,
-                can_force_upload: true,
-                can_cancel: true,
-              },
-            ]}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    const bars = screen.getAllByRole('progressbar')
-    expect(bars.length).toBe(2)
-    expect(bars[0].getAttribute('aria-valuenow')).toBe('46')
-    expect(screen.getByText('46.2%')).toBeTruthy()
-    expect(screen.getByText('25.0 MB/s')).toBeTruthy()
-    expect(screen.getByText('分片 3/7')).toBeTruthy()
-    expect(screen.getByText('本地临时 STRM 可播')).toBeTruthy()
-    expect(screen.getByText('下次秒传校验 20:05:00')).toBeTruthy()
-
-    // 点击「立即上传」调用 transfer/queue/force-upload
-    fireEvent.click(screen.getByRole('button', { name: /立即上传/ }))
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('transfer/queue/force-upload', { key: 'TV/Signal/S02E04.mkv' })
-    })
-
-    // 点击「取消」后通过确认弹窗调用 transfer/queue/cancel
-    fireEvent.click(screen.getByLabelText('取消 信号 S02E03'))
-    const confirmCancelBtn = await screen.findByRole('button', { name: '取消上传' })
-    fireEvent.click(confirmCancelBtn)
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('transfer/queue/cancel', { key: 'TV/Signal/S02E03.mkv' })
     })
   })
 })
@@ -1682,7 +1244,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
                 src: '/downloads/fanren/S01.mkv',
                 src_storage: 'local',
                 dest: '/media/国漫/凡人修仙传/Season 01/S01.mkv',
-                dest_storage: 'u115',
+                dest_storage: 'local',
                 mode: 'move',
                 status: true,
                 date: '2026-12-10 10:00:00',
@@ -1697,7 +1259,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
                 src: '/downloads/frieren/pack.mkv',
                 src_storage: 'local',
                 dest: '/media/日漫/葬送的芙莉莲/Season 01/pack.mkv',
-                dest_storage: 'u115',
+                dest_storage: 'local',
                 mode: 'link',
                 status: true,
                 date: '2026-12-10 11:00:00',
@@ -1890,10 +1452,9 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     const sidebarNav = container.querySelector('aside nav')
     expect(sidebarNav?.className).toContain('pb-4')
 
-    // 2. 未登录态绝不发起 transfer/queue、system/logging/scopes、message/notification、user/config/CustomCSS
+    // 2. 未登录态绝不发起 system/logging/scopes、message/notification、user/config/CustomCSS
     await new Promise(resolve => setTimeout(resolve, 30))
     const calledPaths = getSpy.mock.calls.map(c => String(c[0]))
-    expect(calledPaths.some(p => p.includes('transfer/queue'))).toBe(false)
     expect(calledPaths.some(p => p.includes('system/logging/scopes'))).toBe(false)
     expect(calledPaths.some(p => p.includes('message/notification'))).toBe(false)
     expect(calledPaths.some(p => p.includes('user/config/CustomCSS'))).toBe(false)
@@ -1933,7 +1494,6 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
       const authedPaths = getSpy.mock.calls.map(c => String(c[0]))
       expect(authedPaths.some(p => p.includes('system/logging/scopes'))).toBe(true)
       expect(authedPaths.some(p => p.includes('message/notification'))).toBe(true)
-      expect(authedPaths.some(p => p.includes('transfer/queue'))).toBe(true)
     })
     authRender.unmount()
     useAuthStore.setState({ token: null, user: null })
@@ -2005,7 +1565,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     expect(screen.getByTestId('media-card-placeholder')).toBeTruthy()
   })
 
-  it('Select 空值不屏蔽 placeholder，且 302 反代媒体服快捷选择框能正确回显已选 Emby 而非空白', async () => {
+  it('Select 空值不屏蔽 placeholder', async () => {
     // 1. Select 无空选项时 value="" 应正常展示 placeholder；有空选项时应展示空选项 label
     const { unmount } = render(
       <div>
@@ -2029,58 +1589,6 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     expect(screen.getByText('从媒体服填入')).toBeTruthy()
     expect(screen.getByText('全部来源')).toBeTruthy()
     unmount()
-
-    // 2. CloudWorkbenchPage 302 反代 Tab 匹配已配置媒体服时直接回显名称，不出现空白下拉框
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'mediaproxy/config') {
-        return {
-          data: {
-            listen_addr: ':8091',
-            server_name: 'Emby',
-            server_type: 'emby',
-            upstream_url: 'http://192.168.2.110:8096/',
-          },
-        }
-      }
-      if (url === 'system/setting/MediaServers') {
-        return {
-          data: {
-            value: [{ name: 'Emby', type: 'emby', config: { host: 'http://192.168.2.110:8096/' } }],
-          },
-        }
-      }
-      if (url === 'mediaproxy/metrics') {
-        return { enabled: true, listen_port: 8091, requests_today: 12 }
-      }
-      if (url === 'cloud/guard') {
-        return { data: { state: 'healthy', active_channel: 'cookie' } }
-      }
-      if (url === 'cloud/emby-delete-confirm') {
-        return { items: [] }
-      }
-      return { data: {} }
-    }) as any)
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={qc}>
-        <TooltipProvider delayDuration={0}>
-          <MemoryRouter initialEntries={['/cloud?tab=neowarp']}>
-            <CloudWorkbenchPage />
-          </MemoryRouter>
-        </TooltipProvider>
-      </QueryClientProvider>,
-    )
-
-    // 至少出现两个 "Emby"（上游服务器类型 Emby + 媒体服快捷选择回显 Emby），且不再空白
-    await waitFor(() => {
-      expect(screen.getAllByText('Emby').length).toBeGreaterThanOrEqual(2)
-    })
-
-    // 将上游地址改为未登记地址时，媒体服快捷下拉框自动回退显示 placeholder「从媒体服填入」而非空白
-    const urlInput = screen.getByPlaceholderText('http://192.168.1.10:8096')
-    fireEvent.change(urlInput, { target: { value: 'http://10.9.9.9:8096' } })
-    expect(await screen.findByText('从媒体服填入')).toBeTruthy()
   })
 
   it('设置中心默认订阅/洗版规则组采用单轨有序队列：全选时零重复展示，移出后才出现底部添加区', async () => {
@@ -2705,11 +2213,11 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     let persistedDirectories: any[] = [
       {
         name: '日番专库',
-        storage: 'u115',
-        download_path: '/云下载',
+        storage: 'local',
+        download_path: '/downloads',
         monitor_type: 'downloader',
         transfer_type: 'move',
-        library_storage: 'u115',
+        library_storage: 'local',
         library_path: '/media/Anime/日番',
         media_type: '电视剧',
         media_category: '日番',
@@ -2733,10 +2241,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
       if (url === 'system/setting/Storages') {
         return {
           data: {
-            value: [
-              { name: '本地存储', type: 'local', config: { path: '/media' } },
-              { name: '115网盘', type: 'u115', config: {} },
-            ],
+            value: [{ name: '本地存储', type: 'local', config: { path: '/media' } }],
           },
         }
       }
@@ -2747,10 +2252,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
         return {
           data: {
             values: {
-              Storages: [
-                { name: '本地存储', type: 'local', config: { path: '/media' } },
-                { name: '115网盘', type: 'u115', config: {} },
-              ],
+              Storages: [{ name: '本地存储', type: 'local', config: { path: '/media' } }],
               Directories: structuredClone(persistedDirectories),
             },
           },
@@ -2829,7 +2331,7 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     expect(screen.queryByText(/实例增删与排序即时生效/)).toBeNull()
 
     // 2. 防抖底部说明精简消孤字
-    expect(screen.getByText('同步删除与局部刷新请在各服务器卡片内配置')).toBeTruthy()
+    expect(screen.getByText('局部刷新请在各服务器卡片内配置')).toBeTruthy()
 
     // 3. 下载器 / 媒体服务器双列容器使用 items-start 防左侧空洞拉伸
     const downloadersCard = document.getElementById('sec-system-downloaders')
@@ -2859,121 +2361,4 @@ describe('实盘浏览器走查 P0/P1 UI 排版与交互 Bug 回归验证', () =
     expect(await screen.findByText('支持 Base64 分享码与 JSON 导入导出')).toBeTruthy()
   })
 
-  it('LOOP5-02: handleSaveMediaServer 主列表保存成功但联动项保存失败时立即同步本地列表，下次保存不丢失已存实例', async () => {
-    mockSettingsApi()
-    const errSpy = vi.spyOn(toast, 'error')
-    const postSpy = vi.spyOn(api, 'post').mockImplementation((async (url: string) => {
-      if (url === 'cloud/sync-delete/config') {
-        return { success: false, message: '同步删除配置写入失败' }
-      }
-      return { success: true }
-    }) as any)
-
-    renderSettings('/settings?tab=system')
-    await screen.findByText('Emby 主库')
-
-    // 新增一台 Emby 实例并修改同步删除开关触发联动保存
-    fireEvent.click(screen.getByRole('button', { name: /添加媒体服务器/ }))
-    await screen.findByRole('heading', { name: '添加媒体服务器' })
-    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: 'Emby 备库' } })
-    fireEvent.change(screen.getByLabelText('服务器内网地址'), { target: { value: 'http://10.0.0.8:8096' } })
-    const syncSwitch = await screen.findByRole('switch', { name: '启用 Emby 同步删除' })
-    await waitFor(() => expect(syncSwitch).not.toBeDisabled())
-    fireEvent.click(syncSwitch)
-    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
-
-    // 主保存成功但联动失败：提示部分失败，且本地已立即渲染新保存的「Emby 备库」
-    await waitFor(() => {
-      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('媒体服务器 Emby 备库 已保存'))
-    })
-    expect(await screen.findByText('Emby 备库')).toBeTruthy()
-
-    // 关闭弹窗后修改原「Plex 影库」并保存，校验提交列表仍完整保留「Emby 备库」
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    const leaveBtn = screen.queryByRole('button', { name: /放弃/ })
-    if (leaveBtn) fireEvent.click(leaveBtn)
-    await waitFor(() => {
-      expect(screen.queryByRole('heading', { name: '添加媒体服务器' })).toBeNull()
-    })
-
-    postSpy.mockClear()
-    fireEvent.click(screen.getByText('Plex 影库'))
-    await screen.findByText(/编辑媒体服务器 · Plex 影库/)
-    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
-
-    await waitFor(() => {
-      const msCalls = postSpy.mock.calls.filter(([u]) => u === 'system/setting/MediaServers')
-      expect(msCalls.length).toBeGreaterThanOrEqual(1)
-      const submitted = msCalls[msCalls.length - 1][1] as Array<{ name: string }>
-      expect(submitted.map(s => s.name)).toEqual(expect.arrayContaining(['Emby 主库', 'Plex 影库', 'Emby 备库']))
-    })
-  })
-
-  it('LOOP10-09: MediaServerModal 在 GET cloud/sync-delete/config 失败时禁用同步删除区块、展示重试且禁止默认值覆写后端', async () => {
-    let failSyncDelete = true
-    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ success: true } as any)
-    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
-      if (url === 'cloud/sync-delete/config') {
-        if (failSyncDelete) {
-          throw new Error('后端服务暂时不可用 (500)')
-        }
-        return {
-          success: true,
-          data: { enabled: true, mode: 'auto_strm' },
-        }
-      }
-      if (url === 'system/setting/MediaServers') {
-        return {
-          data: {
-            value: [
-              {
-                name: 'Emby 主库',
-                type: 'emby',
-                enabled: true,
-                config: { host: 'http://10.0.0.5:8096', apikey: 'em******99' },
-              },
-            ],
-          },
-        }
-      }
-      if (url === 'system/env') return { data: {} }
-      return { data: { value: [] } }
-    }) as any)
-
-    renderSettings('/settings?tab=system')
-    fireEvent.click(await screen.findByText('Emby 主库'))
-    await screen.findByText(/编辑媒体服务器 · Emby 主库/)
-
-    // 失败时显式展示告警与重试按钮，同步删除开关和策略按钮均禁用
-    expect(await screen.findByText(/同步删除配置加载失败/)).toBeTruthy()
-    const syncSwitch = screen.getByRole('switch', { name: '启用 Emby 同步删除' })
-    expect(syncSwitch).toBeDisabled()
-    expect(screen.getByRole('button', { name: /自动同步删 STRM 与云端/ })).toBeDisabled()
-
-    // 即使编辑实例地址并保存，也只提交 MediaServers 主配置，绝不调用 POST cloud/sync-delete/config
-    fireEvent.change(screen.getByLabelText('服务器内网地址'), { target: { value: 'http://10.0.0.9:8096' } })
-    fireEvent.click(screen.getByRole('button', { name: /保存媒体服务器/ }))
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith(
-        'system/setting/MediaServers',
-        expect.arrayContaining([
-          expect.objectContaining({
-            name: 'Emby 主库',
-            config: expect.objectContaining({ host: 'http://10.0.0.9:8096' }),
-          }),
-        ]),
-      )
-    })
-    expect(postSpy).not.toHaveBeenCalledWith('cloud/sync-delete/config', expect.anything())
-
-    // 重新打开弹窗并点击重试加载恢复成功，开关解锁并回显后端原值 auto_strm
-    failSyncDelete = false
-    fireEvent.click(await screen.findByText('Emby 主库'))
-    await screen.findByText(/编辑媒体服务器 · Emby 主库/)
-    const retryBtn = screen.queryByRole('button', { name: '重试加载' })
-    if (retryBtn) fireEvent.click(retryBtn)
-    await waitFor(() => {
-      expect(screen.getByRole('switch', { name: '启用 Emby 同步删除' })).not.toBeDisabled()
-    })
-  })
 })

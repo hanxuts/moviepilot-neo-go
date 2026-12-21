@@ -109,7 +109,7 @@ describe('老 Neo 订阅卡片点击行为 & 编辑弹窗布局对标回归测�
     expect(screen.queryByRole('heading', { name: '编辑订阅' })).not.toBeInTheDocument()
   })
 
-  it('编辑弹窗：基本 Tab 无大横幅、订阅站点采用紧凑下拉并遵循 RssSites、目标存储默认留空不填死 115', async () => {
+  it('编辑弹窗：基本 Tab 无大横幅、订阅站点采用紧凑下拉并遵循 RssSites、目标存储默认留空', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'site/') return manySites
       if (path === 'system/setting/RssSites') return { success: true, data: { value: [1, 2, 3] } }
@@ -145,7 +145,7 @@ describe('老 Neo 订阅卡片点击行为 & 编辑弹窗布局对标回归测�
     fireEvent.click(screen.getByRole('button', { name: '完成' }))
     expect(screen.getByRole('button', { name: '移除 站点-1' })).toBeInTheDocument()
 
-    // 目标存储已迁入「基本」Tab 与保存路径同组并排，默认留空不填死 115
+    // 目标存储已迁入「基本」Tab 与保存路径同组并排，默认留空
     expect(screen.getByText('留空自动匹配目录规则')).toBeInTheDocument()
 
     // 切到「高级」Tab，可见「剧集组」标签与下拉框
@@ -153,7 +153,7 @@ describe('老 Neo 订阅卡片点击行为 & 编辑弹窗布局对标回归测�
     expect(screen.getByText('剧集组', { selector: 'label' })).toBeInTheDocument()
     expect(screen.getByText('默认播出季')).toBeInTheDocument()
 
-    // 保存提交时 target_storage 绝不强塞 'u115'，编辑态空串显式传 "" 以供后端清空掩码识别
+    // 保存提交时 target_storage 默认留空，编辑态空串显式传 "" 以供后端清空掩码识别
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
     await waitFor(() => {
       expect(putSpy).toHaveBeenCalledTimes(1)
@@ -295,7 +295,7 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
               title: '冒险的终点',
               library: [
                 { storage: 'local', server_type: 'emby', file_path: '/media/Frieren/S01E01.mkv' },
-                { storage: 'u115', server_type: 'jellyfin', file_path: '/115/Frieren/S01E01.mkv' },
+                { storage: 'alipan', server_type: 'jellyfin', file_path: '/alipan/Frieren/S01E01.mkv' },
               ],
               download: [{ storage: 'local', file_path: '/dl/Frieren.S01E01.mkv' }],
             },
@@ -327,11 +327,11 @@ describe('前端组 B 1:1 复刻订阅能力：可视化多版本、订阅文件
     expect((await screen.findAllByText(/冒险的终点/)).length).toBeGreaterThan(0)
     expect(screen.getByText('/media/Frieren/S01E01.mkv')).toBeInTheDocument()
     expect(screen.getByText('本地存储')).toBeInTheDocument()
-    expect(screen.getByText('115 网盘')).toBeInTheDocument()
+    expect(screen.getByText('阿里云盘')).toBeInTheDocument()
     expect(screen.getByText('Emby')).toBeInTheDocument()
     expect(screen.getByText('Jellyfin')).toBeInTheDocument()
     expect(screen.queryByText(/^local$/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/^u115$/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^alipan$/)).not.toBeInTheDocument()
     expect(screen.getAllByText(/缺集|缺失/).length).toBeGreaterThan(0)
   })
 

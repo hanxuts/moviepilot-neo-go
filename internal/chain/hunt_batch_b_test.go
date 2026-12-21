@@ -357,7 +357,9 @@ func (d *hunt04FailClosedDriver) RemoveTorrentTags(context.Context, []string, []
 	d.mu.Unlock()
 	return nil
 }
-func (d *hunt04FailClosedDriver) SetTorrentCategory(context.Context, []string, string) error { return nil }
+func (d *hunt04FailClosedDriver) SetTorrentCategory(context.Context, []string, string) error {
+	return nil
+}
 func (d *hunt04FailClosedDriver) SetSpeedLimit(context.Context, downloader.SpeedLimit) error {
 	return nil
 }

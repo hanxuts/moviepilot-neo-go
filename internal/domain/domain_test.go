@@ -15,36 +15,23 @@ func TestMediaRelPathAndProjector(t *testing.T) {
 	if rel.Dir() != "Movies/Dune (2021)" {
 		t.Fatalf("Dir 错误: got=%q", rel.Dir())
 	}
-	if rel.WithStrmExt().String() != "Movies/Dune (2021)/Dune (2021) 2160p.strm" {
-		t.Fatalf("WithStrmExt 错误: got=%q", rel.WithStrmExt())
-	}
 
 	// 路径穿越与 HTTP URL 拒绝
 	if _, err := domain.NewMediaRelPath("../secret/passwd"); !errors.Is(err, domain.ErrInvalidMediaRelPath) {
 		t.Fatalf("应拒绝路径穿越，实际 err=%v", err)
 	}
-	if _, err := domain.NewMediaRelPath("https://cdn.115.com/video.mkv"); !errors.Is(err, domain.ErrHTTPURLAsCloudPath) {
+	if _, err := domain.NewMediaRelPath("https://cdn.example.com/video.mkv"); !errors.Is(err, domain.ErrInvalidMediaRelPath) {
 		t.Fatalf("应拒绝 HTTP URL，实际 err=%v", err)
 	}
 
-	proj := domain.PathProjector{
-		LocalRoot: "/media/local",
-		CloudRoot: "/media",
-		StrmRoot:  "/media/strm",
+	proj := domain.PathProjector{LocalRoot: "/media/local"}
+	gotLocal := proj.LocalPath(rel)
+	if gotLocal != "/media/local/Movies/Dune (2021)/Dune (2021) 2160p.mkv" {
+		t.Fatalf("LocalPath 错误: %q", gotLocal)
 	}
-	if got := proj.LocalPath(rel); got != "/media/local/Movies/Dune (2021)/Dune (2021) 2160p.mkv" {
-		t.Fatalf("LocalPath 错误: %q", got)
-	}
-	cloud, err := proj.CloudPath(rel)
-	if err != nil || cloud != "/media/Movies/Dune (2021)/Dune (2021) 2160p.mkv" {
-		t.Fatalf("CloudPath 错误: cloud=%q err=%v", cloud, err)
-	}
-	if got := proj.StrmPath(rel); got != "/media/strm/Movies/Dune (2021)/Dune (2021) 2160p.strm" {
-		t.Fatalf("StrmPath 错误: %q", got)
-	}
-	back, err := proj.FromCloud(cloud)
+	back, err := proj.FromLocal(gotLocal)
 	if err != nil || back != rel {
-		t.Fatalf("FromCloud 反投影不幂等: back=%q err=%v", back, err)
+		t.Fatalf("FromLocal 反投影不幂等: back=%q err=%v", back, err)
 	}
 }
 

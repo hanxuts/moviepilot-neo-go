@@ -104,7 +104,7 @@ func TestGroup3_BUG060_BUG061_ValidateDAGAndExecutionParams(t *testing.T) {
 	// BUG-061: 模拟器对负数执行参数必须输出 error 诊断且 success=false
 	sim := NewSimulator(nil, nil)
 	simResp := sim.Simulate(context.Background(), WorkflowSimulateRequest{
-		Actions: []Action{{ID: "n1", Type: "NoteAction", Timeout: -1, LoopInterval: -2}},
+		Actions:  []Action{{ID: "n1", Type: "NoteAction", Timeout: -1, LoopInterval: -2}},
 		Scenario: "normal",
 	})
 	if simResp.Success || len(simResp.Diagnostics) == 0 {

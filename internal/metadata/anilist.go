@@ -74,13 +74,13 @@ type aniListMedia struct {
 		English string `json:"english"`
 		Native  string `json:"native"`
 	} `json:"title"`
-	Season       string `json:"season"`
-	SeasonYear   int    `json:"seasonYear"`
-	Episodes     int    `json:"episodes"`
-	Duration     int    `json:"duration"`
-	AverageScore int    `json:"averageScore"` // 0..100
-	Popularity   int    `json:"popularity"`
-	Description  string `json:"description"`
+	Season       string   `json:"season"`
+	SeasonYear   int      `json:"seasonYear"`
+	Episodes     int      `json:"episodes"`
+	Duration     int      `json:"duration"`
+	AverageScore int      `json:"averageScore"` // 0..100
+	Popularity   int      `json:"popularity"`
+	Description  string   `json:"description"`
 	Genres       []string `json:"genres"`
 	StartDate    struct {
 		Year  int `json:"year"`

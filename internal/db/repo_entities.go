@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
@@ -768,38 +767,35 @@ func projectSeedingInfoMatrix(v any) [][]any {
 	return out
 }
 
-// ==================== TransferHistory (LEFT JOIN strm_record 投影) ====================
+// ==================== TransferHistory ====================
 
-// TransferHistoryView 对应 /api/v1/history/transfer API 投影视图（含 cloud_uploaded/cloud_path/strm_path 联合字段）。
+// TransferHistoryView 对应 /api/v1/history/transfer API 投影视图。
 type TransferHistoryView struct {
-	ID            int64  `json:"id"`
-	Src           string `json:"src"`
-	SrcStorage    string `json:"src_storage"`
-	SrcFileItem   any    `json:"src_fileitem,omitempty"`
-	Dest          string `json:"dest"`
-	DestStorage   string `json:"dest_storage"`
-	DestFileItem  any    `json:"dest_fileitem,omitempty"`
-	Size          int64  `json:"size,omitempty"`
-	Mode          string `json:"mode"`
-	Type          string `json:"type"`
-	Category      string `json:"category,omitempty"`
-	Title         string `json:"title"`
-	Year          string `json:"year,omitempty"`
-	TMDBID        int    `json:"tmdbid,omitempty"`
-	IMDBID        string `json:"imdbid,omitempty"`
-	Seasons       string `json:"seasons,omitempty"`
-	Episodes      string `json:"episodes,omitempty"`
-	Image         string `json:"image,omitempty"`
-	Downloader    string `json:"downloader,omitempty"`
-	DownloadHash  string `json:"download_hash,omitempty"`
-	Status        bool   `json:"status"`
-	ErrMsg        string `json:"errmsg,omitempty"`
-	Date          string `json:"date"`
-	Files         any    `json:"files,omitempty"`
-	EpisodeGroup  string `json:"episode_group,omitempty"`
-	CloudUploaded bool   `json:"cloud_uploaded"`
-	CloudPath     string `json:"cloud_path,omitempty"`
-	StrmPath      string `json:"strm_path,omitempty"`
+	ID           int64  `json:"id"`
+	Src          string `json:"src"`
+	SrcStorage   string `json:"src_storage"`
+	SrcFileItem  any    `json:"src_fileitem,omitempty"`
+	Dest         string `json:"dest"`
+	DestStorage  string `json:"dest_storage"`
+	DestFileItem any    `json:"dest_fileitem,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	Mode         string `json:"mode"`
+	Type         string `json:"type"`
+	Category     string `json:"category,omitempty"`
+	Title        string `json:"title"`
+	Year         string `json:"year,omitempty"`
+	TMDBID       int    `json:"tmdbid,omitempty"`
+	IMDBID       string `json:"imdbid,omitempty"`
+	Seasons      string `json:"seasons,omitempty"`
+	Episodes     string `json:"episodes,omitempty"`
+	Image        string `json:"image,omitempty"`
+	Downloader   string `json:"downloader,omitempty"`
+	DownloadHash string `json:"download_hash,omitempty"`
+	Status       bool   `json:"status"`
+	ErrMsg       string `json:"errmsg,omitempty"`
+	Date         string `json:"date"`
+	Files        any    `json:"files,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
 }
 
 // buildWildcardLikePattern 将用户输入的搜索词转换为 SQL LIKE 模式（支持 * 与 ? 通配符，反斜杠转义）。
@@ -881,26 +877,7 @@ func safePageOffset(page, count int) (int, bool) {
 	return offset, true
 }
 
-func applyMatchedStrmToTransferHistoryView(r *TransferHistoryView, rec *domain.StrmRecord) {
-	if r == nil {
-		return
-	}
-	if rec != nil {
-		r.CloudPath = rec.CloudPath
-		r.StrmPath = rec.StrmPath
-		if rec.CloudUploaded {
-			r.CloudUploaded = true
-		}
-		if r.Size <= 0 && rec.FileSize > 0 {
-			r.Size = rec.FileSize
-		}
-	}
-	if strings.EqualFold(r.DestStorage, "u115") || strings.EqualFold(r.DestStorage, "u139") {
-		r.CloudUploaded = true
-	}
-}
-
-// ListTransferHistory 分页查询整理历史，并通过批量路径一致性校验投影唯一匹配的 strm_record（绝不 1:N 重复展开或串号挂错）。
+// ListTransferHistory 分页查询整理历史。
 func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter *bool, page, count int) ([]TransferHistoryView, int, error) {
 	if page < 1 {
 		page = 1
@@ -963,7 +940,6 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 	defer rows.Close()
 
 	out := make([]TransferHistoryView, 0)
-	keys := make([]TransferHistoryStrmKey, 0)
 	for rows.Next() {
 		var r TransferHistoryView
 		var statusBool sql.NullBool
@@ -991,14 +967,6 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 		if r.Size <= 0 {
 			r.Size = extractSizeFromFileItem(r.DestFileItem)
 		}
-		keys = append(keys, TransferHistoryStrmKey{
-			ID:           r.ID,
-			Status:       r.Status,
-			Dest:         r.Dest,
-			DestStorage:  r.DestStorage,
-			DestFileItem: r.DestFileItem,
-			Src:          r.Src,
-		})
 		out = append(out, r)
 	}
 	rowsErr := rows.Err()
@@ -1007,13 +975,8 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 		return nil, 0, rowsErr
 	}
 
-	matchedStrms, err := d.BatchFindMatchedStrmByTransferHistory(ctx, keys)
-	if err != nil {
-		return nil, 0, err
-	}
 	for i := range out {
 		r := &out[i]
-		applyMatchedStrmToTransferHistoryView(r, matchedStrms[r.ID])
 		if r.Size > 0 {
 			continue
 		}
@@ -1031,7 +994,7 @@ func (d *DB) ListTransferHistory(ctx context.Context, title string, statusFilter
 	return out, total, nil
 }
 
-// GetTransferHistoryByID 按主键查询单条整理历史（含一致性校验后的 strm_record 联合字段），不存在时返回 nil, nil。
+// GetTransferHistoryByID 按主键查询单条整理历史，不存在时返回 nil, nil。
 func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHistoryView, error) {
 	if id <= 0 {
 		return nil, nil
@@ -1078,38 +1041,16 @@ func (d *DB) GetTransferHistoryByID(ctx context.Context, id int64) (*TransferHis
 	if r.Size <= 0 {
 		r.Size = extractSizeFromFileItem(r.DestFileItem)
 	}
-	matched, serr := d.GetMatchedStrmForTransferHistory(ctx, TransferHistoryStrmKey{
-		ID:           r.ID,
-		Status:       r.Status,
-		Dest:         r.Dest,
-		DestStorage:  r.DestStorage,
-		DestFileItem: r.DestFileItem,
-		Src:          r.Src,
-	})
-	if serr != nil {
-		return nil, serr
-	}
-	applyMatchedStrmToTransferHistoryView(&r, matched)
 	return &r, nil
 }
 
-// ClearTransferHistory 在单个事务内解绑所有 strm_record.transfer_id 并清空全部整理历史记录（保留 strm_record 本体，不删任何物理或云端文件）。
+// ClearTransferHistory 清空全部整理历史记录（不删任何物理文件）。
 func (d *DB) ClearTransferHistory(ctx context.Context) (int64, error) {
-	var deleted int64
-	err := d.WithTx(ctx, func(tx *Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IS NOT NULL`); err != nil {
-			return err
-		}
-		res, err := tx.Exec(ctx, `DELETE FROM transferhistory`)
-		if err != nil {
-			return err
-		}
-		deleted, _ = res.RowsAffected()
-		return nil
-	})
+	res, err := d.Exec(ctx, `DELETE FROM transferhistory`)
 	if err != nil {
 		return 0, err
 	}
+	deleted, _ := res.RowsAffected()
 	return deleted, nil
 }
 
@@ -1177,7 +1118,6 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 
 	seenID := make(map[int64]bool)
 	out := make([]TransferHistoryView, 0)
-	keys := make([]TransferHistoryStrmKey, 0)
 	for rows.Next() {
 		var r TransferHistoryView
 		var statusBool sql.NullBool
@@ -1214,14 +1154,6 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 		if r.Size <= 0 {
 			r.Size = extractSizeFromFileItem(r.DestFileItem)
 		}
-		keys = append(keys, TransferHistoryStrmKey{
-			ID:           r.ID,
-			Status:       r.Status,
-			Dest:         r.Dest,
-			DestStorage:  r.DestStorage,
-			DestFileItem: r.DestFileItem,
-			Src:          r.Src,
-		})
 		out = append(out, r)
 	}
 	rowsErr := rows.Err()
@@ -1229,60 +1161,29 @@ func (d *DB) FindSuccessfulTransferHistoryByMediaEpisode(ctx context.Context, tm
 	if rowsErr != nil {
 		return nil, rowsErr
 	}
-	matchedStrms, err := d.BatchFindMatchedStrmByTransferHistory(ctx, keys)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out {
-		applyMatchedStrmToTransferHistoryView(&out[i], matchedStrms[out[i].ID])
-	}
 	return out, nil
 }
 
-// GetStrmByCloudPath 按云盘路径 cloud_path 查询最新一条 STRM 记录（供洗版自动替旧补全旧 fileid 与 strm_path）。
-func (d *DB) GetStrmByCloudPath(ctx context.Context, cloudPath string) (*domain.StrmRecord, error) {
-	if d == nil {
-		return nil, nil
-	}
-	trimmed := strings.TrimSpace(cloudPath)
-	if trimmed == "" {
-		return nil, nil
-	}
-	r, err := scanStrmRecord(d.QueryRow(ctx, `SELECT `+strmRecordCols+` FROM strm_record WHERE cloud_path = ? ORDER BY id DESC LIMIT 1`, trimmed))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-// DeleteTransferHistory 在单个事务内先解绑关联 strm_record.transfer_id 再删除指定整理历史记录（保留 strm_record 本体）。
+// DeleteTransferHistory 删除指定整理历史记录。
 func (d *DB) DeleteTransferHistory(ctx context.Context, id int64) error {
 	_, err := d.DeleteTransferHistoryChecked(ctx, id)
 	return err
 }
 
-// DeleteTransferHistoryChecked 在单个事务内先解绑关联 strm_record.transfer_id 再删除指定整理历史记录，返回是否实际存在并删除。
+// DeleteTransferHistoryChecked 删除指定整理历史记录，返回是否实际存在并删除。
 func (d *DB) DeleteTransferHistoryChecked(ctx context.Context, id int64) (bool, error) {
 	if id <= 0 {
 		return false, nil
 	}
-	var deleted bool
-	err := d.WithTx(ctx, func(tx *Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id = ?`, id); err != nil {
-			return err
-		}
-		res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE id = ?`, id)
-		if err != nil {
-			return err
-		}
-		n, _ := res.RowsAffected()
-		deleted = n > 0
-		return nil
-	})
-	return deleted, err
+	res, err := d.Exec(ctx, `DELETE FROM transferhistory WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
-// DeleteTransferHistories 在单个事务内批量解绑关联 strm_record.transfer_id 并删除多条整理历史记录（保留 strm_record 本体）。
+// DeleteTransferHistories 批量删除多条整理历史记录。
 func (d *DB) DeleteTransferHistories(ctx context.Context, ids []int64) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -1318,9 +1219,6 @@ func (d *DB) DeleteTransferHistories(ctx context.Context, ids []int64) (int64, e
 				args[i] = id
 			}
 			inClause := strings.Join(placeholders, ",")
-			if _, err := tx.Exec(ctx, `UPDATE strm_record SET transfer_id = NULL WHERE transfer_id IN (`+inClause+`)`, args...); err != nil {
-				return err
-			}
 			res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE id IN (`+inClause+`)`, args...)
 			if err != nil {
 				return err
@@ -1333,87 +1231,17 @@ func (d *DB) DeleteTransferHistories(ctx context.Context, ids []int64) (int64, e
 	return totalDeleted, err
 }
 
-// PurgeTransferHistoryBefore 在单个事务内解绑即将过期清理的 strm_record.transfer_id 并删除指定日期之前的整理历史记录。
+// PurgeTransferHistoryBefore 删除指定日期之前的整理历史记录。
 func (d *DB) PurgeTransferHistoryBefore(ctx context.Context, cutoff string) (int64, error) {
 	cutoff = strings.TrimSpace(cutoff)
 	if cutoff == "" {
 		return 0, nil
 	}
-	var deleted int64
-	err := d.WithTx(ctx, func(tx *Tx) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE strm_record
-			SET transfer_id = NULL
-			WHERE transfer_id IN (
-				SELECT id FROM transferhistory
-				WHERE date IS NOT NULL AND date <> '' AND date < ?
-			)`, cutoff); err != nil {
-			return err
-		}
-		res, err := tx.Exec(ctx, `DELETE FROM transferhistory WHERE date IS NOT NULL AND date <> '' AND date < ?`, cutoff)
-		if err != nil {
-			return err
-		}
-		deleted, _ = res.RowsAffected()
-		return nil
-	})
-	return deleted, err
-}
-
-// IsCloudGuardTransferError 判断整理失败原因是否属于 115 CloudGuard 风控冷却或限流拦截。
-// 此类错误与文件损坏/识别失败不同，具备明确的风控恢复信号，允许在冷却结束后自动重新整理。
-func IsCloudGuardTransferError(errMsg string) bool {
-	low := strings.ToLower(strings.TrimSpace(errMsg))
-	if low == "" {
-		return false
+	res, err := d.Exec(ctx, `DELETE FROM transferhistory WHERE date IS NOT NULL AND date <> '' AND date < ?`, cutoff)
+	if err != nil {
+		return 0, err
 	}
-	for _, marker := range []string{
-		"cloudguard",
-		"风控冷却",
-		"触发限流",
-		"访问上限",
-		"too many requests",
-		"http 429",
-		"rate limit",
-	} {
-		if strings.Contains(low, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// ParseCloudGuardRetryCount 从失败原因中解析持久化的风控失败累计次数（如 "[风控自动重试 #3]"），未标记时若命中风控错误返回 1。
-func ParseCloudGuardRetryCount(errMsg string) int {
-	if !IsCloudGuardTransferError(errMsg) {
-		return 0
-	}
-	const prefix = "[风控自动重试 #"
-	idx := strings.LastIndex(errMsg, prefix)
-	if idx >= 0 {
-		rest := errMsg[idx+len(prefix):]
-		if end := strings.IndexByte(rest, ']'); end > 0 {
-			if n, err := strconv.Atoi(strings.TrimSpace(rest[:end])); err == nil && n > 0 {
-				return n
-			}
-		}
-	}
-	return 1
-}
-
-// FormatCloudGuardRetryErrMsg 为风控失败原因写入/刷新累计重试次数标记（仅当 count >= 2 时附加，保持首次错误原文清爽）。
-func FormatCloudGuardRetryErrMsg(errMsg string, count int) string {
-	trimmed := strings.TrimSpace(errMsg)
-	const prefix = "[风控自动重试 #"
-	if idx := strings.LastIndex(trimmed, prefix); idx >= 0 {
-		if end := strings.IndexByte(trimmed[idx:], ']'); end > 0 {
-			trimmed = strings.TrimSpace(trimmed[:idx] + trimmed[idx+end+1:])
-		}
-	}
-	if count < 2 {
-		return trimmed
-	}
-	return fmt.Sprintf("%s [风控自动重试 #%d]", trimmed, count)
+	return res.RowsAffected()
 }
 
 // isContextCancelTransferError 判断整理失败原因是否属于服务重启/上下文取消中断。
@@ -1424,19 +1252,15 @@ func isContextCancelTransferError(errMsg string) bool {
 
 // TransferHashState 描述单个种子 download_hash 在 transferhistory 中的汇总状态。
 type TransferHashState struct {
-	Handled                bool
-	Succeeded              bool
-	HandledSrcs            map[string]struct{} // 规范化 src -> 已终结处理（成功或致命失败，不含取消/待风控重整）
-	HasPendingCloudGuard   bool                // 是否存在未成功、无致命失败、仅因 115 风控/限流失败待自动重整的文件
-	MaxCloudGuardFailCount int                 // 待重整文件累计风控失败最大次数（防极端异常死循环封顶）
-	CloudGuardLogIDsBySrc  map[string][]int64  // 规范化 src -> 仅因风控失败留下的历史行 ID（自动重整成功后自动清理替换）
-	SucceededSrcs          map[string]bool     // 规范化 src -> 已整理成功（整季包部分风控重整时直接跳过）
-	FatalFailedSrcs        map[string]bool     // 规范化 src -> 非风控/非取消类致命失败（严禁自动死循环重试）
-	SucceededModes         map[string]bool     // 已成功记录的整理模式集合（小写，如 move / link / copy / upload_115）
-	SucceededDestLocals    []string            // 已成功记录的本地目标路径列表（供重启/瞬时失败后补删种确认成品存在）
-	SucceededCloudCount    int                 // 已成功落库的云盘整理条目数
-	HasNonMoveLocal        bool                // 是否存在非 move 的本地成功整理记录（link / copy / softlink），防止误删保种任务
-	SucceededEpisodes      map[int]bool        // 已成功记录在 transferhistory.episodes 列中显式登记的集号集合
+	Handled             bool
+	Succeeded           bool
+	HandledSrcs         map[string]struct{} // 规范化 src -> 已终结处理（成功或致命失败，不含取消）
+	SucceededSrcs       map[string]bool     // 规范化 src -> 已整理成功
+	FatalFailedSrcs     map[string]bool     // 规范化 src -> 非取消类致命失败（严禁自动死循环重试）
+	SucceededModes      map[string]bool     // 已成功记录的整理模式集合（小写，如 move / link / copy）
+	SucceededDestLocals []string            // 已成功记录的本地目标路径列表（供重启/瞬时失败后补删种确认成品存在）
+	HasNonMoveLocal     bool                // 是否存在非 move 的本地成功整理记录（link / copy / softlink），防止误删保种任务
+	SucceededEpisodes   map[int]bool        // 已成功记录在 transferhistory.episodes 列中显式登记的集号集合
 }
 
 // parseTransferHistoryEpisodes 解析 transferhistory.episodes 字段（如 "E01"、"E01,E02"、"E01-E03"、"1,2"）。
@@ -1490,21 +1314,6 @@ type SucceededSrcTransferSummary struct {
 	HasLocalMove    bool
 	HasNonMoveLocal bool
 	DestLocalPaths  []string
-	CloudCount      int
-}
-
-func isCloudTransferHistoryRow(mode, destStorage string) bool {
-	ds := strings.ToLower(strings.TrimSpace(destStorage))
-	switch ds {
-	case "u115", "115", "cloud115", "u139", "139", "cloud139", "alipan":
-		return true
-	}
-	m := strings.ToLower(strings.TrimSpace(mode))
-	switch m {
-	case "upload_115", "rapid_115", "upload_139", "rapid_139", "cloud_rename_move":
-		return true
-	}
-	return false
 }
 
 // NormalizeTransferSrcKey 规范化本地源路径作为同种子内文件匹配键。
@@ -1512,7 +1321,7 @@ func NormalizeTransferSrcKey(src string) string {
 	return strings.TrimSpace(src)
 }
 
-// BatchGetTransferHashStates 一次索引查询批量获取多个 download_hash 的已处理/成功/风控待重整状态，将 JobTransfer 2N 次全表扫描压缩为 1 次索引查找。
+// BatchGetTransferHashStates 一次索引查询批量获取多个 download_hash 的已处理/成功/失败状态。
 func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (map[string]TransferHashState, error) {
 	out := make(map[string]TransferHashState, len(hashes))
 	uniq := make([]string, 0, len(hashes))
@@ -1535,13 +1344,10 @@ func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (m
 	type srcAgg struct {
 		succeeded    bool
 		fatalFailed  bool
-		guardLogIDs  []int64
-		guardCount   int
 		succeededEps []int
 	}
 	byHashSrc := make(map[string]map[string]*srcAgg, len(uniq))
 
-	// 分块每批 500 个 hash，兼容 SQLite 变量上限并稳定命中 download_hash 索引
 	const chunkSize = 500
 	for start := 0; start < len(uniq); start += chunkSize {
 		end := start + chunkSize
@@ -1555,16 +1361,16 @@ func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (m
 			placeholders[i] = "?"
 			args[i] = h
 		}
-		q := `SELECT id, download_hash, COALESCE(src, ''), status, COALESCE(errmsg, ''), COALESCE(mode, ''), COALESCE(dest, ''), COALESCE(dest_storage, ''), COALESCE(episodes, '') FROM transferhistory WHERE download_hash IN (` + strings.Join(placeholders, ",") + `)`
+		q := `SELECT id, download_hash, COALESCE(src, ''), status, COALESCE(errmsg, ''), COALESCE(mode, ''), COALESCE(dest, ''), COALESCE(episodes, '') FROM transferhistory WHERE download_hash IN (` + strings.Join(placeholders, ",") + `)`
 		rows, err := d.Query(ctx, q, args...)
 		if err != nil {
 			return out, err
 		}
 		for rows.Next() {
 			var id int64
-			var dh, src, errMsg, mode, dest, destStorage, episodes string
+			var dh, src, errMsg, mode, dest, episodes string
 			var status bool
-			if err := rows.Scan(&id, &dh, &src, &status, &errMsg, &mode, &dest, &destStorage, &episodes); err != nil {
+			if err := rows.Scan(&id, &dh, &src, &status, &errMsg, &mode, &dest, &episodes); err != nil {
 				_ = rows.Close()
 				return out, err
 			}
@@ -1598,24 +1404,14 @@ func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (m
 					}
 					st.SucceededModes[normMode] = true
 				}
-				if isCloudTransferHistoryRow(normMode, destStorage) {
-					st.SucceededCloudCount++
-				} else {
-					if normMode != "move" {
-						st.HasNonMoveLocal = true
-					}
-					if cleanDest := strings.TrimSpace(dest); cleanDest != "" {
-						st.SucceededDestLocals = append(st.SucceededDestLocals, cleanDest)
-					}
+				if normMode != "move" {
+					st.HasNonMoveLocal = true
+				}
+				if cleanDest := strings.TrimSpace(dest); cleanDest != "" {
+					st.SucceededDestLocals = append(st.SucceededDestLocals, cleanDest)
 				}
 			} else if isContextCancelTransferError(errMsg) {
 				// 重启/上下文取消：不置 Handled，允许下轮恢复整理
-			} else if IsCloudGuardTransferError(errMsg) {
-				// 115 风控/限流失败：记录待重整历史行 ID 与持久化累计次数，等待风控冷却结束后由 JobTransfer 自动重整
-				agg.guardLogIDs = append(agg.guardLogIDs, id)
-				if parsedCnt := ParseCloudGuardRetryCount(errMsg); parsedCnt > agg.guardCount {
-					agg.guardCount = parsedCnt
-				}
 			} else {
 				st.Handled = true
 				agg.fatalFailed = true
@@ -1636,7 +1432,6 @@ func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (m
 		_ = rows.Close()
 	}
 
-	// 按 (download_hash, src) 汇总待风控重整文件集合
 	for key, perSrc := range byHashSrc {
 		st := out[key]
 		for srcKey, agg := range perSrc {
@@ -1662,21 +1457,6 @@ func (d *DB) BatchGetTransferHashStates(ctx context.Context, hashes []string) (m
 					st.FatalFailedSrcs = make(map[string]bool)
 				}
 				st.FatalFailedSrcs[srcKey] = true
-				continue
-			}
-			if len(agg.guardLogIDs) > 0 {
-				st.HasPendingCloudGuard = true
-				if st.CloudGuardLogIDsBySrc == nil {
-					st.CloudGuardLogIDsBySrc = make(map[string][]int64)
-				}
-				st.CloudGuardLogIDsBySrc[srcKey] = append(st.CloudGuardLogIDsBySrc[srcKey], agg.guardLogIDs...)
-				effCount := len(agg.guardLogIDs)
-				if agg.guardCount > effCount {
-					effCount = agg.guardCount
-				}
-				if effCount > st.MaxCloudGuardFailCount {
-					st.MaxCloudGuardFailCount = effCount
-				}
 			}
 		}
 		out[key] = st
@@ -1732,17 +1512,14 @@ func (d *DB) FindSucceededTransfersForSrcPrefix(ctx context.Context, targetPath 
 		}
 		out.Count++
 		normMode := strings.ToLower(strings.TrimSpace(mode))
-		if isCloudTransferHistoryRow(normMode, destStorage) {
-			out.CloudCount++
+		_ = destStorage
+		if normMode == "move" {
+			out.HasLocalMove = true
 		} else {
-			if normMode == "move" {
-				out.HasLocalMove = true
-			} else {
-				out.HasNonMoveLocal = true
-			}
-			if dTrim := strings.TrimSpace(dest); dTrim != "" {
-				out.DestLocalPaths = append(out.DestLocalPaths, dTrim)
-			}
+			out.HasNonMoveLocal = true
+		}
+		if dTrim := strings.TrimSpace(dest); dTrim != "" {
+			out.DestLocalPaths = append(out.DestLocalPaths, dTrim)
 		}
 	}
 	return out, rows.Err()
@@ -1771,7 +1548,7 @@ func (d *DB) HasHandledTransferByHash(ctx context.Context, downloadHash string) 
 	if err != nil {
 		return false, err
 	}
-	return st.Handled && !st.HasPendingCloudGuard, nil
+	return st.Handled, nil
 }
 
 // FindSucceededTransferSrcs 批量查询 transferhistory 中 status=true 的源文件路径集合（key 为 NormalizeTransferSrcKey）。
@@ -2582,951 +2359,12 @@ func (d *DB) InsertMessage(ctx context.Context, m *MessageRow) error {
 	return err
 }
 
-// ==================== 5 扩展表补充查询 (Strm / CloudFileCache / OfflineTask / EmbyDeleteConfirm) ====================
-
 // caseInsensitiveLikeOp 返回适配当前数据库方言的大小写不敏感模糊匹配操作符（PostgreSQL 用 ILIKE，SQLite 用 LIKE）。
 func (d *DB) caseInsensitiveLikeOp() string {
 	if d != nil && d.Dialect == DialectPostgres {
 		return "ILIKE"
 	}
 	return "LIKE"
-}
-
-// ListStrmRecords 按关键词与分页列出 strm_record（双库大小写不敏感匹配，转义通配符并覆盖 remote_file_id）。
-func (d *DB) ListStrmRecords(ctx context.Context, keyword string, limit, offset int) ([]domain.StrmRecord, error) {
-	return d.ListStrmRecordsFiltered(ctx, keyword, "", limit, offset)
-}
-
-// ListStrmRecordsFiltered 按关键词、MediaInfo 状态筛选与分页列出 strm_record（状态条件下推至 SQL，避免 100 条外异常漏查）。
-func (d *DB) ListStrmRecordsFiltered(ctx context.Context, keyword, statusFilter string, limit, offset int) ([]domain.StrmRecord, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	q := `SELECT ` + strmRecordCols + ` FROM strm_record`
-	where := make([]string, 0, 2)
-	args := make([]any, 0, 8)
-	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := buildWildcardLikePattern(kw)
-		op := d.caseInsensitiveLikeOp()
-		where = append(where, fmt.Sprintf(`(strm_path %s ? ESCAPE '\' OR media_rel_path %s ? ESCAPE '\' OR cloud_path %s ? ESCAPE '\' OR pick_code %s ? ESCAPE '\' OR remote_file_id %s ? ESCAPE '\')`, op, op, op, op, op))
-		args = append(args, like, like, like, like, like)
-	}
-	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
-	case "ready":
-		where = append(where, `mediainfo_status = 'ready'`)
-	case "pending":
-		where = append(where, `(mediainfo_status = '' OR mediainfo_status = 'pending')`)
-	case "failed":
-		where = append(where, `((mediainfo_status <> '' AND mediainfo_status <> 'ready' AND mediainfo_status <> 'pending') OR play_fail_count > 0)`)
-	}
-	if len(where) > 0 {
-		q += ` WHERE ` + strings.Join(where, ` AND `)
-	}
-	q += ` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`
-	args = append(args, limit, offset)
-	rows, err := d.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]domain.StrmRecord, 0)
-	for rows.Next() {
-		r, err := scanStrmRecord(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// ListStrmRecordsAfterID 按主键升序游标分批读取 strm_record（适合全库格式迁移，零偏移漂移）。
-func (d *DB) ListStrmRecordsAfterID(ctx context.Context, afterID int64, limit int) ([]domain.StrmRecord, error) {
-	if limit <= 0 || limit > 2000 {
-		limit = 1000
-	}
-	q := `SELECT ` + strmRecordCols + ` FROM strm_record WHERE id > ? ORDER BY id ASC LIMIT ?`
-	rows, err := d.Query(ctx, q, afterID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]domain.StrmRecord, 0, limit)
-	for rows.Next() {
-		r, err := scanStrmRecord(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// StrmPartitionStat 描述单个 STRM 媒体库分区的真实巡检汇总。
-type StrmPartitionStat struct {
-	Name     string `json:"name"`
-	Total    int    `json:"total"`
-	Dead     int    `json:"dead"`
-	Orphaned int    `json:"orphaned"`
-}
-
-// SummarizeStrmPartitions 真实读取 strm_record 表并按媒体库分区汇总数量、失效数与孤儿数。
-func (d *DB) SummarizeStrmPartitions(ctx context.Context, partitions []string) ([]StrmPartitionStat, error) {
-	stats := make([]StrmPartitionStat, 0, len(partitions)+1)
-	byName := make(map[string]int, len(partitions)+1)
-	for _, p := range partitions {
-		byName[p] = len(stats)
-		stats = append(stats, StrmPartitionStat{Name: p})
-	}
-	otherIdx := -1
-	if idx, ok := byName["其他"]; ok {
-		otherIdx = idx
-	}
-
-	rows, err := d.Query(ctx,
-		`SELECT COALESCE(strm_path,''), COALESCE(media_rel_path,''), COALESCE(cloud_path,''),
-		        COALESCE(play_fail_count,0), cloud_uploaded, transfer_id
-		 FROM strm_record`)
-	if err != nil {
-		return stats, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var strmPath, relPath, cloudPath string
-		var failCnt int64
-		var uploaded sql.NullBool
-		var transferID sql.NullInt64
-		if err := rows.Scan(&strmPath, &relPath, &cloudPath, &failCnt, &uploaded, &transferID); err != nil {
-			return stats, err
-		}
-		matchIdx := -1
-		for _, p := range partitions {
-			lp := strings.Trim(p, "/")
-			if lp == "" {
-				continue
-			}
-			if strings.HasPrefix(strings.TrimLeft(relPath, "/"), lp+"/") ||
-				strings.Contains(strmPath, "/"+lp+"/") ||
-				strings.Contains(cloudPath, "/"+lp+"/") {
-				matchIdx = byName[p]
-				break
-			}
-		}
-		if matchIdx < 0 {
-			if otherIdx < 0 {
-				otherIdx = len(stats)
-				stats = append(stats, StrmPartitionStat{Name: "其他"})
-			}
-			matchIdx = otherIdx
-		}
-		stats[matchIdx].Total++
-		// 仅基于数据库播放失败计数汇总失效数，杜绝在 SQLite 游标内对 3.5 万行逐条执行同步磁盘 os.Stat；
-		// 物理文件缺失巡检交由独立后台 StrmAudit 任务异步执行。
-		if failCnt > 0 {
-			stats[matchIdx].Dead++
-		}
-		if !(uploaded.Valid && uploaded.Bool) && !transferID.Valid {
-			stats[matchIdx].Orphaned++
-		}
-	}
-	return stats, rows.Err()
-}
-
-// UpsertCloudFileCache 写入或更新 115 本地目录树节点。
-func (d *DB) UpsertCloudFileCache(ctx context.Context, rec CloudFileCacheRecord) error {
-	now := time.Now().UTC()
-	slug := normalizeStorageSlug(rec.StorageSlug)
-	_, err := d.Exec(ctx,
-		`INSERT INTO cloud_file_cache (storage_slug, remote_file_id, parent_cid, pick_code, cloud_path, sha1, file_size, is_dir, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(storage_slug, remote_file_id) DO UPDATE SET
-		 parent_cid=excluded.parent_cid, pick_code=excluded.pick_code, cloud_path=excluded.cloud_path,
-		 sha1=excluded.sha1, file_size=excluded.file_size, is_dir=excluded.is_dir, updated_at=excluded.updated_at
-		 WHERE cloud_file_cache.parent_cid IS DISTINCT FROM excluded.parent_cid
-		    OR cloud_file_cache.pick_code IS DISTINCT FROM excluded.pick_code
-		    OR cloud_file_cache.cloud_path IS DISTINCT FROM excluded.cloud_path
-		    OR cloud_file_cache.sha1 IS DISTINCT FROM excluded.sha1
-		    OR cloud_file_cache.file_size IS DISTINCT FROM excluded.file_size
-		    OR cloud_file_cache.is_dir IS DISTINCT FROM excluded.is_dir`,
-		slug, rec.RemoteFileID, rec.ParentCID, rec.PickCode, rec.CloudPath, rec.SHA1, rec.FileSize, rec.IsDir, now,
-	)
-	return err
-}
-
-// UpsertCloudFileCacheBatch 分批（每批最多 500 行单事务）批量写入 115 本地目录树节点，消除全量扫盘数万次单行 SQLite 写事务放大。
-func (d *DB) UpsertCloudFileCacheBatch(ctx context.Context, recs []CloudFileCacheRecord) error {
-	if len(recs) == 0 {
-		return nil
-	}
-	const chunkSize = 500
-	const q = `INSERT INTO cloud_file_cache (storage_slug, remote_file_id, parent_cid, pick_code, cloud_path, sha1, file_size, is_dir, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(storage_slug, remote_file_id) DO UPDATE SET
-		parent_cid=excluded.parent_cid, pick_code=excluded.pick_code, cloud_path=excluded.cloud_path,
-		sha1=excluded.sha1, file_size=excluded.file_size, is_dir=excluded.is_dir, updated_at=excluded.updated_at
-		WHERE cloud_file_cache.parent_cid IS DISTINCT FROM excluded.parent_cid
-		   OR cloud_file_cache.pick_code IS DISTINCT FROM excluded.pick_code
-		   OR cloud_file_cache.cloud_path IS DISTINCT FROM excluded.cloud_path
-		   OR cloud_file_cache.sha1 IS DISTINCT FROM excluded.sha1
-		   OR cloud_file_cache.file_size IS DISTINCT FROM excluded.file_size
-		   OR cloud_file_cache.is_dir IS DISTINCT FROM excluded.is_dir`
-	now := time.Now().UTC()
-	for start := 0; start < len(recs); start += chunkSize {
-		end := start + chunkSize
-		if end > len(recs) {
-			end = len(recs)
-		}
-		batch := recs[start:end]
-		if err := d.WithTx(ctx, func(tx *Tx) error {
-			stmt, err := tx.raw.PrepareContext(ctx, d.Rebind(q))
-			if err != nil {
-				return err
-			}
-			defer stmt.Close()
-			for _, rec := range batch {
-				slug := normalizeStorageSlug(rec.StorageSlug)
-				if slug == "" || rec.RemoteFileID == "" {
-					continue
-				}
-				ts := rec.UpdatedAt
-				if ts.IsZero() {
-					ts = now
-				}
-				if _, err := stmt.ExecContext(ctx,
-					slug, rec.RemoteFileID, rec.ParentCID, rec.PickCode,
-					rec.CloudPath, rec.SHA1, rec.FileSize, rec.IsDir, ts,
-				); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (d *DB) DeleteCloudFileCache(ctx context.Context, storageSlug, remoteFileID string) error {
-	_, err := d.Exec(ctx, `DELETE FROM cloud_file_cache WHERE storage_slug = ? AND remote_file_id = ?`, normalizeStorageSlug(storageSlug), remoteFileID)
-	return err
-}
-
-// DeleteCloudFileCacheIfPathMatches 仅当 cloud_file_cache 中该 (storage_slug, remote_file_id) 当前记录的 cloud_path
-// 与 expectedCloudPath 规范化一致时才删除缓存，防止清理旧路径时误删已迁至新路径的活文件缓存节点。
-func (d *DB) DeleteCloudFileCacheIfPathMatches(ctx context.Context, storageSlug, remoteFileID, expectedCloudPath string) error {
-	slug := normalizeStorageSlug(storageSlug)
-	fid := strings.TrimSpace(remoteFileID)
-	want := normalizeMigrateCloudPath(expectedCloudPath)
-	if slug == "" || fid == "" || want == "" {
-		return nil
-	}
-	cached, err := d.GetCloudFileCacheByID(ctx, slug, fid)
-	if err != nil || cached == nil {
-		return err
-	}
-	if normalizeMigrateCloudPath(cached.CloudPath) != want {
-		return nil
-	}
-	return d.DeleteCloudFileCache(ctx, slug, fid)
-}
-
-func normalizeCloudCacheDirPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	if p == "/" {
-		return "/"
-	}
-	return strings.TrimRight(p, "/")
-}
-
-// DeleteCloudFileCacheSubtree 在事务内删除等于 dirPath 及前缀为 dirPath+"/" 的全部后代云盘目录缓存记录。
-func (d *DB) DeleteCloudFileCacheSubtree(ctx context.Context, storageSlug, dirPath string) error {
-	slug := normalizeStorageSlug(storageSlug)
-	p := normalizeCloudCacheDirPath(dirPath)
-	if slug == "" || p == "" {
-		return nil
-	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		if p == "/" {
-			_, err := tx.Exec(ctx, `DELETE FROM cloud_file_cache WHERE storage_slug = ? AND (cloud_path = '/' OR cloud_path LIKE '/%')`, slug)
-			return err
-		}
-		if d.Dialect == DialectSQLite {
-			_, err := tx.Exec(ctx,
-				`DELETE FROM cloud_file_cache WHERE storage_slug = ? AND (cloud_path = ? OR (cloud_path >= ? AND cloud_path < ?))`,
-				slug, p, p+"/", p+"0",
-			)
-			return err
-		}
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(p)
-		_, err := tx.Exec(ctx,
-			`DELETE FROM cloud_file_cache WHERE storage_slug = ? AND (cloud_path = ? OR cloud_path LIKE ? ESCAPE '\')`,
-			slug, p, escaped+"/%",
-		)
-		return err
-	})
-}
-
-// RenameCloudFileCachePathPrefix 在事务内更新 oldPrefix 自身与全部 oldPrefix+"/" 后代的路径前缀为 newPrefix。
-func (d *DB) RenameCloudFileCachePathPrefix(ctx context.Context, storageSlug, oldPrefix, newPrefix string) error {
-	slug := normalizeStorageSlug(storageSlug)
-	oldP := normalizeCloudCacheDirPath(oldPrefix)
-	newP := normalizeCloudCacheDirPath(newPrefix)
-	if slug == "" || oldP == "" || newP == "" || oldP == "/" || oldP == newP {
-		return nil
-	}
-	now := time.Now().UTC()
-	// SQLite 与 PostgreSQL 的 SUBSTR 均按 Unicode 字符（1-based）切片；oldP 之后紧跟 "/"，故从 runeCount(oldP)+1 开始截取可保留 "/" 与后续相对路径。
-	suffixStart := utf8.RuneCountInString(oldP) + 1
-	childNewPrefix := newP
-	if childNewPrefix == "/" {
-		childNewPrefix = ""
-	}
-	return d.WithTx(ctx, func(tx *Tx) error {
-		if _, err := tx.Exec(ctx,
-			`UPDATE cloud_file_cache SET cloud_path = ?, updated_at = ? WHERE storage_slug = ? AND cloud_path = ?`,
-			newP, now, slug, oldP,
-		); err != nil {
-			return err
-		}
-		if d.Dialect == DialectSQLite {
-			_, err := tx.Exec(ctx,
-				`UPDATE cloud_file_cache SET cloud_path = ? || SUBSTR(cloud_path, ?), updated_at = ?
-				 WHERE storage_slug = ? AND cloud_path >= ? AND cloud_path < ?`,
-				childNewPrefix, suffixStart, now, slug, oldP+"/", oldP+"0",
-			)
-			return err
-		}
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(oldP)
-		_, err := tx.Exec(ctx,
-			`UPDATE cloud_file_cache SET cloud_path = ? || SUBSTR(cloud_path, ?), updated_at = ?
-			 WHERE storage_slug = ? AND cloud_path LIKE ? ESCAPE '\'`,
-			childNewPrefix, suffixStart, now, slug, escaped+"/%",
-		)
-		return err
-	})
-}
-
-const cloudFileCacheCols = `id, storage_slug, remote_file_id, parent_cid, pick_code, cloud_path, sha1, file_size, is_dir, updated_at`
-
-func scanCloudFileCache(row interface{ Scan(...any) error }) (*CloudFileCacheRecord, error) {
-	var r CloudFileCacheRecord
-	var storageSlug, remoteFileID, parentCID, pickCode, cloudPath, sha1 sql.NullString
-	var fileSize sql.NullInt64
-	var isDir sql.NullBool
-	var updatedAt sql.NullTime
-	if err := row.Scan(&r.ID, &storageSlug, &remoteFileID, &parentCID, &pickCode, &cloudPath, &sha1, &fileSize, &isDir, &updatedAt); err != nil {
-		return nil, err
-	}
-	r.StorageSlug = storageSlug.String
-	r.RemoteFileID = remoteFileID.String
-	r.ParentCID = parentCID.String
-	r.PickCode = pickCode.String
-	r.CloudPath = cloudPath.String
-	r.SHA1 = sha1.String
-	if fileSize.Valid {
-		r.FileSize = fileSize.Int64
-	}
-	if isDir.Valid {
-		r.IsDir = isDir.Bool
-	}
-	if updatedAt.Valid {
-		r.UpdatedAt = updatedAt.Time
-	}
-	return &r, nil
-}
-
-func (d *DB) GetCloudFileCacheByID(ctx context.Context, storageSlug, remoteFileID string) (*CloudFileCacheRecord, error) {
-	r, err := scanCloudFileCache(d.QueryRow(ctx,
-		`SELECT `+cloudFileCacheCols+` FROM cloud_file_cache WHERE storage_slug = ? AND remote_file_id = ? LIMIT 1`,
-		normalizeStorageSlug(storageSlug), remoteFileID,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-func (d *DB) GetCloudFileCacheByPath(ctx context.Context, storageSlug, cloudPath string) (*CloudFileCacheRecord, error) {
-	r, err := scanCloudFileCache(d.QueryRow(ctx,
-		`SELECT `+cloudFileCacheCols+` FROM cloud_file_cache WHERE storage_slug = ? AND cloud_path = ? LIMIT 1`,
-		normalizeStorageSlug(storageSlug), cloudPath,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-func (d *DB) ListCloudFileCacheChildren(ctx context.Context, storageSlug, parentCID string) ([]CloudFileCacheRecord, error) {
-	rows, err := d.Query(ctx,
-		`SELECT `+cloudFileCacheCols+` FROM cloud_file_cache WHERE storage_slug = ? AND parent_cid = ? ORDER BY is_dir DESC, cloud_path ASC`,
-		normalizeStorageSlug(storageSlug), parentCID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]CloudFileCacheRecord, 0)
-	for rows.Next() {
-		r, err := scanCloudFileCache(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// UpsertOfflineTaskTrack 写入或更新 115 离线防重追踪记录。
-func (d *DB) UpsertOfflineTaskTrack(ctx context.Context, rec OfflineTaskTrackRecord) error {
-	now := rec.UpdatedAt.UTC()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	_, err := d.Exec(ctx,
-		`INSERT INTO offline_task_track (storage_slug, info_hash, name, file_id, wp_path_id, target_cid, status, percent, transfer_state, retries, last_error, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(storage_slug, info_hash) DO UPDATE SET
-		 name=excluded.name, file_id=excluded.file_id, wp_path_id=excluded.wp_path_id, target_cid=excluded.target_cid, status=excluded.status,
-		 percent=excluded.percent, transfer_state=excluded.transfer_state, retries=excluded.retries, last_error=excluded.last_error, updated_at=excluded.updated_at`,
-		normalizeStorageSlug(rec.StorageSlug), strings.ToLower(strings.TrimSpace(rec.InfoHash)), rec.Name, rec.FileID, rec.WPPathID, rec.TargetCID, rec.Status,
-		rec.Percent, rec.TransferState, rec.Retries, rec.LastError, now,
-	)
-	return err
-}
-
-const offlineTaskTrackCols = `id, storage_slug, info_hash, name, file_id, wp_path_id, target_cid, status, percent, transfer_state, retries, last_error, updated_at`
-
-func scanOfflineTaskTrack(row interface{ Scan(...any) error }) (*OfflineTaskTrackRecord, error) {
-	var r OfflineTaskTrackRecord
-	var storageSlug, infoHash, name, fileID, wpPathID, targetCID, status, transferState, lastError sql.NullString
-	var percent sql.NullFloat64
-	var retries sql.NullInt64
-	var updatedAt sql.NullTime
-	if err := row.Scan(&r.ID, &storageSlug, &infoHash, &name, &fileID, &wpPathID, &targetCID, &status, &percent, &transferState, &retries, &lastError, &updatedAt); err != nil {
-		return nil, err
-	}
-	r.StorageSlug = storageSlug.String
-	r.InfoHash = infoHash.String
-	r.Name = name.String
-	r.FileID = fileID.String
-	r.WPPathID = wpPathID.String
-	r.TargetCID = targetCID.String
-	r.Status = status.String
-	if percent.Valid {
-		r.Percent = percent.Float64
-	}
-	r.TransferState = transferState.String
-	if retries.Valid {
-		r.Retries = int(retries.Int64)
-	}
-	r.LastError = lastError.String
-	if updatedAt.Valid {
-		r.UpdatedAt = updatedAt.Time
-	}
-	return &r, nil
-}
-
-func (d *DB) GetOfflineTaskTrack(ctx context.Context, storageSlug, infoHash string) (*OfflineTaskTrackRecord, error) {
-	r, err := scanOfflineTaskTrack(d.QueryRow(ctx,
-		`SELECT `+offlineTaskTrackCols+` FROM offline_task_track WHERE storage_slug = ? AND info_hash = ? LIMIT 1`,
-		normalizeStorageSlug(storageSlug), strings.ToLower(strings.TrimSpace(infoHash)),
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-// GetOfflineTaskTrackByID 按主键 ID 查询单条离线任务追踪记录。
-func (d *DB) GetOfflineTaskTrackByID(ctx context.Context, id int64) (*OfflineTaskTrackRecord, error) {
-	if id <= 0 {
-		return nil, nil
-	}
-	r, err := scanOfflineTaskTrack(d.QueryRow(ctx,
-		`SELECT `+offlineTaskTrackCols+` FROM offline_task_track WHERE id = ? LIMIT 1`,
-		id,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-func (d *DB) ListOfflineTaskTracks(ctx context.Context, storageSlug string) ([]OfflineTaskTrackRecord, error) {
-	q := `SELECT ` + offlineTaskTrackCols + ` FROM offline_task_track`
-	args := []any{}
-	if slug := normalizeStorageSlug(storageSlug); slug != "" {
-		q += ` WHERE storage_slug = ?`
-		args = append(args, slug)
-	}
-	q += ` ORDER BY updated_at DESC, id DESC LIMIT 200`
-	rows, err := d.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]OfflineTaskTrackRecord, 0)
-	for rows.Next() {
-		r, err := scanOfflineTaskTrack(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// CountActiveOfflineTaskTracks 统计指定存储下处于活跃态（transfer_state = 'pending'）的离线任务数。
-func (d *DB) CountActiveOfflineTaskTracks(ctx context.Context, storageSlug string) (int, error) {
-	q := `SELECT COUNT(1) FROM offline_task_track WHERE transfer_state = 'pending'`
-	args := []any{}
-	if slug := normalizeStorageSlug(storageSlug); slug != "" {
-		q += ` AND storage_slug = ?`
-		args = append(args, slug)
-	}
-	var cnt int
-	if err := d.QueryRow(ctx, q, args...).Scan(&cnt); err != nil {
-		return 0, err
-	}
-	return cnt, nil
-}
-
-// ListOfflineTaskTracksByState 按整理状态集合查询离线任务追踪记录。
-func (d *DB) ListOfflineTaskTracksByState(ctx context.Context, storageSlug string, states []string, limit int) ([]OfflineTaskTrackRecord, error) {
-	if len(states) == 0 {
-		return []OfflineTaskTrackRecord{}, nil
-	}
-	if limit <= 0 || limit > 500 {
-		limit = 200
-	}
-	var conds []string
-	var args []any
-	if slug := normalizeStorageSlug(storageSlug); slug != "" {
-		conds = append(conds, `storage_slug = ?`)
-		args = append(args, slug)
-	}
-	placeholders := make([]string, 0, len(states))
-	for _, st := range states {
-		s := strings.TrimSpace(st)
-		if s == "" {
-			continue
-		}
-		placeholders = append(placeholders, `?`)
-		args = append(args, s)
-	}
-	if len(placeholders) == 0 {
-		return []OfflineTaskTrackRecord{}, nil
-	}
-	conds = append(conds, `transfer_state IN (`+strings.Join(placeholders, ",")+`)`)
-	q := `SELECT ` + offlineTaskTrackCols + ` FROM offline_task_track WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY updated_at DESC, id DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := d.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]OfflineTaskTrackRecord, 0)
-	for rows.Next() {
-		r, err := scanOfflineTaskTrack(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// UpdateOfflineTaskTrackState 局部更新离线任务的整理状态、重试次数、错误信息与可选 file_id/wp_path_id。
-func (d *DB) UpdateOfflineTaskTrackState(ctx context.Context, storageSlug, infoHash, transferState, lastError string, retries int, fileID, wpPathID string) error {
-	now := time.Now().UTC()
-	sets := []string{`transfer_state = ?`, `last_error = ?`, `retries = ?`, `updated_at = ?`}
-	args := []any{transferState, lastError, retries, now}
-	if strings.TrimSpace(fileID) != "" {
-		sets = append(sets, `file_id = ?`)
-		args = append(args, strings.TrimSpace(fileID))
-	}
-	if strings.TrimSpace(wpPathID) != "" {
-		sets = append(sets, `wp_path_id = ?`)
-		args = append(args, strings.TrimSpace(wpPathID))
-	}
-	args = append(args, normalizeStorageSlug(storageSlug), strings.ToLower(strings.TrimSpace(infoHash)))
-	_, err := d.Exec(ctx,
-		`UPDATE offline_task_track SET `+strings.Join(sets, ", ")+` WHERE storage_slug = ? AND info_hash = ?`,
-		args...,
-	)
-	return err
-}
-
-// DeleteOfflineTaskTrack 按 ID 删除单条离线任务追踪记录，返回被删记录以便按需联动远端删除。
-func (d *DB) DeleteOfflineTaskTrack(ctx context.Context, id int64) (*OfflineTaskTrackRecord, error) {
-	if id <= 0 {
-		return nil, nil
-	}
-	rec, err := d.GetOfflineTaskTrackByID(ctx, id)
-	if err != nil || rec == nil {
-		return nil, err
-	}
-	if _, err := d.Exec(ctx, `DELETE FROM offline_task_track WHERE id = ?`, id); err != nil {
-		return nil, err
-	}
-	return rec, nil
-}
-
-// DeleteOfflineTaskTrackByHash 按存储标识与 InfoHash 删除单条离线任务追踪记录。
-func (d *DB) DeleteOfflineTaskTrackByHash(ctx context.Context, storageSlug, infoHash string) error {
-	_, err := d.Exec(ctx,
-		`DELETE FROM offline_task_track WHERE storage_slug = ? AND info_hash = ?`,
-		storageSlug, strings.ToLower(strings.TrimSpace(infoHash)),
-	)
-	return err
-}
-
-// PruneOfflineTaskTracks 按状态集合与可选更新时间上限批量清理离线任务追踪记录。
-func (d *DB) PruneOfflineTaskTracks(ctx context.Context, storageSlug string, states []string, olderThan *time.Time) (int64, error) {
-	var conds []string
-	var args []any
-	if slug := normalizeStorageSlug(storageSlug); slug != "" {
-		conds = append(conds, `storage_slug = ?`)
-		args = append(args, slug)
-	}
-	if len(states) > 0 {
-		placeholders := make([]string, 0, len(states))
-		for _, st := range states {
-			s := strings.TrimSpace(st)
-			if s == "" {
-				continue
-			}
-			placeholders = append(placeholders, `?`)
-			args = append(args, s)
-		}
-		if len(placeholders) == 0 {
-			return 0, nil
-		}
-		conds = append(conds, `transfer_state IN (`+strings.Join(placeholders, ",")+`)`)
-	}
-	if olderThan != nil && !olderThan.IsZero() {
-		conds = append(conds, `updated_at < ?`)
-		args = append(args, olderThan.UTC())
-	}
-	if len(conds) == 0 {
-		return 0, nil
-	}
-	res, err := d.Exec(ctx, `DELETE FROM offline_task_track WHERE `+strings.Join(conds, " AND "), args...)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
-}
-
-// CreateEmbyDeleteConfirm 写入一条 Emby 删片二次确认记录。
-func (d *DB) CreateEmbyDeleteConfirm(ctx context.Context, rec *EmbyDeleteConfirmRecord) (int64, error) {
-	if rec.Status == "" {
-		rec.Status = "pending"
-	}
-	now := time.Now().UTC()
-	rec.CreatedAt = now
-	if d.Dialect == DialectPostgres {
-		err := d.QueryRowWrite(ctx,
-			`INSERT INTO emby_delete_confirm (server_name, item_id, item_name, item_path, cloud_path, strm_path, event_raw, status, tg_msg_id, created_at)
-			 VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-			rec.ServerName, rec.ItemID, rec.ItemName, rec.ItemPath, rec.CloudPath, rec.StrmPath, rec.EventRaw, rec.Status, rec.TGMsgID, now,
-		).Scan(&rec.ID)
-		return rec.ID, err
-	}
-	res, err := d.Exec(ctx,
-		`INSERT INTO emby_delete_confirm (server_name, item_id, item_name, item_path, cloud_path, strm_path, event_raw, status, tg_msg_id, created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		rec.ServerName, rec.ItemID, rec.ItemName, rec.ItemPath, rec.CloudPath, rec.StrmPath, rec.EventRaw, rec.Status, rec.TGMsgID, now,
-	)
-	if err != nil {
-		return 0, err
-	}
-	rec.ID, _ = res.LastInsertId()
-	return rec.ID, nil
-}
-
-// EmbyDeletePersistFailedPrefix 标记“删片已成功但终态 executed 落库失败”的持久化保护前缀（BUG-242），
-// 防止服务重启或超期自愈将其无差别复位为 pending 导致二次误删。
-const EmbyDeletePersistFailedPrefix = "[persist_failed]"
-
-const embyDeleteConfirmCols = `id, server_name, item_id, item_name, item_path, cloud_path, strm_path, event_raw, status, tg_msg_id, executing_at, last_error, created_at`
-
-func scanEmbyDeleteConfirm(row interface{ Scan(...any) error }) (*EmbyDeleteConfirmRecord, error) {
-	var r EmbyDeleteConfirmRecord
-	var serverName, itemID, itemName, itemPath, cloudPath, strmPath, eventRaw, status, tgMsgID, lastErr sql.NullString
-	var executingAt, createdAt sql.NullTime
-	if err := row.Scan(&r.ID, &serverName, &itemID, &itemName, &itemPath, &cloudPath, &strmPath, &eventRaw, &status, &tgMsgID, &executingAt, &lastErr, &createdAt); err != nil {
-		return nil, err
-	}
-	r.ServerName = serverName.String
-	r.ItemID = itemID.String
-	r.ItemName = itemName.String
-	r.ItemPath = itemPath.String
-	r.CloudPath = cloudPath.String
-	r.StrmPath = strmPath.String
-	r.EventRaw = eventRaw.String
-	r.Status = status.String
-	r.TGMsgID = tgMsgID.String
-	if executingAt.Valid {
-		t := executingAt.Time
-		r.ExecutingAt = &t
-	}
-	r.LastError = lastErr.String
-	if createdAt.Valid {
-		r.CreatedAt = createdAt.Time
-	}
-	return &r, nil
-}
-
-func (d *DB) GetEmbyDeleteConfirmByID(ctx context.Context, id int64) (*EmbyDeleteConfirmRecord, error) {
-	r, err := scanEmbyDeleteConfirm(d.QueryRow(ctx,
-		`SELECT `+embyDeleteConfirmCols+` FROM emby_delete_confirm WHERE id = ? LIMIT 1`, id,
-	))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return r, err
-}
-
-func (d *DB) ListEmbyDeleteConfirms(ctx context.Context, status string) ([]EmbyDeleteConfirmRecord, error) {
-	q := `SELECT ` + embyDeleteConfirmCols + ` FROM emby_delete_confirm`
-	args := []any{}
-	if status != "" && status != "all" {
-		q += ` WHERE status = ?`
-		args = append(args, status)
-	}
-	q += ` ORDER BY created_at DESC, id DESC LIMIT 200`
-	rows, err := d.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]EmbyDeleteConfirmRecord, 0)
-	for rows.Next() {
-		r, err := scanEmbyDeleteConfirm(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *r)
-	}
-	return out, rows.Err()
-}
-
-// ErrEmbyDeleteConfirmNotPending 表示待删确认记录已不处于 pending 状态（已被并发审批/拒绝或不存在）。
-var ErrEmbyDeleteConfirmNotPending = errors.New("emby delete confirm record is not pending")
-
-// ClaimEmbyDeleteConfirm 在单条 SQL 内原子将指定删片确认单由 fromStatus 迁移为 toStatus，并严格检查 RowsAffected == 1。
-// 当进入 executing 时同步记录 executing_at 并清空旧 last_error。
-func (d *DB) ClaimEmbyDeleteConfirm(ctx context.Context, id int64, fromStatus, toStatus string) (bool, error) {
-	if id <= 0 || strings.TrimSpace(fromStatus) == "" || strings.TrimSpace(toStatus) == "" {
-		return false, nil
-	}
-	var (
-		res sql.Result
-		err error
-	)
-	if toStatus == "executing" {
-		res, err = d.Exec(ctx,
-			`UPDATE emby_delete_confirm SET status = ?, executing_at = ?, last_error = '' WHERE id = ? AND status = ?`,
-			toStatus, time.Now().UTC(), id, fromStatus,
-		)
-	} else {
-		res, err = d.Exec(ctx,
-			`UPDATE emby_delete_confirm SET status = ? WHERE id = ? AND status = ?`,
-			toStatus, id, fromStatus,
-		)
-	}
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-func (d *DB) UpdateEmbyDeleteConfirmStatus(ctx context.Context, id int64, status, tgMsgID string) error {
-	// 状态进入 executing/rejected 时强制要求原状态为 pending，阻断并发重复审批
-	if status == "executing" {
-		var (
-			res sql.Result
-			err error
-		)
-		now := time.Now().UTC()
-		if tgMsgID != "" {
-			res, err = d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, tg_msg_id = ?, executing_at = ?, last_error = '' WHERE id = ? AND status = 'pending'`, status, tgMsgID, now, id)
-		} else {
-			res, err = d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, executing_at = ?, last_error = '' WHERE id = ? AND status = 'pending'`, status, now, id)
-		}
-		if err != nil {
-			return err
-		}
-		if n, rerr := res.RowsAffected(); rerr == nil && n != 1 {
-			return ErrEmbyDeleteConfirmNotPending
-		}
-		return nil
-	}
-	if status == "rejected" {
-		var (
-			res sql.Result
-			err error
-		)
-		if tgMsgID != "" {
-			res, err = d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, tg_msg_id = ?, last_error = '' WHERE id = ? AND status = 'pending'`, status, tgMsgID, id)
-		} else {
-			res, err = d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, last_error = '' WHERE id = ? AND status = 'pending'`, status, id)
-		}
-		if err != nil {
-			return err
-		}
-		if n, rerr := res.RowsAffected(); rerr == nil && n != 1 {
-			return ErrEmbyDeleteConfirmNotPending
-		}
-		return nil
-	}
-	if status == "executed" {
-		if tgMsgID != "" {
-			_, err := d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, tg_msg_id = ?, last_error = '' WHERE id = ?`, status, tgMsgID, id)
-			return err
-		}
-		_, err := d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, last_error = '' WHERE id = ?`, status, id)
-		return err
-	}
-	if tgMsgID != "" {
-		_, err := d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ?, tg_msg_id = ? WHERE id = ?`, status, tgMsgID, id)
-		return err
-	}
-	_, err := d.Exec(ctx, `UPDATE emby_delete_confirm SET status = ? WHERE id = ?`, status, id)
-	return err
-}
-
-// UpdateEmbyDeleteConfirmLastError 持久化记录同步删除确认单的最近一次失败摘要（或 [persist_failed] 保护标记）。
-func (d *DB) UpdateEmbyDeleteConfirmLastError(ctx context.Context, id int64, lastError string) error {
-	if id <= 0 {
-		return nil
-	}
-	msg := strings.TrimSpace(lastError)
-	if len(msg) > 512 {
-		msg = msg[:512]
-	}
-	_, err := d.Exec(ctx, `UPDATE emby_delete_confirm SET last_error = ? WHERE id = ?`, msg, id)
-	return err
-}
-
-// ResetExecutingEmbyDeleteConfirms 将所有非 [persist_failed] 保护的残留 executing Emby 删片确认记录重置为 pending（供服务启动自愈调用）。
-func (d *DB) ResetExecutingEmbyDeleteConfirms(ctx context.Context) (int64, error) {
-	res, err := d.Exec(ctx, `
-		UPDATE emby_delete_confirm
-		SET status = ?
-		WHERE status = ?
-		  AND (last_error IS NULL OR last_error NOT LIKE ?)
-	`, "pending", "executing", EmbyDeletePersistFailedPrefix+"%")
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
-}
-
-// ResetStaleExecutingEmbyDeleteConfirms 全量扫描 executing 记录（解除 LIMIT 200 截断），
-// 优先按 executing_at（为空时回退 created_at）判定超期，并严格跳过活跃集合与 [persist_failed] 保护记录（SQLite 与 PG17 强类型兼容）。
-func (d *DB) ResetStaleExecutingEmbyDeleteConfirms(ctx context.Context, olderThan time.Time, excludeIDs []int64) (int64, error) {
-	rows, err := d.Query(ctx,
-		`SELECT `+embyDeleteConfirmCols+` FROM emby_delete_confirm WHERE status = ? ORDER BY id ASC`,
-		"executing",
-	)
-	if err != nil {
-		return 0, err
-	}
-	var executingRows []EmbyDeleteConfirmRecord
-	for rows.Next() {
-		r, serr := scanEmbyDeleteConfirm(rows)
-		if serr != nil {
-			_ = rows.Close()
-			return 0, serr
-		}
-		if r != nil {
-			executingRows = append(executingRows, *r)
-		}
-	}
-	rerr := rows.Err()
-	_ = rows.Close()
-	if rerr != nil {
-		return 0, rerr
-	}
-	if len(executingRows) == 0 {
-		return 0, nil
-	}
-	exclude := make(map[int64]bool, len(excludeIDs))
-	for _, id := range excludeIDs {
-		if id > 0 {
-			exclude[id] = true
-		}
-	}
-	cutoff := olderThan.UTC()
-	var staleIDs []int64
-	for _, r := range executingRows {
-		if exclude[r.ID] {
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(r.LastError), EmbyDeletePersistFailedPrefix) {
-			continue
-		}
-		refTime := r.CreatedAt
-		if r.ExecutingAt != nil && !r.ExecutingAt.IsZero() {
-			refTime = *r.ExecutingAt
-		}
-		if !cutoff.IsZero() && !refTime.IsZero() && !refTime.UTC().Before(cutoff) {
-			continue
-		}
-		staleIDs = append(staleIDs, r.ID)
-	}
-	if len(staleIDs) == 0 {
-		return 0, nil
-	}
-	const chunkSize = 500
-	var totalAffected int64
-	for start := 0; start < len(staleIDs); start += chunkSize {
-		end := start + chunkSize
-		if end > len(staleIDs) {
-			end = len(staleIDs)
-		}
-		chunk := staleIDs[start:end]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, len(chunk)+3)
-		args = append(args, "pending", "executing", EmbyDeletePersistFailedPrefix+"%")
-		for i, id := range chunk {
-			placeholders[i] = "?"
-			args = append(args, id)
-		}
-		res, uerr := d.Exec(ctx,
-			`UPDATE emby_delete_confirm SET status = ? WHERE status = ? AND (last_error IS NULL OR last_error NOT LIKE ?) AND id IN (`+strings.Join(placeholders, ",")+`)`,
-			args...,
-		)
-		if uerr != nil {
-			return totalAffected, uerr
-		}
-		n, aerr := res.RowsAffected()
-		if aerr != nil {
-			return totalAffected, aerr
-		}
-		totalAffected += n
-	}
-	return totalAffected, nil
 }
 
 // ==================== Subscribe 补充查询 ====================

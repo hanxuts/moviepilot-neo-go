@@ -16,7 +16,6 @@ import { LogConsolePanel, STANDARD_LOG_SCOPES } from './LogConsolePanel'
 
 function resolveModalScopeLabel(scope?: string): string {
   const s = (scope || 'all').trim()
-  if (s === 'cloud139') return '云盘与 STRM'
   const found = STANDARD_LOG_SCOPES.find(item => item.id === s)
   if (found) return found.name
   if (s.startsWith('plugin:')) return s.slice('plugin:'.length) || '插件宿主'

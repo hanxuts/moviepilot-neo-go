@@ -104,9 +104,9 @@ type ReleaseGroupResult struct {
 }
 
 type releaseGroupMatcher struct {
-	ac           *acAutomaton
-	knownSet     map[string]string // lower -> canonical
-	customRegex  []*regexp.Regexp
+	ac          *acAutomaton
+	knownSet    map[string]string // lower -> canonical
+	customRegex []*regexp.Regexp
 }
 
 var (

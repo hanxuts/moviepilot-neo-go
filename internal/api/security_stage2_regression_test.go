@@ -16,7 +16,6 @@ import (
 
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud139"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -369,24 +368,6 @@ func TestStage2Security_NetTestSSRFAndCORSAndSettingsAndCloud139Phone(t *testing
 	})
 	defer cleanup()
 
-	u139Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"code":"0000","data":{"totalSize":1073741824,"usedSize":1048576}}`))
-	}))
-	defer u139Srv.Close()
-	u139Cli := cloud139.NewClient(cloud139.Config{
-		HTTPClient: u139Srv.Client(),
-	})
-	testAuth := "Basic cGM6MTM4MDAxMzgwMDA6dGVzdF90b2tlbl92YWx1ZV8xMjM0NTY="
-	u139Cli.SyncCredential(cloud139.Credential{
-		Authorization: testAuth,
-		Mode:          cloud139.ModePersonalNew,
-		APIHost:       u139Srv.URL,
-		Phone:         "13800138000",
-		ExpiresAt:     4102444800000,
-	})
-	srv.deps.Cloud139 = u139Cli
-
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	adminJWT, _ := loginUserTokens(t, ts.URL, "admin", "AdminPass123!")
@@ -464,16 +445,4 @@ func TestStage2Security_NetTestSSRFAndCORSAndSettingsAndCloud139Phone(t *testing
 		t.Fatalf("小写 apppushcredentials 也应返回 403，实际=%d", respAppPush.StatusCode)
 	}
 
-	// 5. /api/v1/cloud/139/status 不得返回明文 phone
-	req139, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/cloud/139/status", nil)
-	req139.Header.Set("Authorization", "Bearer "+adminJWT)
-	resp139, err := http.DefaultClient.Do(req139)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw139, _ := io.ReadAll(resp139.Body)
-	resp139.Body.Close()
-	if strings.Contains(string(raw139), "13800138000") || strings.Contains(string(raw139), `"phone":`) {
-		t.Fatalf("cloud/139/status 不得返回明文手机号: %s", string(raw139))
-	}
 }

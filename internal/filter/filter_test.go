@@ -228,7 +228,7 @@ func TestThreeLayerFilterEngineL1L2L3AndUpgrade(t *testing.T) {
 		},
 		Torrent: &domain.TorrentInfo{
 			Title: "Dune 2024 2160p AMZN WEB-DL HDR10 H265-NTb",
-			Size: 8 * 1024 * 1024 * 1024, Seeders: 30, DownloadVolumeFactor: 1,
+			Size:  8 * 1024 * 1024 * 1024, Seeders: 30, DownloadVolumeFactor: 1,
 		},
 	}
 	cTier0Remux := RankedCandidate{
@@ -237,7 +237,7 @@ func TestThreeLayerFilterEngineL1L2L3AndUpgrade(t *testing.T) {
 		},
 		Torrent: &domain.TorrentInfo{
 			Title: "Dune 2024 2160p UHD BluRay REMUX HEVC HDR10-FraMeSToR",
-			Size: 14 * 1024 * 1024 * 1024, Seeders: 15, DownloadVolumeFactor: 1,
+			Size:  14 * 1024 * 1024 * 1024, Seeders: 15, DownloadVolumeFactor: 1,
 		},
 	}
 

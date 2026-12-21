@@ -61,7 +61,6 @@ func TestParityP1A_SubscribeFailClosedOnMissingOrDisabledFilterGroup(t *testing.
 			Recognizer: rec,
 			Filter:     fEng,
 			Dispatcher: disp,
-			StrmStore:  database,
 		})
 		subID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
 			Name:             "Nebula Quest",
@@ -110,7 +109,6 @@ func TestParityP1A_SubscribeFailClosedOnMissingOrDisabledFilterGroup(t *testing.
 			Recognizer: rec,
 			Filter:     fEng,
 			Dispatcher: disp,
-			StrmStore:  database,
 		})
 		subID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
 			Name:             "Lunar Echo",
@@ -157,7 +155,6 @@ func TestParityP1A_SubscribeFailClosedOnMissingOrDisabledFilterGroup(t *testing.
 			Recognizer: rec,
 			Filter:     fEng,
 			Dispatcher: disp,
-			StrmStore:  database,
 		})
 		subID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
 			Name:             "Starlight Path",
@@ -197,7 +194,6 @@ func TestParityP1A_SubscribeFailClosedOnMissingOrDisabledFilterGroup(t *testing.
 			Recognizer: rec,
 			Filter:     emptyEng,
 			Dispatcher: disp,
-			StrmStore:  database,
 		})
 		subID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
 			Name:             "Comet Harbor",

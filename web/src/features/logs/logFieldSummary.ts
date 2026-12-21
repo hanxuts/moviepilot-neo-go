@@ -138,7 +138,6 @@ const HIGH_VALUE_SPECS: FieldSpec[] = [
   { key: 'wf_id', label: 'wf#', tone: 'neutral', skipZero: true },
   { key: 'transfer_id', label: 'tf#', tone: 'neutral', skipZero: true },
   { key: 'save_path', label: 'path', tone: 'neutral', format: compactPath },
-  { key: 'strm_path', label: 'strm', tone: 'neutral', format: compactPath },
 ]
 
 function formatScalarValue(raw: unknown): string | null {

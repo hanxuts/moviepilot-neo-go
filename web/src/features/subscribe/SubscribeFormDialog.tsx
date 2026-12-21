@@ -1435,7 +1435,7 @@ export function SubscribeFormDialog({
     staleTime: 60_000,
   })
 
-  // 动态加载可用存储列表（含本地、115、中国移动云盘等已配置存储）
+  // 动态加载可用存储列表（含本地与其他已配置存储）
   const storagesQuery = useQuery({
     queryKey: ['system', 'public', 'Storages'],
     queryFn: async () => {
@@ -1723,11 +1723,7 @@ export function SubscribeFormDialog({
   }, [episodeGroups, episodeGroup])
 
   const pickerStorageOptions = useMemo(() => {
-    const byType = new Map<string, string>([
-      ['local', '本地存储'],
-      ['u115', '115 网盘'],
-      ['u139', '中国移动云盘'],
-    ])
+    const byType = new Map<string, string>([['local', '本地存储']])
     for (const s of storagesQuery.data || []) {
       const key = (s.type || '').trim().toLowerCase()
       if (!key) continue
@@ -3186,7 +3182,7 @@ export function SubscribeFormDialog({
                             洗版自动替旧
                           </div>
                           <div className="mt-0.5 text-xs text-[var(--fg-muted)] leading-snug">
-                            新版入库后自动清理同集旧文件与 STRM，不动下载保种源文件；多版本订阅自动隔离防互删
+                            新版入库后自动清理同集旧文件，不动下载保种源文件；多版本订阅自动隔离防互删
                           </div>
                         </div>
                         <Switch

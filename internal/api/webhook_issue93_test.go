@@ -28,11 +28,7 @@ func TestAPIWebhook_Issue93_UnencodedFormJSON(t *testing.T) {
 	})
 	defer unsub()
 
-	wp := &mediaserver.WebhookProcessor{
-		Publisher:    bus,
-		ConfirmStore: mediaserver.NewMemoryDeleteConfirmStore(),
-	}
-	srv, _, _, _ := setupMediaServerFixesTestServer(t, nil, bus, wp)
+	srv, _, _, _ := setupMediaServerFixesTestServer(t, nil, bus)
 	handler := srv.Handler()
 
 	t.Run("accepts unencoded single-field form json with valid token", func(t *testing.T) {

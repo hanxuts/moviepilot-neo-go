@@ -1,5 +1,5 @@
 // Package api 提供 MoviePilot-Neo-Go L4 HTTP 接入网关、鉴权中间件、
-// 全部 30 组核心路由（既有 28 组全覆盖 + /cloud + /mediaproxy + /redirect）、
+// 核心业务路由、
 // NeoLog v2 全量端点、MCP 2.0 Streamable HTTP、go:embed SPA 静态托管与全量 L2/L3 引擎装配。
 // 严守架构红线：零 Cirvel 兼容路由、零 Plex 反代、mpm_ 令牌调用普通 REST 硬拦截 403。
 package api
@@ -21,8 +21,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/auth"
 	"github.com/4Nest/moviepilot-neo-go/internal/cache"
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud139"
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
@@ -32,7 +30,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/indexer"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/mcp"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaproxy"
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/metadata"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
@@ -40,7 +37,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/notify"
 	"github.com/4Nest/moviepilot-neo-go/internal/pluginhost"
 	"github.com/4Nest/moviepilot-neo-go/internal/scheduler"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 	"github.com/4Nest/moviepilot-neo-go/internal/workflow"
 )
 
@@ -53,23 +49,15 @@ type DashboardProvider interface {
 	ScheduleList(ctx context.Context) []map[string]any
 }
 
-// MediaProxyController 允许 API 层控制独立端口运行的 Neo-Warp Emby/Jellyfin 302 反代实例（严禁 Plex）。
-type MediaProxyController interface {
-	Status() map[string]any
-	Metrics() mediaproxy.MetricsSnapshot
-	Start(ctx context.Context, cfg mediaproxy.Config) error
-	Stop(ctx context.Context) error
-}
-
 // Dependencies 汇总 L4 Server 所需的全部基础设施与 L2/L3/L4 引擎依赖。
 type Dependencies struct {
-	Config *config.Manager
-	DB     *db.DB
+	Config        *config.Manager
+	DB            *db.DB
 	Logs          *logging.Manager
 	Cache         cache.Store
 	CacheRegistry *cache.Registry
 	Bus           *eventbus.Bus
-	Auth   *auth.Service
+	Auth          *auth.Service
 
 	// Phase 2 (NeoLex v2 识别引擎 + 外置 TSLM 网关 + 三层过滤洗版引擎 + 二级分类 + 本地探测)
 	Recognizer      domain.MediaRecognizer
@@ -78,7 +66,6 @@ type Dependencies struct {
 	FilterEngine    *filter.Engine
 	ExtModelClient  *extmodel.Client
 	CategoryMatcher *metainfo.CategoryMatcher
-	LocalProber     *metainfo.LocalProber
 
 	// Phase 3 (站点 / 下载器 / 元数据 / 通知 / 编排链 / 工作流 / 调度器)
 	SiteRegistry    *indexer.BundleRegistry
@@ -104,23 +91,8 @@ type Dependencies struct {
 	WorkflowSim    *workflow.Simulator
 	Scheduler      *scheduler.Scheduler
 
-	// Phase 4 (115 / 139 / STRM / Neo-Warp / MediaServer)
-	Cloud115               *cloud115.Client
-	Cloud139               *cloud139.Client
-	TreeSync               *cloud115.TreeSynchronizer
-	StrmWriter             *strm.Writer
-	StrmAuditor            *strm.Auditor
-	StrmProber             *strm.MediaInfoProber
-	StrmGenerator          *strm.Generator
-	PlayHealth             *strm.PlayHealthMonitor
-	ShareMounter           *strm.ShareMounter
-	RedirectHandler        *strm.RedirectHandler
-	DefaultStrmRoot        string
-	DefaultRedirectBaseURL string
-	MediaProxy             *mediaproxy.Proxy
-	MediaProxyCtrl         MediaProxyController
-	MediaServer            *mediaserver.Manager
-	WebhookProc            *mediaserver.WebhookProcessor
+	// Phase 4 (MediaServer)
+	MediaServer *mediaserver.Manager
 
 	// Phase 5 (Go 插件宿主 + MCP 2.0)
 	PluginManager *pluginhost.Manager
@@ -211,12 +183,12 @@ type Server struct {
 
 	workflowLifeMu    sync.Mutex
 	workflowLifeLocks map[int64]*workflowLifeLockEntry
-	dlBackfillMu        sync.Mutex
-	dlBackfillQueued    map[string]struct{}
-	dlBackfillWG        sync.WaitGroup
-	dlBackfillClosed    atomic.Bool
-	dlFallbackCacheMu   sync.RWMutex
-	dlFallbackCache     map[string]dlFallbackCacheItem
+	dlBackfillMu      sync.Mutex
+	dlBackfillQueued  map[string]struct{}
+	dlBackfillWG      sync.WaitGroup
+	dlBackfillClosed  atomic.Bool
+	dlFallbackCacheMu sync.RWMutex
+	dlFallbackCache   map[string]dlFallbackCacheItem
 
 	bgTransferInitOnce sync.Once
 	bgTransferMu       sync.Mutex
@@ -226,13 +198,6 @@ type Server struct {
 	bgTransferCancel   context.CancelFunc
 	bgTransferWG       sync.WaitGroup
 	bgTransferGrace    time.Duration
-
-	offlineSyncMu         sync.Mutex
-	offlineLastSyncAt     time.Time
-	offlineSyncCooldown   time.Duration
-	offlineSyncGroup      singleflight.Group
-	offlineDelayedTimerMu sync.Mutex
-	offlineDelayedTimer   *time.Timer
 }
 
 type dlFallbackCacheItem struct {
@@ -466,16 +431,16 @@ func (s *Server) registerCoreRoutes() {
 	s.registerSystemRoutes()    // /system (+ NeoLog v2 全量端点)
 	s.registerDashboardRoutes() // /dashboard
 
-	// Phase 2~5 全量业务路由（补齐至完整 30 组 + /redirect + 内置本地 /cookiecloud，零 Cirvel / 零 Plex 反代）
-	s.registerSiteAndSearchRoutes()      // /site, /search, /torrent
-	s.registerLocalCookieCloudRoutes()   // /cookiecloud, /api/v1/cookiecloud 内置本地 CookieCloud 服务器
-	s.registerMediaAndDiscoverRoutes()   // /media, /tmdb, /douban, /bangumi, /anilist, /discover, /recommend
-	s.registerSubscribeRoutes()          // /subscribe
+	// Phase 2~5 全量业务路由（内置本地 /cookiecloud，零 Cirvel / 零 Plex 反代）
+	s.registerSiteAndSearchRoutes()       // /site, /search, /torrent
+	s.registerLocalCookieCloudRoutes()    // /cookiecloud, /api/v1/cookiecloud 内置本地 CookieCloud 服务器
+	s.registerMediaAndDiscoverRoutes()    // /media, /tmdb, /douban, /bangumi, /anilist, /discover, /recommend
+	s.registerSubscribeRoutes()           // /subscribe
 	s.registerTransferAndDownloadRoutes() // /download, /transfer, /history, /storage, /mediaserver
-	s.registerWorkflowPluginMCPRoutes()  // /workflow, /plugin, /mcp
-	s.registerCloudWarpNotifyRoutes()    // /cloud, /mediaproxy, /redirect, /message, /notification, /webhook
-	s.registerLegacyParityRoutes()       // 老 Neo 1:1 复刻补齐端点
-	s.registerOpenAPIRoutes()            // /api/v1/openapi.json, /openapi.json 内置 OpenAPI 3.0.3 规范
+	s.registerWorkflowPluginMCPRoutes()   // /workflow, /plugin, /mcp
+	s.registerCloudWarpNotifyRoutes()     // /message, /notification, /webhook
+	s.registerLegacyParityRoutes()        // 老 Neo 1:1 复刻补齐端点
+	s.registerOpenAPIRoutes()             // /api/v1/openapi.json, /openapi.json 内置 OpenAPI 3.0.3 规范
 }
 
 // APIResponse 100% 对齐存量 schemas.Response 信封结构。

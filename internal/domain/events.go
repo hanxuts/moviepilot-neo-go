@@ -9,28 +9,21 @@ import (
 type EventType string
 
 const (
-	// 整理与云盘事件
+	// 整理事件
 	EventTransferComplete EventType = "transfer.complete"
 	EventTransferFailed   EventType = "transfer.failed"
-	EventCloudUploaded    EventType = "cloud.uploaded"
-	EventCloudLifeEvent   EventType = "cloud.life_event"
-	EventCloudGuardTrip    EventType = "cloud.guard_tripped"
-	EventCloudGuardRecover EventType = "cloud.guard_recovered"
-	EventStrmUpdated      EventType = "strm.updated"
-	EventStrmDeleted      EventType = "strm.deleted"
 
 	// 订阅与下载事件
-	EventSubscribeAdded    EventType = "subscribe.added"
-	EventSubscribeModified EventType = "subscribe.modified"
-	EventSubscribeComplete EventType = "subscribe.complete"
-	EventSubscribeDeleted  EventType = "subscribe.deleted"
+	EventSubscribeAdded      EventType = "subscribe.added"
+	EventSubscribeModified   EventType = "subscribe.modified"
+	EventSubscribeComplete   EventType = "subscribe.complete"
+	EventSubscribeDeleted    EventType = "subscribe.deleted"
 	EventDownloadAdded       EventType = "download.added"
 	EventDownloadFailed      EventType = "download.failed"
 	EventDownloadFileDeleted EventType = "download.file_deleted"
 
 	// 媒体服与 Webhook 事件
 	EventMediaServerRefresh EventType = "mediaserver.refresh"
-	EventEmbyDeletePending  EventType = "mediaserver.emby_delete_pending"
 	EventWebhookReceived    EventType = "webhook.received"
 
 	// 站点与认证事件

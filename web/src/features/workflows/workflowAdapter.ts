@@ -112,7 +112,7 @@ export const WORKFLOW_ACTION_CATALOG: WorkflowActionCatalogItem[] = [
     type: 'ScanFileAction',
     name: '扫描目录',
     category: 'source',
-    description: '扫描本地或云盘（115 / 移动云盘）目录生成待整理文件队列',
+    description: '扫描本地目录生成待整理文件队列',
     defaultData: { storage: 'local', directory: '' },
   },
   {
@@ -142,7 +142,7 @@ export const WORKFLOW_ACTION_CATALOG: WorkflowActionCatalogItem[] = [
     type: 'AddDownloadAction',
     name: '添加下载',
     category: 'action',
-    description: '将命中的种子推送至下载器或 115 离线',
+    description: '将命中的种子推送至下载器',
     defaultData: { downloader: '', save_path: '', labels: '', only_lack: false, max_downloads: null },
   },
   {
@@ -156,7 +156,7 @@ export const WORKFLOW_ACTION_CATALOG: WorkflowActionCatalogItem[] = [
     type: 'TransferFileAction',
     name: '整理文件',
     category: 'action',
-    description: '按路径投影执行整理上云与 STRM 生成',
+    description: '按路径投影执行整理入库',
     defaultData: { source: 'downloads' },
   },
   {
@@ -438,7 +438,7 @@ export function summarizeNodeParams(actionType: string, params?: Record<string, 
     }
     case 'ScanFileAction': {
       const st = String(p.storage || 'local')
-      const stLabel = st === 'u115' ? '115 网盘' : st === 'u139' ? '移动云盘' : st === 'local' ? '本地' : st
+      const stLabel = st === 'local' ? '本地' : st
       chips.push({ label: stLabel, tone: 'info' })
       if (p.directory) {
         const dir = String(p.directory).trim()
@@ -492,7 +492,7 @@ export function summarizeNodeParams(actionType: string, params?: Record<string, 
     }
     case 'ScrapeFileAction': {
       const st = String(p.storage || 'local')
-      const stLabel = st === 'u115' ? '115 网盘' : st === 'u139' ? '移动云盘' : st === 'local' ? '本地媒体库' : st
+      const stLabel = st === 'local' ? '本地媒体库' : st
       chips.push({ label: stLabel, tone: 'ok' })
       break
     }

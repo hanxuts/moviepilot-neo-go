@@ -10,10 +10,10 @@ import (
 
 // HTTP 状态码语义常量（保持 L0 零 net/http 导入依赖）。
 const (
-	PathStatusOK          = 0
-	PathStatusBadRequest  = 400
-	PathStatusForbidden   = 403
-	PathStatusNotFound    = 404
+	PathStatusOK         = 0
+	PathStatusBadRequest = 400
+	PathStatusForbidden  = 403
+	PathStatusNotFound   = 404
 )
 
 var (
@@ -35,7 +35,7 @@ var (
 	}
 )
 
-// PathGuardOptions 配置本地路径安全校验的动态保护目录、保护文件与豁免子目录（如默认 STRM 子目录）。
+// PathGuardOptions 配置本地路径安全校验的动态保护目录、保护文件与豁免子目录。
 type PathGuardOptions struct {
 	AllowRootList   bool
 	MustExist       bool

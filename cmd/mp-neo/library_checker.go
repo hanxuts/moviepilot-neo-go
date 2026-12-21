@@ -364,8 +364,8 @@ func (c *dbAndMediaServerLibraryChecker) CheckLibraryPresence(ctx context.Contex
 		}
 	}
 
-	// 3. 叠加近期刚成功整理入库的缓冲窗口（防止刚上传/生成 STRM 尚未被 Emby 扫入库就被下轮 RSS/补搜重复下单）；
-	//    手动新鲜核验（fresh）时跳过未校验磁盘的近期窗口，避免 2h/48h 内刚删除的云盘或本地文件在「清空→重算」时被复活。
+	// 3. 叠加近期刚成功整理入库的缓冲窗口（防止刚整理落盘尚未被 Emby 扫入库就被下轮 RSS/补搜重复下单）；
+	//    手动新鲜核验（fresh）时跳过未校验磁盘的近期窗口，避免 2h/48h 内刚删除的本地文件在「清空→重算」时被复活。
 	if !fresh && c.database != nil && sub.TMDBID > 0 {
 		window := 48 * time.Hour
 		if liveQueried || localOnly {

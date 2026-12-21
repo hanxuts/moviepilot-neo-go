@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,10 +11,26 @@ import (
 )
 
 func TestStorageRename_RecursiveAutoRenameDirFilesAndSubtitles(t *testing.T) {
-	env := newGroup4Env(t, nil)
+	env := newGroup2TestEnv(t)
 	defer env.cleanup()
+	ctx := context.Background()
 
-	srcDir := filepath.Join(env.mediaRoot, "[ToonsHub] Ghost Meets Gal")
+	mediaRoot := filepath.Join(t.TempDir(), "media")
+	if err := os.MkdirAll(mediaRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetConfig(ctx, "Directories", []map[string]any{{
+		"name":            "本地媒体库",
+		"storage":         "local",
+		"library_storage": "local",
+		"download_path":   filepath.Join(env.configDir, "downloads"),
+		"library_path":    mediaRoot,
+		"enabled":         true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := filepath.Join(mediaRoot, "[ToonsHub] Ghost Meets Gal")
 	seasonDir := filepath.Join(srcDir, "Season 1")
 	if err := os.MkdirAll(seasonDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -30,7 +47,7 @@ func TestStorageRename_RecursiveAutoRenameDirFilesAndSubtitles(t *testing.T) {
 	}
 
 	// 1. 重命名文件夹并勾选 recursive=true：目录本身改名 + 目录内两集视频与两个伴生字幕均同步自动重命名
-	resp, raw := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/storage/rename", env.adminToken, map[string]any{
+	resp, raw := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/storage/rename", env.token, map[string]any{
 		"storage":   "local",
 		"path":      srcDir,
 		"type":      "dir",
@@ -58,7 +75,7 @@ func TestStorageRename_RecursiveAutoRenameDirFilesAndSubtitles(t *testing.T) {
 		t.Fatalf("递归重命名汇总不符合预期: %+v raw=%s", out, string(raw))
 	}
 
-	dstDir := filepath.Join(env.mediaRoot, "Ghost Meets Gal (2026)")
+	dstDir := filepath.Join(mediaRoot, "Ghost Meets Gal (2026)")
 	entries, err := os.ReadDir(dstDir)
 	if err != nil {
 		t.Fatalf("读取新目录失败: %v", err)
@@ -96,7 +113,7 @@ func TestStorageRename_RecursiveAutoRenameDirFilesAndSubtitles(t *testing.T) {
 	}
 
 	// 2. 不改目录名，仅勾选 recursive=true 再次执行应全部识别为同名跳过（幂等、不覆盖、不报错）
-	resp2, raw2 := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/storage/rename", env.adminToken, map[string]any{
+	resp2, raw2 := doAuthedJSON(t, http.MethodPost, env.ts.URL+"/api/v1/storage/rename", env.token, map[string]any{
 		"storage":   "local",
 		"path":      dstDir,
 		"type":      "dir",

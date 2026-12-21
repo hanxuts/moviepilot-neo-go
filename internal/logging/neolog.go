@@ -49,8 +49,6 @@ var scopeLabels = map[string]string{
 	domain.ScopeSearch:       "聚合搜索",
 	domain.ScopeDownload:     "下载器",
 	domain.ScopeTransfer:     "整理入库",
-	domain.ScopeCloud115:     "115 与云盘",
-	domain.ScopeMediaProxy:   "Neo-Warp 反代",
 	domain.ScopeMetadata:     "元数据刮削",
 	domain.ScopeMediaServer:  "媒体服务器",
 	domain.ScopeWorkflow:     "工作流",
@@ -1142,7 +1140,7 @@ func (m *Manager) dispatchRecord(rec domain.LogRecord) {
 // - plugin:<id> 同时汇总进 plugin 板块
 // - DEBUG 级别日志仅留本板块（不镜像进 all，防排查或空转巡检刷屏全局摘要）
 // - metadata 仅将 WARN/ERROR 镜像进 all，避免元数据常规刮削淹没全局摘要
-// - mediaproxy、plugin / plugin:* 及其他业务/系统板块的 INFO/WARN/ERROR 默认镜像进 all
+// - plugin / plugin:* 及其他业务/系统板块的 INFO/WARN/ERROR 默认镜像进 all
 // - 非插件全局 ERROR 镜像进 system
 func (m *Manager) targetScopesFor(rec domain.LogRecord) []string {
 	seen := make(map[string]bool, 4)
@@ -1173,7 +1171,7 @@ func (m *Manager) targetScopesFor(rec domain.LogRecord) []string {
 		}
 	default:
 		if !isDebug {
-			// mediaproxy、plugin / plugin:* 及其他核心板块的 INFO/WARN/ERROR 均镜像进 all；
+			// plugin / plugin:* 及其他核心板块的 INFO/WARN/ERROR 均镜像进 all；
 			// DEBUG 仅留本板块，绝不污染全局摘要 all
 			add(domain.ScopeAll)
 		}

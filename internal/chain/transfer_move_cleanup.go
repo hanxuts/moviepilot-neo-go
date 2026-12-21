@@ -138,17 +138,16 @@ func (s *MoveCleanupSnapshot) RemoveTorrent(dlName string, hashes ...string) {
 
 // AutoDeleteMovedTorrentInput 描述单条已完成 move 整理种子的自动删种校验上下文。
 type AutoDeleteMovedTorrentInput struct {
-	DownloaderName    string
-	TorHash           string
-	Torrent           downloader.TorrentItem
-	LocalTarget       string
-	LocalRoot         string
-	BoundType         domain.MediaType
-	DestLocalPaths    []string
-	CloudSuccessCount int
-	SourceRoots       []string
-	ExcludeMatcher    *TransferExcludeMatcher
-	Snapshot          *MoveCleanupSnapshot
+	DownloaderName string
+	TorHash        string
+	Torrent        downloader.TorrentItem
+	LocalTarget    string
+	LocalRoot      string
+	BoundType      domain.MediaType
+	DestLocalPaths []string
+	SourceRoots    []string
+	ExcludeMatcher *TransferExcludeMatcher
+	Snapshot       *MoveCleanupSnapshot
 }
 
 // AutoDeleteMovedTorrentResult 返回自动删种结果与跳过原因（供调用方决定是否补贴「已整理」标签）。
@@ -163,7 +162,6 @@ type AutoDeleteMovedTorrentResult struct {
 type MovedSrcCandidate struct {
 	SrcPath       string
 	DestLocalPath string
-	CloudSuccess  bool
 	SourceRoot    string
 	DownloadHash  string
 	BoundType     domain.MediaType
@@ -327,18 +325,16 @@ func AutoDeleteMovedTorrent(ctx context.Context, deps MoveCleanupDeps, in AutoDe
 		return res
 	}
 
-	// 条件 c)：成品已成功生成（本地至少一个成品存在，或云盘有成功落库记录）
-	hasConfirmedOutput := in.CloudSuccessCount > 0
-	if !hasConfirmedOutput {
-		for _, dp := range in.DestLocalPaths {
-			cleanDest := filepath.Clean(strings.TrimSpace(dp))
-			if cleanDest == "" || cleanDest == "." {
-				continue
-			}
-			if _, serr := os.Stat(cleanDest); serr == nil {
-				hasConfirmedOutput = true
-				break
-			}
+	// 条件 c)：成品已成功生成（本地至少一个成品存在）
+	hasConfirmedOutput := false
+	for _, dp := range in.DestLocalPaths {
+		cleanDest := filepath.Clean(strings.TrimSpace(dp))
+		if cleanDest == "" || cleanDest == "." {
+			continue
+		}
+		if _, serr := os.Stat(cleanDest); serr == nil {
+			hasConfirmedOutput = true
+			break
 		}
 	}
 	if !hasConfirmedOutput {
@@ -724,13 +720,12 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 	}
 
 	type normCand struct {
-		srcClean    string
-		srcSlash    string
-		destLocal   string
-		cloudOK     bool
-		sourceRoot  string
-		wantHash    string
-		boundType   domain.MediaType
+		srcClean   string
+		srcSlash   string
+		destLocal  string
+		sourceRoot string
+		wantHash   string
+		boundType  domain.MediaType
 	}
 	normList := make([]normCand, 0, len(candidates))
 	for _, c := range candidates {
@@ -748,7 +743,6 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 			srcClean:   sc,
 			srcSlash:   ss,
 			destLocal:  strings.TrimSpace(c.DestLocalPath),
-			cloudOK:    c.CloudSuccess,
 			sourceRoot: strings.TrimSpace(c.SourceRoot),
 			wantHash:   wh,
 			boundType:  c.BoundType,
@@ -813,12 +807,11 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 			}
 
 			var (
-				matchedAny   bool
-				destLocals   []string
-				cloudCnt     int
-				srcRoots     []string
-				boundType    domain.MediaType
-				localTarget  string
+				matchedAny  bool
+				destLocals  []string
+				srcRoots    []string
+				boundType   domain.MediaType
+				localTarget string
 			)
 			for _, cand := range normList {
 				hit := false
@@ -871,9 +864,6 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 				if cand.destLocal != "" {
 					destLocals = append(destLocals, cand.destLocal)
 				}
-				if cand.cloudOK {
-					cloudCnt++
-				}
 				if cand.sourceRoot != "" {
 					srcRoots = append(srcRoots, cand.sourceRoot)
 				}
@@ -893,17 +883,16 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 			}
 
 			res := AutoDeleteMovedTorrent(ctx, deps, AutoDeleteMovedTorrentInput{
-				DownloaderName:    dlName,
-				TorHash:           torHash,
-				Torrent:           tor,
-				LocalTarget:       localTarget,
-				LocalRoot:         localRoot,
-				BoundType:         boundType,
-				DestLocalPaths:    destLocals,
-				CloudSuccessCount: cloudCnt,
-				SourceRoots:       srcRoots,
-				ExcludeMatcher:    deps.ExcludeMatcher,
-				Snapshot:          snapshot,
+				DownloaderName: dlName,
+				TorHash:        torHash,
+				Torrent:        tor,
+				LocalTarget:    localTarget,
+				LocalRoot:      localRoot,
+				BoundType:      boundType,
+				DestLocalPaths: destLocals,
+				SourceRoots:    srcRoots,
+				ExcludeMatcher: deps.ExcludeMatcher,
+				Snapshot:       snapshot,
 			})
 			if res.Deleted {
 				deletedTotal++
@@ -928,7 +917,7 @@ func AutoDeleteMovedTorrentsBySrcPaths(
 			if cand.wantHash == "" || seenWantHashInDL[cand.wantHash] {
 				continue
 			}
-			if !cand.cloudOK && cand.destLocal == "" {
+			if cand.destLocal == "" {
 				continue
 			}
 			if _, dup := releasedAbsent[cand.wantHash]; dup {

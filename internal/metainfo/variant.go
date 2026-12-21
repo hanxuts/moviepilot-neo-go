@@ -149,8 +149,8 @@ var (
 			`h\.?26[45]|x26[45]|(?:19|20)\d{2}|(?:19|20)\d{6}|\d{6}|ep?\d{1,4}|s\d{1,4}(?:ep?\d{1,4})?|` +
 			`(?:part|pt|cd|dvd|disc|disk|vol)\d+[a-z]?|(?:part|pt)[abc]|\d\.\d)$`,
 	)
-	reMultiWordCamel = regexp.MustCompile(`^[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+$`)
-	reTitleCaseWord  = regexp.MustCompile(`^[A-Z][a-z]{2,31}(?:-[A-Z][a-z]{1,31})*$`)
+	reMultiWordCamel       = regexp.MustCompile(`^[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+$`)
+	reTitleCaseWord        = regexp.MustCompile(`^[A-Z][a-z]{2,31}(?:-[A-Z][a-z]{1,31})*$`)
 	reNonASCIIBracketNoise = regexp.MustCompile(
 		`^(?:(?:简|簡|繁)(?:体|體|中|日|英|繁)?|中日|中英|简英|繁英|简日|繁日|双语|雙語|多语|多語|` +
 			`字幕|中字|无字|無字|内封|內封|内嵌|內嵌|外挂|外掛|官译|官譯|特效|` +
@@ -181,7 +181,7 @@ var (
 			`制作特辑|特辑|纪录片|紀錄片|记者见面会|記者見面會|番外|未播|彩蛋|舞台纯享版?|纯享版?|直拍|沉浸版|先导片|超前营业|超前营夜|超前企划|超前彩蛋|` +
 			`超前探班|超长营业|抢[鲜先]版?|抢先逛|陪看|观演区|福利篇|精编版?|精剪版?|精华版?|会员精选|会员版|VIP版|衍生|一镜到底版?|特别版|重逢篇))+)+`,
 	)
-	reSubBonusSubTag = regexp.MustCompile(`花絮(?:[双雙]语|[双雙]語|简|簡|繁|中英|中日|简英|繁英|外挂|外掛|内封|內封|官译|官譯|特效|中字|字幕|/|\s)*?(?:中字|字幕)`)
+	reSubBonusSubTag         = regexp.MustCompile(`花絮(?:[双雙]语|[双雙]語|简|簡|繁|中英|中日|简英|繁英|外挂|外掛|内封|內封|官译|官譯|特效|中字|字幕|/|\s)*?(?:中字|字幕)`)
 	reSubAttachedBonusClause = regexp.MustCompile(
 		`(?i)(?:^|[\s\[【(（|｜/+＋,，、]+)((?:包含|内含|內含|另附|附赠|附贈|附带|附帶|赠送|贈送|追加|含|附|带|帶)` +
 			`[^\[【(（|｜,，、]*(?:花絮|访谈|訪談|制作特辑|製作特輯|特辑|特輯|特典|彩蛋|幕后|幕後|导评|導評|评论|評論|删减|刪減|纪录片|紀錄片|见面会|見面會|音轨|音軌|番外|Bonus|Extra|Making|Interview|Featurette)).*$`,

@@ -15,7 +15,6 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
-  Cloud,
   Cpu,
   Database,
   Download,
@@ -42,9 +41,7 @@ import {
   Upload,
   Users,
   Wifi,
-  X,
   XCircle,
-  Zap,
 } from 'lucide-react'
 import type { ActiveShortcutModal } from '@/app/ShortcutModals'
 import {
@@ -56,24 +53,17 @@ import {
   ProgressiveGrid,
   SegmentedControl,
   Skeleton,
-  StatusDot,
-  Well,
   cn,
   formatBytes,
   formatDuration,
   formatRelativeTime,
   formatSpeed,
-  formatTimeMs,
   toast,
 } from '@/design-system'
-import { formatCloudChannelLabel, formatGenreName, formatMediaTypeLabel } from '@/lib/displayLabels'
-import { formatPercentSafe, type NormalizedNeoWarpMetrics } from '@/lib/formatMetrics'
-import { resolveCloud115AvatarUrl, resolveMediaImageUrl } from '@/lib/mediaImage'
+import { formatGenreName, formatMediaTypeLabel } from '@/lib/displayLabels'
+import { resolveMediaImageUrl } from '@/lib/mediaImage'
 import { stripHtmlToPlainText } from '@/lib/plainText'
 import type {
-  Cloud115AccountInfo,
-  Cloud139StatusInfo,
-  CloudGuardStatus,
   DownloaderInfo,
   LibraryRecommendSource,
   MediaStatistic,
@@ -276,10 +266,7 @@ export interface OpsStatusStripProps {
   totalSubCount: number
   activeDownloadCount: number
   failedSiteCount: number
-  cloud115IssueLabel?: string | null
   storage?: StorageStat
-  cloud115?: { total?: number; available?: number; used?: number } | null
-  cloud139?: { configured?: boolean; total?: number; available?: number; used?: number } | null
   loading?: boolean
   /** 所在仪表板卡片列宽（12=单行四格，6/8=2×2 四宫格，4=单列纵向堆栈） */
   colSpan?: 4 | 6 | 8 | 12
@@ -292,50 +279,23 @@ export function OpsStatusStrip({
   totalSubCount,
   activeDownloadCount,
   failedSiteCount,
-  cloud115IssueLabel,
   storage,
-  cloud115,
-  cloud139,
   loading = false,
   colSpan = 12,
 }: OpsStatusStripProps) {
   const upSpeed = dl?.upload_speed ?? 0
   const downSpeed = dl?.download_speed ?? 0
-  const cloudAlertCount = cloud115IssueLabel ? 1 : 0
-  const alertCount = failedSiteCount + cloudAlertCount
-  const alertTarget = failedSiteCount > 0 ? '/sites' : cloudAlertCount > 0 ? '/cloud' : '/sites'
+  const alertCount = failedSiteCount
+  const alertTarget = '/sites'
 
   const localTotal = storage?.total_storage || 0
   const localUsed = storage?.used_storage || 0
   const localPct = localTotal > 0 ? Math.min(100, Math.max(0, (localUsed / localTotal) * 100)) : null
 
-  const cTotal = storage?.cloud115_total || cloud115?.total || 0
-  const cUsed =
-    storage?.cloud115_used !== undefined
-      ? storage.cloud115_used
-      : cTotal > 0 && typeof cloud115?.used === 'number'
-        ? cloud115.used
-        : cTotal > 0 && typeof cloud115?.available === 'number'
-          ? Math.max(0, cTotal - cloud115.available)
-          : 0
-  const cPct = cTotal > 0 ? Math.min(100, Math.max(0, (cUsed / cTotal) * 100)) : null
-
-  const c139Total = cloud139?.configured ? cloud139.total || 0 : 0
-  const c139Used =
-    c139Total > 0 && typeof cloud139?.used === 'number'
-      ? cloud139.used
-      : c139Total > 0 && typeof cloud139?.available === 'number'
-        ? Math.max(0, c139Total - cloud139.available)
-        : 0
-  const c139Pct = c139Total > 0 ? Math.min(100, Math.max(0, (c139Used / c139Total) * 100)) : null
-
   const alertSummary = useMemo(() => {
-    if (alertCount === 0) return '站点与云盘通道正常'
-    const parts: string[] = []
-    if (failedSiteCount > 0) parts.push(`${failedSiteCount} 站点异常`)
-    if (cloud115IssueLabel) parts.push(cloud115IssueLabel)
-    return parts.join(' · ')
-  }, [alertCount, failedSiteCount, cloud115IssueLabel])
+    if (alertCount === 0) return '站点通道正常'
+    return `${failedSiteCount} 站点异常`
+  }, [alertCount, failedSiteCount])
 
   const isFullRow = colSpan === 12
   const gridLayoutClass =
@@ -455,22 +415,6 @@ export function OpsStatusStrip({
             <span className="whitespace-nowrap">
               本地 <span className="mp-privacy">{localPct !== null ? `${localPct.toFixed(1)}%` : '—'}</span>
             </span>
-            {cPct !== null && (
-              <>
-                <span className="text-[var(--fg-muted)] font-sans">·</span>
-                <span className="text-[var(--fg-secondary)] whitespace-nowrap">
-                  115 <span className="mp-privacy">{cPct.toFixed(1)}%</span>
-                </span>
-              </>
-            )}
-            {c139Pct !== null && (
-              <>
-                <span className="text-[var(--fg-muted)] font-sans">·</span>
-                <span className="text-[var(--fg-secondary)] whitespace-nowrap">
-                  139 <span className="mp-privacy">{c139Pct.toFixed(1)}%</span>
-                </span>
-              </>
-            )}
           </div>
         </div>
       </Link>
@@ -481,30 +425,17 @@ export function OpsStatusStrip({
 /* ==================== 1. 存储空间 (storage) ==================== */
 export function StorageWidget({
   storage,
-  cloud115,
-  hideCloud115Summary = false,
   loading,
   error,
   onRetry,
   retrying,
 }: {
   storage?: StorageStat
-  cloud115?: { total?: number; available?: number } | null
-  hideCloud115Summary?: boolean
   loading: boolean
 } & WidgetQueryStateProps) {
   const localTotal = storage?.total_storage || 0
   const localUsed = storage?.used_storage || 0
   const localPct = localTotal > 0 ? Math.min(100, Math.max(0, (localUsed / localTotal) * 100)) : 0
-
-  const cTotal = storage?.cloud115_total || cloud115?.total || 0
-  const cUsed =
-    storage?.cloud115_used !== undefined
-      ? storage.cloud115_used
-      : cTotal > 0 && typeof cloud115?.available === 'number'
-        ? Math.max(0, cTotal - cloud115.available)
-        : 0
-  const cPct = cTotal > 0 ? Math.min(100, Math.max(0, (cUsed / cTotal) * 100)) : 0
 
   return (
     <DashboardCard
@@ -560,608 +491,6 @@ export function StorageWidget({
             </div>
           </div>
 
-          {!hideCloud115Summary && cTotal > 0 && (
-            <div className="pt-2.5 border-t border-[var(--mp-hairline)] space-y-1.5">
-              <div className="flex items-center justify-between text-[12px] tabular-nums">
-                <span className="inline-flex items-center gap-1.5 text-[var(--fg-secondary)] font-medium">
-                  <Cloud className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                  115 云盘
-                </span>
-                <span className="text-[var(--fg-muted)] tabular-nums mp-privacy">
-                  {formatBytes(cUsed)} / {formatBytes(cTotal)}
-                </span>
-              </div>
-              <div className="h-[5px] w-full rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[var(--status-ok)] transition-[width] duration-300"
-                  style={{ width: `${cPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </DashboardCard>
-  )
-}
-
-/* ==================== 1.5 115 网盘专属概览卡 (cloud115) ==================== */
-function parseCooldownEndMs(raw?: string | null): number | null {
-  if (!raw || typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  if (/^\d+$/.test(trimmed)) {
-    const num = Number(trimmed)
-    if (!Number.isFinite(num) || num <= 0) return null
-    return num < 1e12 ? num * 1000 : num
-  }
-  const ms = Date.parse(trimmed)
-  return Number.isNaN(ms) ? null : ms
-}
-
-function formatCooldownRemaining(endMs: number | null, nowMs: number): string {
-  if (endMs === null) return ''
-  const diffSec = Math.ceil((endMs - nowMs) / 1000)
-  if (diffSec <= 0) return '即将恢复'
-  const hours = Math.floor(diffSec / 3600)
-  const mins = Math.floor((diffSec % 3600) / 60)
-  const secs = diffSec % 60
-  if (hours > 0) return `剩余 ${hours}h ${String(mins).padStart(2, '0')}m`
-  return `剩余 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-}
-
-function getCloudChannelHint(label: string): string {
-  if (label === '双通道') {
-    return '双通道：同时启用 OpenAPI（目录同步与直链）和 Cookie（离线与补全），自动分流降低 429 风控风险'
-  }
-  if (label === 'OpenAPI') {
-    return 'OpenAPI：115 官方开放接口通道，稳定性高、触发风控概率低'
-  }
-  if (label === 'Cookie') {
-    return 'Cookie：网页端会话通道，用于补充开放接口之外的能力'
-  }
-  return `当前活跃通道：${label}`
-}
-
-const DASHBOARD_CLOUD_TAB_KEY = 'mp-neo-dashboard-cloud-tab'
-
-export function Cloud115Widget({
-  account,
-  guard,
-  cloud139,
-  loading,
-  error,
-  guardError,
-  onRetry,
-  retrying,
-}: {
-  account?: Cloud115AccountInfo | null
-  guard?:
-    | (Partial<CloudGuardStatus> & {
-        tripped?: boolean
-        reason?: string
-        cooldown_end?: string
-        cookie_expired?: boolean
-        cookie_auth_error?: string
-      })
-    | null
-  cloud139?: Cloud139StatusInfo | null
-  loading: boolean
-  guardError?: unknown
-} & WidgetQueryStateProps) {
-  const [avatarErr, setAvatarErr] = useState(false)
-  const effectiveAccount = account?.configured ? account : guard?.account || account
-  const isUnconfigured = guard?.state === 'unconfigured'
-  const cookieExpired = Boolean(guard?.cookie_expired)
-  const configured = Boolean(
-    effectiveAccount?.configured ||
-      effectiveAccount?.user_name ||
-      effectiveAccount?.user_id ||
-      (effectiveAccount?.total || 0) > 0 ||
-      (!isUnconfigured && (guard?.has_cookie || guard?.has_openapi)),
-  )
-  const c139Configured = Boolean(cloud139?.configured)
-
-  const [selectedCloud, setSelectedCloud] = useState<'u115' | 'u139'>(() => {
-    try {
-      const saved = localStorage.getItem(DASHBOARD_CLOUD_TAB_KEY)
-      if (saved === 'u139' || saved === 'u115') return saved
-    } catch {
-      // ignore
-    }
-    return 'u115'
-  })
-
-  // 若未配置移动云盘则锁定展示 115；若仅配置了移动云盘未配置 115 则自动切至移动云盘
-  const activeCloud: 'u115' | 'u139' = !c139Configured
-    ? 'u115'
-    : !configured && !error && !guardError
-      ? 'u139'
-      : selectedCloud
-
-  const switchCloud = (next: 'u115' | 'u139') => {
-    setSelectedCloud(next)
-    try {
-      localStorage.setItem(DASHBOARD_CLOUD_TAB_KEY, next)
-    } catch {
-      // ignore
-    }
-  }
-
-  const total = effectiveAccount?.total || 0
-  const used =
-    effectiveAccount?.used !== undefined
-      ? effectiveAccount.used
-      : total > 0 && typeof effectiveAccount?.available === 'number'
-        ? Math.max(0, total - effectiveAccount.available)
-        : 0
-  const available =
-    typeof effectiveAccount?.available === 'number'
-      ? effectiveAccount.available
-      : Math.max(0, total - used)
-  const pct = total > 0 ? Math.min(100, Math.max(0, (used / total) * 100)) : 0
-
-  const isCooldown = Boolean(
-    configured &&
-      (guard?.tripped || guard?.state === 'cooldown' || guard?.state === 'openapi_cooldown'),
-  )
-  const guardState = !configured
-    ? 'idle'
-    : isCooldown
-      ? 'cooldown'
-      : cookieExpired
-        ? 'expired'
-        : guard?.state === 'degraded'
-          ? 'degraded'
-          : guardError
-            ? 'degraded'
-            : 'healthy'
-  const guardDotStatus =
-    guardState === 'healthy'
-      ? 'ok'
-      : guardState === 'cooldown'
-        ? 'err'
-        : guardState === 'expired' || guardState === 'degraded'
-          ? 'warn'
-          : 'idle'
-  const guardLabel =
-    guardState === 'healthy'
-      ? '正常'
-      : guardState === 'cooldown'
-        ? '429 冷却'
-        : guardState === 'expired'
-          ? 'Cookie 已过期'
-          : guardError && !guard
-            ? '风控未知'
-            : guardState === 'degraded'
-              ? '降级'
-              : '未连接'
-
-  const cooldownEndMs = useMemo(
-    () => parseCooldownEndMs(guard?.cooldown_end || guard?.cooldown_until || null),
-    [guard?.cooldown_end, guard?.cooldown_until],
-  )
-  const [nowMs, setNowMs] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (!isCooldown || cooldownEndMs === null) return
-    setNowMs(Date.now())
-    if (cooldownEndMs <= Date.now()) return
-    const timer = window.setInterval(() => {
-      const current = Date.now()
-      setNowMs(current)
-      if (current >= cooldownEndMs) {
-        window.clearInterval(timer)
-      }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [isCooldown, cooldownEndMs])
-
-  const cooldownRemainingText = isCooldown ? formatCooldownRemaining(cooldownEndMs, nowMs) : ''
-
-  const expireText = (() => {
-    const raw = effectiveAccount?.vip_expire
-    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return ''
-    const date = new Date(raw * 1000)
-    return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('zh-CN')
-  })()
-
-  const hasOpenAPIChannel = Boolean(effectiveAccount?.has_openapi || guard?.has_openapi)
-  const hasHealthyCookieChannel = Boolean((effectiveAccount?.has_cookie || guard?.has_cookie) && !cookieExpired)
-  const channelLabel =
-    hasOpenAPIChannel && hasHealthyCookieChannel
-      ? '双通道'
-      : hasOpenAPIChannel
-        ? 'OpenAPI'
-        : hasHealthyCookieChannel
-          ? 'Cookie'
-          : cookieExpired
-            ? 'Cookie 已过期'
-            : guard?.active_channel
-              ? formatCloudChannelLabel(guard.active_channel)
-              : ''
-
-  // 中国移动云盘（u139）展示数据
-  const c139Total = cloud139?.total || 0
-  const c139Used =
-    typeof cloud139?.used === 'number'
-      ? cloud139.used
-      : c139Total > 0 && typeof cloud139?.available === 'number'
-        ? Math.max(0, c139Total - cloud139.available)
-        : 0
-  const c139Avail =
-    typeof cloud139?.available === 'number' && Number.isFinite(cloud139.available) && cloud139.available >= 0
-      ? cloud139.available
-      : Math.max(0, c139Total - c139Used)
-  const c139Pct = c139Total > 0 ? Math.min(100, Math.max(0, (c139Used / c139Total) * 100)) : 0
-  const c139Healthy = c139Configured && cloud139?.healthy !== false
-  const c139Days =
-    typeof cloud139?.expires_in_days === 'number' && Number.isFinite(cloud139.expires_in_days)
-      ? cloud139.expires_in_days
-      : 0
-  const c139ExpiringSoon = c139Days > 0 && c139Days <= 15
-  const c139ExpireText = (() => {
-    const ts = cloud139?.expires_at
-    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
-    const date = new Date(ts > 1e12 ? ts : ts * 1000)
-    return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('zh-CN')
-  })()
-  const c139ModeLabel = cloud139?.mode === 'personal_old' ? '旧版个人云' : '新版个人云'
-  const c139DotStatus: 'ok' | 'warn' | 'err' | 'idle' = !c139Configured
-    ? 'idle'
-    : !c139Healthy
-      ? 'err'
-      : c139ExpiringSoon
-        ? 'warn'
-        : 'ok'
-  const c139StatusLabel = !c139Configured
-    ? '未连接'
-    : !c139Healthy
-      ? '异常'
-      : c139ExpiringSoon
-        ? '临期续期'
-        : '正常'
-
-  // 主账号与风控接口报错且本地无可用账号数据时，展示错误重试态而非误报「尚未连接」
-  const cardError = activeCloud === 'u115' && !configured && (error || guardError) ? error || guardError : null
-  const activeDotStatus = activeCloud === 'u139' ? c139DotStatus : guardDotStatus
-  const activeStatusLabel = activeCloud === 'u139' ? c139StatusLabel : guardLabel
-  const activeTitle = activeCloud === 'u139' ? '中国移动云盘' : '115 网盘'
-
-  return (
-    <DashboardCard
-      title={activeTitle}
-      className="h-full min-h-[168px]"
-      error={cardError}
-      errorTitle="115 网盘状态加载失败"
-      onRetry={onRetry}
-      retrying={retrying}
-      append={
-        <div className="flex items-center gap-2">
-          {c139Configured && (
-            <SegmentedControl<'u115' | 'u139'>
-              size="xs"
-              roleMode="tab"
-              ariaLabel="切换网盘"
-              value={activeCloud}
-              onValueChange={switchCloud}
-              options={[
-                {
-                  value: 'u115',
-                  label: '115',
-                  icon: (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        guardDotStatus === 'ok'
-                          ? 'bg-[var(--status-ok)]'
-                          : guardDotStatus === 'err'
-                            ? 'bg-[var(--status-err)]'
-                            : guardDotStatus === 'warn'
-                              ? 'bg-[var(--status-warn)]'
-                              : 'bg-[var(--fg-muted)]/50',
-                      )}
-                    />
-                  ),
-                },
-                {
-                  value: 'u139',
-                  label: '移动',
-                  icon: (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        c139DotStatus === 'ok'
-                          ? 'bg-[var(--status-ok)]'
-                          : c139DotStatus === 'err'
-                            ? 'bg-[var(--status-err)]'
-                            : c139DotStatus === 'warn'
-                              ? 'bg-[var(--status-warn)]'
-                              : 'bg-[var(--fg-muted)]/50',
-                      )}
-                    />
-                  ),
-                },
-              ]}
-            />
-          )}
-          {!cardError && (!c139Configured || activeDotStatus !== 'ok') && (
-            <StatusDot
-              status={activeDotStatus}
-              pulse={activeCloud === 'u115' && guardState === 'cooldown'}
-              label={activeStatusLabel}
-            />
-          )}
-          <Link
-            to="/cloud"
-            className="mp-touch-target text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center gap-0.5 transition-colors"
-          >
-            工作台 <ArrowUpRight className="h-3 w-3" />
-          </Link>
-        </div>
-      }
-    >
-      {activeCloud === 'u139' ? (
-        <div className="flex-1 flex flex-col justify-between gap-3">
-          {/* 移动云盘账号摘要 */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="h-9 w-9 rounded-full border border-[var(--border-subtle)] bg-[var(--tone-cyan-soft)] text-[var(--tone-cyan)] flex items-center justify-center shrink-0">
-                <Cloud className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[13px] font-semibold text-[var(--fg-primary)] truncate mp-privacy">
-                    {cloud139?.phone_masked || cloud139?.user_name || '移动云盘'}
-                  </span>
-                  <Badge tone="info">{c139ModeLabel}</Badge>
-                </div>
-                <div className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums flex items-center gap-1.5 flex-wrap">
-                  {c139ExpireText && (
-                    <span>
-                      至 <span className="mp-privacy">{c139ExpireText}</span>
-                    </span>
-                  )}
-                  {c139ExpireText && c139Days > 0 && <span className="opacity-50">·</span>}
-                  {c139Days > 0 && (
-                    <span>
-                      令牌剩余 <span className="mp-privacy">{c139Days} 天</span>
-                    </span>
-                  )}
-                  {!c139ExpireText && c139Days <= 0 && '已授权连接'}
-                </div>
-              </div>
-            </div>
-            <Badge
-              tone={c139ExpiringSoon ? 'warn' : 'neutral'}
-              title="剩余有效期不足 15 天时系统将自动续期令牌"
-              className="shrink-0 cursor-help"
-            >
-              {c139ExpiringSoon ? '即将续期' : '自动续期'}
-            </Badge>
-          </div>
-
-          {/* 移动云盘空间容量进度 */}
-          {c139Total > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                <div className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] leading-tight mp-privacy">
-                  {cloud139?.total_format || formatBytes(c139Total)}
-                </div>
-                <span className="text-[12px] text-[var(--fg-muted)]">
-                  剩余 <span className="mp-privacy">{cloud139?.remain_format || formatBytes(c139Avail)}</span>
-                </span>
-              </div>
-              <div className="h-[6px] w-full rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
-                <div
-                  className={cn(
-                    'h-full rounded-full transition-[width] duration-300',
-                    c139Pct > 90
-                      ? 'bg-[var(--status-err)]'
-                      : c139Pct > 75
-                        ? 'bg-[var(--status-warn)]'
-                        : 'bg-[var(--status-ok)]',
-                  )}
-                  style={{ width: `${c139Pct}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[12px] text-[var(--fg-secondary)] tabular-nums">
-                <span>
-                  已用 <span className="mp-privacy">{cloud139?.used_format || formatBytes(c139Used)}</span>
-                </span>
-                <span className="font-medium mp-privacy">{c139Pct.toFixed(1)}%</span>
-              </div>
-            </div>
-          )}
-
-          {!c139Healthy && (
-            <div
-              role="alert"
-              className="rounded-[9px] bg-[var(--status-err-soft)] px-2.5 py-2 flex items-center justify-between gap-2 mp-text-ui text-[var(--status-err)]"
-            >
-              <span className="inline-flex items-center gap-1.5 truncate font-medium">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{cloud139?.error || '移动云盘连接异常，请检查凭据'}</span>
-              </span>
-              <Link
-                to="/cloud"
-                className="mp-touch-target shrink-0 inline-flex items-center gap-0.5 font-semibold hover:underline whitespace-nowrap"
-              >
-                前往处理
-                <ArrowUpRight className="h-3 w-3" />
-              </Link>
-            </div>
-          )}
-        </div>
-      ) : loading ? (
-        <div className="space-y-3 my-auto">
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-5 w-40" />
-          <Skeleton className="h-2 w-full" />
-        </div>
-      ) : !configured ? (
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 py-4 text-center">
-          <span className="h-9 w-9 rounded-xl bg-[var(--status-info-soft)] text-[var(--status-info)] flex items-center justify-center">
-            <Cloud className="h-4 w-4" />
-          </span>
-          <div className="text-xs font-medium text-[var(--fg-secondary)]">尚未连接 115 网盘</div>
-          <Link
-            to="/cloud"
-            className="mp-touch-target inline-flex items-center text-[12px] font-medium text-[var(--accent-text)] hover:underline"
-          >
-            前往云盘工作台扫码授权
-          </Link>
-        </div>
-      ) : (
-        <div className="flex-1 flex flex-col justify-between gap-3">
-          {/* 账号摘要（敏感信息包裹 mp-privacy / mp-privacy-media） */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="h-9 w-9 rounded-full overflow-hidden border border-[var(--border-subtle)] bg-[var(--status-info-soft)] text-[var(--status-info)] flex items-center justify-center shrink-0">
-                {effectiveAccount?.avatar && !avatarErr ? (
-                  <img
-                    src={resolveCloud115AvatarUrl(effectiveAccount.avatar) || effectiveAccount.avatar}
-                    alt={effectiveAccount.user_name || '115'}
-                    loading="lazy"
-                    decoding="async"
-                    onError={() => setAvatarErr(true)}
-                    className="h-full w-full object-cover mp-privacy-media"
-                  />
-                ) : (
-                  <Cloud className="h-4 w-4" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[13px] font-semibold text-[var(--fg-primary)] truncate mp-privacy">
-                    {effectiveAccount?.user_name || '115 账号'}
-                  </span>
-                  {effectiveAccount?.vip_level && <Badge tone="info">{effectiveAccount.vip_level}</Badge>}
-                </div>
-                <div className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums flex items-center gap-1.5 flex-wrap">
-                  {effectiveAccount?.user_id && <span className="mp-privacy">UID {effectiveAccount.user_id}</span>}
-                  {effectiveAccount?.user_id && expireText && <span className="opacity-50">·</span>}
-                  {expireText && (
-                    <span>
-                      至 <span className="mp-privacy">{expireText}</span>
-                    </span>
-                  )}
-                  {!effectiveAccount?.user_id && !expireText && '已授权连接'}
-                </div>
-              </div>
-            </div>
-            {channelLabel && (
-              <Badge
-                tone="neutral"
-                title={getCloudChannelHint(channelLabel)}
-                className="shrink-0 cursor-help"
-              >
-                {channelLabel}
-              </Badge>
-            )}
-          </div>
-
-          {/* 空间容量进度 */}
-          {total > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                <div className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] leading-tight mp-privacy">
-                  {effectiveAccount?.total_format || formatBytes(total)}
-                </div>
-                <span className="text-[12px] text-[var(--fg-muted)]">
-                  剩余 <span className="mp-privacy">{effectiveAccount?.remain_format || formatBytes(available)}</span>
-                </span>
-              </div>
-              <div className="h-[6px] w-full rounded-full bg-[var(--tile-hover-bg)] overflow-hidden">
-                <div
-                  className={cn(
-                    'h-full rounded-full transition-[width] duration-300',
-                    pct > 90
-                      ? 'bg-[var(--status-err)]'
-                      : pct > 75
-                        ? 'bg-[var(--status-warn)]'
-                        : 'bg-[var(--status-ok)]',
-                  )}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[12px] text-[var(--fg-secondary)] tabular-nums">
-                <span>
-                  已用 <span className="mp-privacy">{effectiveAccount?.used_format || formatBytes(used)}</span>
-                </span>
-                <span className="font-medium mp-privacy">{pct.toFixed(1)}%</span>
-              </div>
-            </div>
-          )}
-
-          {/* 429 风控冷却横幅：展示原因、实时倒计时与前往云盘处理入口 */}
-          {guardState === 'cooldown' ? (
-            <div
-              role="alert"
-              className="rounded-[9px] bg-[var(--status-err-soft)] px-2.5 py-2 flex items-center justify-between gap-2 mp-text-ui text-[var(--status-err)]"
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate font-medium">
-                  {guard?.reason || '429 风控冷却保护中'}
-                </span>
-                {cooldownRemainingText && (
-                  <span
-                    data-testid="cloud115-cooldown-countdown"
-                    className="shrink-0 font-semibold tabular-nums px-1.5 py-0.5 rounded-[5px] bg-[var(--bg-surface)]/45"
-                  >
-                    {cooldownRemainingText}
-                  </span>
-                )}
-              </div>
-              <Link
-                to="/cloud"
-                className="mp-touch-target shrink-0 inline-flex items-center gap-0.5 font-semibold hover:underline whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] rounded-[4px]"
-              >
-                前往云盘处理
-                <ArrowUpRight className="h-3 w-3" />
-              </Link>
-            </div>
-          ) : guardState === 'expired' ? (
-            <div
-              role="alert"
-              className="rounded-[9px] bg-[var(--status-warn-soft)] px-2.5 py-2 flex items-center justify-between gap-2 mp-text-ui text-[var(--status-warn)]"
-            >
-              <span className="inline-flex items-center gap-1.5 min-w-0 font-medium">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate" title={guard?.cookie_auth_error || '115 Cookie 已过期，请重新登录'}>
-                  {hasOpenAPIChannel
-                    ? 'Cookie 已过期（当前走 OpenAPI 通道）'
-                    : guard?.cookie_auth_error || '115 Cookie 已过期，请重新登录'}
-                </span>
-              </span>
-              <Link
-                to="/cloud"
-                className="mp-touch-target shrink-0 inline-flex items-center gap-0.5 font-semibold hover:underline whitespace-nowrap"
-              >
-                重新登录
-                <ArrowUpRight className="h-3 w-3" />
-              </Link>
-            </div>
-          ) : guardError ? (
-            <div className="rounded-[9px] bg-[var(--status-warn-soft)] px-2.5 py-1.5 flex items-center justify-between gap-2 mp-text-ui text-[var(--status-warn)]">
-              <span className="inline-flex items-center gap-1.5 truncate">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">风控状态获取失败</span>
-              </span>
-              {onRetry && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="mp-touch-target shrink-0 font-medium hover:underline cursor-pointer"
-                >
-                  重试
-                </button>
-              )}
-            </div>
-          ) : null}
         </div>
       )}
     </DashboardCard>
@@ -2029,18 +1358,10 @@ function RecentImportRow({ item }: { item: TransferHistoryItem }) {
   const [expanded, setExpanded] = useState(false)
   const posterUrl = !imgFailed ? resolveMediaImageUrl(item.image, 'w185') || item.image || '' : ''
   const epText = item.type === '电影' || (item.episodes || '').toUpperCase() === 'E00' ? '' : item.episodes
-  const destSlug = (item.dest_storage || '').trim().toLowerCase()
-  const cloudBadgeLabel =
-    destSlug === 'u139' || destSlug === '139' || destSlug === '139yun' || destSlug === 'cloud139'
-      ? '移动云盘'
-      : item.cloud_uploaded || destSlug === 'u115' || destSlug === '115'
-        ? '115'
-        : undefined
   const metaText = [
     item.type ? formatMediaTypeLabel(item.type) : '',
     item.seasons,
     epText,
-    cloudBadgeLabel,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -2616,201 +1937,6 @@ export function SchedulerWidget({
         </div>
       )}
     </DashboardCard>
-  )
-}
-
-/* ==================== 7. 302 直链反代 (neowarp) ==================== */
-export function NeoWarpWidget({
-  warp,
-  loading,
-  error,
-  onRetry,
-  retrying,
-}: {
-  warp?: NormalizedNeoWarpMetrics | null
-  loading: boolean
-} & WidgetQueryStateProps) {
-  const isInactive =
-    !warp?.enabled &&
-    (warp?.requests_today ?? 0) === 0 &&
-    (warp?.mediainfo_cached ?? 0) === 0 &&
-    (warp?.redirect_hit_rate ?? 0) === 0 &&
-    (warp?.avg_latency_ms ?? 0) === 0
-
-  return (
-    <DashboardCard
-      title="302 直链反代"
-      className="h-full min-h-[168px]"
-      error={error}
-      onRetry={onRetry}
-      retrying={retrying}
-      append={
-        <div className="flex items-center gap-3">
-          {!error && (
-            <StatusDot
-              status={warp?.enabled ? 'ok' : 'idle'}
-              pulse={Boolean(warp?.enabled)}
-              label={warp?.enabled ? `:${warp.listen_port || 8097}` : '未启用'}
-              className="mp-privacy"
-            />
-          )}
-          <Link
-            to="/cloud"
-            className="mp-touch-target text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] inline-flex items-center gap-0.5 transition-colors"
-          >
-            云盘 <ArrowUpRight className="h-3 w-3" />
-          </Link>
-        </div>
-      }
-    >
-      {loading ? (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full" />
-          ))}
-        </div>
-      ) : isInactive ? (
-        <Well
-          padding="sm"
-          className="my-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 py-3"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="h-9 w-9 rounded-[9px] bg-[var(--tile-bg)] text-[var(--fg-muted)] flex items-center justify-center shrink-0">
-              <Zap className="h-[18px] w-[18px]" />
-            </span>
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-[var(--fg-primary)]">302 直链反代尚未启用</div>
-              <p className="mt-0.5 text-[12px] text-[var(--fg-muted)] truncate">
-                开启后可将网盘播放流量直连云端，降低服务器带宽占用并加速起播
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/cloud"
-            className="mp-touch-target inline-flex items-center justify-center gap-1 h-8 px-3 rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:brightness-110 text-[12px] font-medium shrink-0 transition-[background-color,filter]"
-          >
-            <span>前往配置</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </Link>
-        </Well>
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-0 md:divide-x md:divide-[var(--mp-hairline)]">
-          {[
-            {
-              label: '302 命中率',
-              value: formatPercentSafe(warp?.redirect_hit_rate),
-              sub: `${warp?.requests_today ?? 0} 次起播`,
-              hint: '播放器直连云端 302 重定向的命中比例，命中越高服务器带宽占用越低',
-              subHint: '今日已处理的播放起播请求总数',
-              tone: 'text-[var(--fg-primary)]',
-              icon: Zap,
-              iconBg: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
-            },
-            {
-              label: '预热命中',
-              value: formatPercentSafe(warp?.preheat_hit_rate),
-              sub: '详情 / 播放预热',
-              hint: '浏览详情页或开播前提前缓存直链与媒体信息的命中率，可明显缩短起播等待时间',
-              subHint: '包含详情页浏览预热与连续剧下一集播放预热',
-              tone: 'text-[var(--status-ok)]',
-              icon: Activity,
-              iconBg: 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]',
-            },
-            {
-              label: '平均响应',
-              value: warp && warp.avg_latency_ms !== null ? formatTimeMs(warp.avg_latency_ms) : '—',
-              sub: `拦截探针 ${warp?.ffprobe_blocked_today ?? 0}`,
-              hint: '302 直链签名与重定向响应的平均耗时',
-              subHint: '拦截探针：今日已拦截的 Emby / 播放器 ffprobe 探测请求，避免高频探测触发云盘风控',
-              tone: 'text-[var(--accent-text)]',
-              icon: Clock,
-              iconBg: 'bg-[var(--status-info-soft)] text-[var(--status-info)]',
-            },
-            {
-              label: 'MediaInfo 缓存',
-              value: (warp?.mediainfo_cached ?? 0).toLocaleString(),
-              sub: `待补全 ${warp?.mediainfo_pending ?? 0}`,
-              hint: '已缓存完整音视频编码/字幕流信息的 STRM 条目数，播放时无需重复探测',
-              subHint: '待补全：尚未获取完整 MediaInfo 的 STRM 条目数，将由后台队列低频自动补全',
-              tone: 'text-[var(--fg-primary)]',
-              icon: Cloud,
-              iconBg: 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]',
-            },
-          ].map((cell, idx) => {
-            const Icon = cell.icon
-            return (
-              <div
-                key={cell.label}
-                title={cell.hint}
-                className={cn(
-                  'flex items-center gap-3 rounded-[10px] md:rounded-none bg-[var(--surface-recessed)] md:bg-transparent p-3 md:py-1.5',
-                  idx === 0 ? 'md:pr-4 md:pl-0' : idx === 3 ? 'md:pl-4 md:pr-0' : 'md:px-4',
-                )}
-              >
-                <span className={cn('h-9 w-9 rounded-[9px] flex items-center justify-center shrink-0', cell.iconBg)}>
-                  <Icon className="h-[18px] w-[18px]" />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[12px] text-[var(--fg-muted)] cursor-help">{cell.label}</div>
-                  <div className={cn('mt-0.5 text-[20px] font-semibold tabular-nums leading-6 mp-privacy', cell.tone)}>
-                    {cell.value}
-                  </div>
-                  <div
-                    title={cell.subHint}
-                    className="mt-0.5 mp-text-ui text-[var(--fg-muted)] tabular-nums truncate cursor-help mp-privacy"
-                  >
-                    {cell.sub}
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </DashboardCard>
-  )
-}
-
-/* ==================== 7.5 云盘与 302 未启用合并引导条 ==================== */
-export function CloudWarpSetupBanner({ onDismiss }: { onDismiss: () => void }) {
-  return (
-    <section
-      aria-label="云盘与 302 直链引导"
-      data-testid="dashboard-cloud-warp-banner"
-      className="mp-card px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
-    >
-      <div className="flex items-center gap-3 min-w-0 flex-1">
-        <span className="h-8 w-8 rounded-[9px] bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
-          <Cloud className="h-4 w-4" aria-hidden="true" />
-        </span>
-        <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-2">
-          <span className="text-[13px] font-semibold text-[var(--fg-primary)] shrink-0">
-            尚未连接网盘与 302 直链反代
-          </span>
-          <span className="text-xs text-[var(--fg-muted)] truncate">
-            接入 115 / 移动云盘并启用 302 加速，直连云端影音降低带宽占用
-          </span>
-        </div>
-      </div>
-      <div className="flex items-center gap-2 shrink-0">
-        <Link
-          to="/cloud"
-          className="mp-touch-target inline-flex items-center gap-1 h-8 px-3 rounded-[8px] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:brightness-110 text-xs font-medium whitespace-nowrap transition-[background-color,filter]"
-        >
-          <span>前往云盘 / 302 设置</span>
-          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </Link>
-        <button
-          type="button"
-          onClick={onDismiss}
-          title="收起引导条"
-          aria-label="收起云盘与 302 引导条"
-          className="mp-touch-target h-7 w-7 rounded-[7px] inline-flex items-center justify-center text-[var(--fg-muted)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-    </section>
   )
 }
 

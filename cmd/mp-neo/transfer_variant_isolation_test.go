@@ -20,64 +20,6 @@ func TestDefaultTVRenameFormatHasVariant(t *testing.T) {
 	}
 }
 
-func TestCollectUpgradeReplaceOldTargetsIsolatesContentVariant(t *testing.T) {
-	h := newUpgradeHarness(t, true, nil)
-	sub := &chain.SubscribeRecord{
-		ID:                  1,
-		Type:                domain.MediaTypeTV,
-		TMDBID:              209867,
-		Name:                "Frieren",
-		Season:              1,
-		BestVersion:         true,
-		ReplaceOldOnUpgrade: true,
-	}
-	media := &domain.MediaInfo{TMDBID: 209867, Type: domain.MediaTypeTV, Title: "Frieren", Year: "2023"}
-	dirRule := resolvedDirectoryPolicy{DestStorage: "u115", DestRoot: "/media", Mode: chain.TransferModeLocalUpload115}
-
-	// 预先落库正片 S01E11 和 Pure S01E11（seedOldCR 写入固定季集 S01/E11）
-	mainCloud := "/media/Frieren (2023)/Season 01/Frieren - S01E11 - 1080p CR.mkv"
-	pureCloud := "/media/Frieren (2023)/Season 01/Frieren - S01E11 - 1080p [Pure].mkv"
-	h.seedOldCR(t, mainCloud, "fid_main", "pc_main", nil)
-	h.seedOldCR(t, pureCloud, "fid_pure", "pc_pure", nil)
-
-	s1, e11 := 1, 11
-	// 1. Plus 衍生变体入库：不可删正片，也不可删 Pure
-	plusRel, _ := domain.NewMediaRelPath("Frieren (2023)/Season 01/Frieren - S01E11 - 1080p [Plus].mkv")
-	plusPM := &domain.ParsedMedia{Title: "Frieren", BeginSeason: &s1, BeginEpisode: &e11, ContentVariant: domain.ContentVariant("Plus")}
-	if got := collectUpgradeReplaceOldTargets(h.ctx, h.deps, sub, media, plusPM, dirRule, plusRel, "/raw/plus.mkv", 1, []int{11}, "", 1, false, false, false, false); len(got) != 0 {
-		t.Fatalf("Plus 变体入库不应删除正片或 Pure，实际=%+v", got)
-	}
-
-	// 2. Pure 衍生变体升级：仅能删旧 Pure，绝不可删正片
-	pureNewRel, _ := domain.NewMediaRelPath("Frieren (2023)/Season 01/Frieren - S01E11 - 2160p [Pure].mkv")
-	purePM := &domain.ParsedMedia{Title: "Frieren", BeginSeason: &s1, BeginEpisode: &e11, ContentVariant: domain.ContentVariant("Pure")}
-	gotPure := collectUpgradeReplaceOldTargets(h.ctx, h.deps, sub, media, purePM, dirRule, pureNewRel, "/raw/pure2160.mkv", 1, []int{11}, "", 1, false, false, false, false)
-	if len(gotPure) != 1 || gotPure[0].RemoteFileID != "fid_pure" {
-		t.Fatalf("Pure 升级应仅替换旧 Pure(fid_pure)，实际=%+v", gotPure)
-	}
-
-	// 3. 正片洗版升级：仅能删旧正片，绝不可删 Pure
-	mainNewRel, _ := domain.NewMediaRelPath("Frieren (2023)/Season 01/Frieren - S01E11 - 2160p Sub.mkv")
-	mainPM := &domain.ParsedMedia{Title: "Frieren", BeginSeason: &s1, BeginEpisode: &e11}
-	gotMain := collectUpgradeReplaceOldTargets(h.ctx, h.deps, sub, media, mainPM, dirRule, mainNewRel, "/raw/main2160.mkv", 1, []int{11}, "", 1, false, false, false, false)
-	if len(gotMain) != 1 || gotMain[0].RemoteFileID != "fid_main" {
-		t.Fatalf("正片升级应仅替换旧正片(fid_main)，实际=%+v", gotMain)
-	}
-
-	// 4. 多版本分支：ExistingRelPaths 里存的是正片，Pure 变体入库绝不可误删
-	subMV := *sub
-	subMV.VersionRules = []chain.VersionRule{
-		{VersionID: "v1", Enabled: ptrBool(true)},
-		{VersionID: "v2", Enabled: ptrBool(true)},
-	}
-	subMV.VersionProgress = map[string]chain.VersionProgress{
-		"v1": {ExistingRelPaths: map[int]string{11: "Frieren (2023)/Season 01/Frieren - S01E11 - 1080p CR.mkv"}},
-	}
-	if got := collectUpgradeReplaceOldTargets(h.ctx, h.deps, &subMV, media, purePM, dirRule, pureNewRel, "/raw/pure2160.mkv", 1, []int{11}, "v1", 1, false, false, false, false); len(got) != 0 {
-		t.Fatalf("多版本分支 Pure 变体不应删除正片 ExistingRelPaths，实际=%+v", got)
-	}
-}
-
 func TestEnrichParsedFromTorrentNameCopiesContentVariant(t *testing.T) {
 	dst := &domain.ParsedMedia{Title: "Show"}
 	src := &domain.ParsedMedia{Title: "Show", ContentVariant: domain.ContentVariant("Pure")}
@@ -114,9 +56,9 @@ func TestTransferPublishFailureCarriesContentVariant(t *testing.T) {
 	tc := chain.NewTransferChain(chain.TransferChainDeps{Events: bus})
 	defer tc.Close()
 	tc.RecordBlockedFailure(context.Background(), chain.TransferTask{
-		SrcPath: "/dl/Show.S01E02.Pure.mkv",
-		Parsed:  &domain.ParsedMedia{ContentVariant: domain.ContentVariant("Pure")},
-		Season:  1,
+		SrcPath:  "/dl/Show.S01E02.Pure.mkv",
+		Parsed:   &domain.ParsedMedia{ContentVariant: domain.ContentVariant("Pure")},
+		Season:   1,
 		Episodes: []int{2},
 	}, "test blocked")
 

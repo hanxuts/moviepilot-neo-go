@@ -508,7 +508,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
               ts_ms: 1760000020000,
               level: 'ERROR',
               scope: 'transfer',
-              msg: 'open /media/strm/demo.strm.tmp: permission denied',
+              msg: 'open /media/incoming/demo.mkv.tmp: permission denied',
             },
           ],
         }
@@ -525,7 +525,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
 
     await waitFor(() => {
       expect(screen.getByTestId('log-alert-banner')).toBeTruthy()
-      expect(screen.getByText(/open \/media\/strm\/demo\.strm\.tmp: permission denied/)).toBeTruthy()
+      expect(screen.getByText(/open \/media\/incoming\/demo\.mkv\.tmp: permission denied/)).toBeTruthy()
     })
 
     fireEvent.click(screen.getByTestId('log-ack-btn'))
@@ -537,7 +537,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
       expect(screen.queryByTestId('log-alert-banner')).toBeNull()
     })
     // 历史报错日志记录仍然完好保留，并未因消除红点而被删除
-    expect(screen.getByText(/open \/media\/strm\/demo\.strm\.tmp: permission denied/)).toBeTruthy()
+    expect(screen.getByText(/open \/media\/incoming\/demo\.mkv\.tmp: permission denied/)).toBeTruthy()
   })
 
   it('窄屏栅格轨道为 auto + minmax(0,1fr) 防止药丸条撑高，非法 ts_ms 不渲染 NaN 且排障跳转链接有效', async () => {
@@ -627,8 +627,8 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
               seq: 701,
               ts_ms: 1760000001000,
               level: 'INFO',
-              scope: 'cloud115',
-              msg: '115 登录态校验完成',
+              scope: 'transfer',
+              msg: '账号登录态校验完成',
               fields: {
                 cookie: 'UID=secret_u; CID=secret_c',
                 nested: { token: 'secret_tok_999', safe_field: 'visible_ok' },
@@ -647,7 +647,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
       </QueryClientProvider>,
     )
 
-    const msgEl = await screen.findByText('115 登录态校验完成')
+    const msgEl = await screen.findByText('账号登录态校验完成')
     expect(msgEl.className).toContain('mp-privacy')
 
     // 展开日志：敏感凭据全部脱敏为 [REDACTED]，安全字段正常保留
@@ -674,7 +674,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
       sseCalls[0]?.onEvent?.({
         event: 'batch',
         id: '702',
-        data: JSON.stringify([{ seq: 702, ts_ms: 1760000002000, level: 'INFO', scope: 'cloud115', msg: '暂存的新实时日志' }]),
+        data: JSON.stringify([{ seq: 702, ts_ms: 1760000002000, level: 'INFO', scope: 'transfer', msg: '暂存的新实时日志' }]),
       })
     })
 
@@ -730,7 +730,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
         return {
           scopes: [
             { scope: 'all', label: '全局摘要', level: 'INFO', error_count_1h: 0, warning_count_1h: 0, file_size: 4096 },
-            { scope: 'mediaproxy', label: 'Neo-Warp 302', level: 'INFO', error_count_1h: 0, warning_count_1h: 0, file_size: 1024 },
+            { scope: 'search', label: '资源聚搜', level: 'INFO', error_count_1h: 0, warning_count_1h: 0, file_size: 1024 },
           ],
           total_bytes: 5120,
           quota_mb: 200,
@@ -738,10 +738,10 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
       }
       if (endpoint === 'system/logging/query') {
         queryCalls.push(params || {})
-        if (params?.scope === 'mediaproxy') {
+        if (params?.scope === 'search') {
           return {
             items: [
-              { seq: 901, ts_ms: 1760000090000, level: 'INFO', scope: 'mediaproxy', msg: '302 回源签发成功' },
+              { seq: 901, ts_ms: 1760000090000, level: 'INFO', scope: 'search', msg: '搜索聚合完成' },
             ],
             has_more: false,
             next_cursor: 901,
@@ -764,7 +764,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
             items: [
               { seq: 301, ts_ms: 1760000030100, level: 'INFO', scope: 'download', msg: '第1页较早日志' },
               { seq: 202, ts_ms: 1760000020200, level: 'INFO', scope: 'plugin:AutoSign', msg: '第2页历史插件日志' },
-              { seq: 201, ts_ms: 1760000020100, level: 'INFO', scope: 'mediaproxy', msg: '第2页历史302日志' },
+              { seq: 201, ts_ms: 1760000020100, level: 'INFO', scope: 'search', msg: '第2页历史搜索日志' },
             ],
             has_more: true,
             next_cursor: 201,
@@ -809,7 +809,7 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
     fireEvent.click(screen.getByTestId('log-load-older-btn'))
     await waitFor(() => {
       expect(screen.getByText('第2页历史插件日志')).toBeTruthy()
-      expect(screen.getByText('第2页历史302日志')).toBeTruthy()
+      expect(screen.getByText('第2页历史搜索日志')).toBeTruthy()
       expect(screen.getByTestId('log-loaded-count').textContent).toContain('已加载 4 条')
     })
     expect(queryCalls[1]).toEqual({ scope: 'all', limit: 300, before_seq: 301 })
@@ -831,11 +831,11 @@ describe('LogConsolePanel 防眼花日志主干、字段开关与重复折叠', 
     expect(queryCalls[2]).toEqual({ scope: 'all', limit: 300, before_seq: 201 })
     expect(container.querySelectorAll('[data-index]').length).toBe(5)
 
-    // 5. 切换板块到 mediaproxy 时正确重置分页状态，仅显示目标板块日志且无翻页按钮
+    // 5. 切换板块时正确重置分页状态，仅显示目标板块日志且无翻页按钮
     const sidebar = container.querySelector('aside') as HTMLElement
-    fireEvent.click(within(sidebar).getByRole('button', { name: /Neo-Warp 302/ }))
+    fireEvent.click(within(sidebar).getByRole('button', { name: /资源聚搜/ }))
     await waitFor(() => {
-      expect(screen.getByText('302 回源签发成功')).toBeTruthy()
+      expect(screen.getByText('搜索聚合完成')).toBeTruthy()
       expect(screen.queryByText('第1页最新日志')).toBeNull()
       expect(screen.queryByTestId('log-load-older-bar')).toBeNull()
     })

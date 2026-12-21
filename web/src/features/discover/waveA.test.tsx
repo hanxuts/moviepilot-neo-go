@@ -31,7 +31,6 @@ import {
   CpuWidget,
   MediaRecommendHeroWidget,
   MediaServerLibraryWidget,
-  NeoWarpWidget,
   PlayingWidget,
   QuickActionsWidget,
   StorageWidget,
@@ -141,7 +140,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(screen.getByText('下载管理')).toBeInTheDocument()
     expect(screen.getAllByText('整理历史').length).toBeGreaterThan(0)
     expect(screen.getByText('文件管理')).toBeInTheDocument()
-    expect(screen.getByText('云盘与 STRM')).toBeInTheDocument()
     expect(screen.getByText('插件')).toBeInTheDocument()
     expect(screen.getByText('站点')).toBeInTheDocument()
     expect(screen.getByText('设定')).toBeInTheDocument()
@@ -357,9 +355,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
           mem_alloc_bytes: 32 * 1024 * 1024,
         }
       }
-      if (path === 'system/health/cloud115') {
-        return { success: true, data: { enabled: true, state: 'NORMAL', consecutive_errors: 0 } }
-      }
       if (path === 'system/modulelist') {
         return {
           success: true,
@@ -492,7 +487,7 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     ).toBeInTheDocument()
     r3.unmount()
 
-    // 4) 系统健康双 Tab（Tab 1 Go 运行时 + 115 CloudGuard；Tab 2 模块自检）
+    // 4) 系统健康双 Tab（Tab 1 Go 运行时；Tab 2 模块自检）
     const r4 = render(
       <QueryClientProvider client={qc}>
         <MemoryRouter>
@@ -537,7 +532,7 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     r6.unmount()
   })
 
-  it('DashboardWidgets 呈现 CPU 1m/5m/15m 均值、LibraryCard 4 图拼贴与 45° 斜角折角、NeoWarp/Storage 115 保留卡及快捷工具直达弹窗', () => {
+  it('DashboardWidgets 呈现 CPU 1m/5m/15m 均值、LibraryCard 4 图拼贴与 45° 斜角折角及快捷工具直达弹窗', () => {
     const openSpy = vi.fn()
     const handler = (e: Event) => openSpy((e as CustomEvent).detail)
     window.addEventListener('mp:open-shortcut', handler)
@@ -559,27 +554,11 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
                 },
               ]}
             />
-            <NeoWarpWidget
-              loading={false}
-              warp={{
-                enabled: true,
-                listen_port: 8097,
-                requests_today: 120,
-                redirect_hit_rate: 0.8,
-                preheat_hit_rate: 0.65,
-                avg_latency_ms: 18,
-                mediainfo_cached: 48,
-                mediainfo_pending: 2,
-                ffprobe_blocked_today: 15,
-              }}
-            />
             <StorageWidget
               loading={false}
               storage={{
                 used_storage: 50 * 1024 ** 3,
                 total_storage: 100 * 1024 ** 3,
-                cloud115_used: 200 * 1024 ** 3,
-                cloud115_total: 1000 * 1024 ** 3,
               }}
             />
             <QuickActionsWidget onOpenLogs={() => {}} />
@@ -595,10 +574,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
       // LibraryCard 4 图拼贴 + 右上角 45° 斜角数量折角
       expect(screen.getByText('动画番剧')).toBeInTheDocument()
       expect(screen.getByLabelText('数量 356')).toBeInTheDocument()
-
-      // 新版独有 Neo-Warp 302 与 115 云盘容量进度条保留
-      expect(screen.getByText('302 直链反代')).toBeInTheDocument()
-      expect(screen.getByText('115 云盘')).toBeInTheDocument()
 
       // 快捷工具点击直达对应 ShortcutModal
       fireEvent.click(screen.getByRole('button', { name: /网络测试/ }))
@@ -974,7 +949,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
               directories: [
                 { name: '目录1', storage: 'local', download_path: '/dl', library_storage: 'local', library_path: '/media', transfer_type: 'link' },
               ],
-              neowarp: { enabled: true, listen_port: 8197 },
               filter_profiles: [{ name: '我的自定义规则', enabled: true }],
             },
           },
@@ -1004,10 +978,9 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(screen.getByText('已配置 1 个目录')).toBeInTheDocument()
 
     // 切到 Step 3 验证媒体服徽标与废弃开关已被彻底清除
-    fireEvent.click(screen.getByText('媒体服与反代'))
+    fireEvent.click(screen.getByText('媒体服务器'))
     expect(await screen.findByText('已配置 1 个，可保留跳过')).toBeInTheDocument()
     expect(screen.queryByText('Emby 删片二次确认')).not.toBeInTheDocument()
-    expect((screen.getByLabelText('反代监听端口') as HTMLInputElement).value).toBe('8197')
 
     // 点击「跳过引导」→ 弹出确认框点击「确认跳过」→ 调用 POST system/setup-wizard { skip: true }
     mockedPost.mockResolvedValueOnce({ success: true })
@@ -1036,7 +1009,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
               downloaders: [],
               media_servers: [],
               directories: [],
-              neowarp: { enabled: false, listen_port: 8097 },
               filter_profiles: [],
             },
           },
@@ -1083,7 +1055,7 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(await screen.findByText(/下载器连接与认证正常/)).toBeInTheDocument()
 
     // 切到 Step 3 校验媒体服无假默认值
-    fireEvent.click(screen.getByText('媒体服与反代'))
+    fireEvent.click(screen.getByText('媒体服务器'))
     const msHostInput = (await screen.findByLabelText('服务器地址')) as HTMLInputElement
     expect(msHostInput.value).toBe('')
 
@@ -1303,7 +1275,7 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     }
   })
 
-  it('CacheManagerModal 展示 otter/v2 引擎、全桶聚合命中率、字节权重占用并支持 mediaproxy / cloud115 分区清理', async () => {
+  it('CacheManagerModal 展示 otter/v2 引擎、全桶聚合命中率、字节权重占用并支持站点图标缓存分区清理', async () => {
     mockedGet.mockImplementation(async (path: string) => {
       if (path === 'system/cache/stats') {
         return {
@@ -1320,14 +1292,13 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
             buckets: [
               { name: 'core', label: '通用业务缓存', backend: 'otter_wtinylfu', size: 2, capacity: 4096, weighted: false, hits: 0, misses: 2, evictions: 0, hit_rate: 0 },
               { name: 'metadata:detail', label: '聚合详情缓存', backend: 'otter_wtinylfu', size: 40, capacity: 2048, weighted: false, hits: 10, misses: 90, evictions: 1, hit_rate: 10 },
-              { name: 'mediaproxy:edge', label: 'Neo-Warp 边缘缓存', backend: 'otter_wtinylfu', size: 8, capacity: 134217728, weighted: true, used_bytes: 10485760, hits: 90, misses: 10, evictions: 2, hit_rate: 0.9 },
             ],
           },
         }
       }
       return []
     })
-    mockedDelete.mockResolvedValue({ success: true, data: { removed: 8, prefix: 'mediaproxy' } })
+    mockedDelete.mockResolvedValue({ success: true, data: { removed: 1, prefix: 'site_icon' } })
 
     const r = render(
       <QueryClientProvider client={createClient()}>
@@ -1338,17 +1309,12 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
     expect(await screen.findByText('otter/v2 (W-TinyLFU)')).toBeInTheDocument()
     // 非权重条目独立统计: 2 + 40 = 42；非权重容量: 4096 + 2048 = 6144（不与字节权重桶条目数混算）
     expect(screen.getByText('42 / 6144')).toBeInTheDocument()
-    // 聚合命中率: (0 + 10 + 90) / (2 + 100 + 100) = 100 / 202 = 49.5%
-    expect(screen.getByText('49.5%')).toBeInTheDocument()
-    expect(screen.getByText('100 / 102')).toBeInTheDocument()
-    expect(screen.getByText('边缘占用 10.0 MB / 128.0 MB')).toBeInTheDocument()
+    // 聚合命中率: (0 + 10) / (2 + 100) = 10 / 102 ≈ 9.8%
+    expect(screen.getByText('9.8%')).toBeInTheDocument()
     expect(screen.getByText('聚合详情缓存')).toBeInTheDocument()
-    expect(screen.getByText('10.0 MB / 128.0 MB (8 项)')).toBeInTheDocument()
     // 10% 命中率不得误标绿色 (--status-ok)
     const lowRateEl = screen.getByText('10.0%')
     expect(lowRateEl.className).not.toContain('--status-ok')
-    expect(screen.getByText('Neo-Warp 302 与边缘缓存')).toBeInTheDocument()
-    expect(screen.getByText('115 上传哈希缓存')).toBeInTheDocument()
 
     // 触发 site_icon 清理：按语义 aria-describedby 定位并验证派发 mp:site-icon-cache-cleared 事件
     let clearEventCount = 0
@@ -1367,14 +1333,6 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
         expect(screen.queryByRole('button', { name: /确认清理/ })).not.toBeInTheDocument()
       })
 
-      // 触发 mediaproxy 清理：不应误发 mp:site-icon-cache-cleared 事件
-      const mediaProxyClearBtn = document.querySelector('button[aria-describedby="cache-scope-mediaproxy"]') as HTMLButtonElement
-      expect(mediaProxyClearBtn).toBeTruthy()
-      fireEvent.click(mediaProxyClearBtn)
-      fireEvent.click(await screen.findByRole('button', { name: /确认清理/ }))
-      await waitFor(() => {
-        expect(mockedDelete).toHaveBeenCalledWith('system/cache/clear', { params: { prefix: 'mediaproxy' } })
-      })
       expect(clearEventCount).toBe(1)
     } finally {
       window.removeEventListener('mp:site-icon-cache-cleared', onIconCleared)
@@ -1401,7 +1359,8 @@ describe('Wave A 壳层、外观抽屉、登录页与媒体卡片复刻验证', 
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    const moreLink = await screen.findByRole('link', { name: /更多/ })
+    const moreLinks = await screen.findAllByRole('link', { name: /更多/ })
+    const moreLink = moreLinks[0]
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(moreLink.className).toContain('mp-touch-target')
     expect(moreLink.className).toContain('py-1')

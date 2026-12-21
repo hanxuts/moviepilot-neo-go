@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -30,7 +29,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
 
 type group5Env struct {
@@ -96,13 +94,12 @@ func newGroup5Env(t *testing.T, extraDeps func(d *api.Dependencies, tmpDir strin
 	}
 
 	deps := api.Dependencies{
-		Config:          cfgMgr,
-		DB:              database,
-		Auth:            authSvc,
-		Logs:            logMgr,
-		Bus:             bus,
-		Cache:           lru,
-		DefaultStrmRoot: filepath.Join(tmpDir, "strm"),
+		Config: cfgMgr,
+		DB:     database,
+		Auth:   authSvc,
+		Logs:   logMgr,
+		Bus:    bus,
+		Cache:  lru,
 	}
 	if extraDeps != nil {
 		extraDeps(&deps, tmpDir)
@@ -508,85 +505,6 @@ func TestBug217_PasskeyCounterUpdateFailureFailClosedAndZeroCounterCompatible(t 
 		payloadReplay, "application/json", "")
 	if respReplay.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("相同 signCount=1 重放登录必须被拒 401，实际=%d", respReplay.StatusCode)
-	}
-}
-
-// TestBug236_SyncStrmGenerateReportsFailureWhenAllWritesFail 回归验证 BUG-236 (API层)：
-// 同步模式 POST /api/v1/cloud/strm/generate (sync=true) 即使 RunSync 返回 err=nil，
-// 当 status.Errors > 0（尤其是全部失败）时必须返回 success=false 与明确失败统计文案。
-func TestBug236_SyncStrmGenerateReportsFailureWhenAllWritesFail(t *testing.T) {
-	var strmOutDir string
-	env := newGroup5Env(t, func(d *api.Dependencies, tmpDir string) {
-		strmOutDir = filepath.Join(tmpDir, "strm", "movies")
-		if err := os.MkdirAll(strmOutDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		// 预建与目标 .strm 同名的非空目录，强制触发 WriteAtomic rename 失败
-		blockerDir := filepath.Join(strmOutDir, "Bad.strm")
-		if err := os.MkdirAll(filepath.Join(blockerDir, "sub"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		writer := strm.NewWriter(strm.WriterConfig{
-			RedirectBaseURL: "http://127.0.0.1:3000/api/v1/cloud/redirect",
-			SigningSecret:   "bug236_secret",
-		})
-		lister := func(_ context.Context, _ string, _ string, _ string) ([]strm.CloudEntry, error) {
-			return []strm.CloudEntry{
-				{
-					FileID:   "fid-bad-1",
-					Name:     "Bad.mkv",
-					Path:     "/movies/Bad.mkv",
-					PickCode: "pc-bad-1",
-					Size:     1024 * 1024 * 500,
-					IsDir:    false,
-				},
-			}, nil
-		}
-		resolver := func(_ context.Context, _ string, _ string) (string, error) {
-			return "cid-movies", nil
-		}
-		gen := strm.NewGenerator(writer, nil, lister, resolver, nil, nil)
-		d.StrmWriter = writer
-		d.StrmGenerator = gen
-	})
-
-	ctx := context.Background()
-	if err := env.db.SetConfig(ctx, "U115StrmConfig", map[string]any{
-		"custom_mappings": []map[string]any{
-			{
-				"id":           "map-bad",
-				"name":         "Movies",
-				"storage_slug": "u115",
-				"cloud_dir":    "/movies",
-				"strm_dir":     strmOutDir,
-				"enabled":      true,
-			},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	resp, raw := doGroup5Req(t, http.MethodPost, env.ts.URL+"/api/v1/cloud/strm/generate",
-		`{"mode":"incremental","sync":true}`, "application/json", env.adminJWT)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("请求失败: status=%d body=%s", resp.StatusCode, string(raw))
-	}
-	var out struct {
-		Success bool                `json:"success"`
-		Message string              `json:"message"`
-		Data    strm.GenerateStatus `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("解析响应失败: %v body=%s", err, string(raw))
-	}
-	if out.Success {
-		t.Fatalf("BUG-236 回归：同步 STRM 生成写入全部失败时绝不能返回 success=true: %s", string(raw))
-	}
-	if out.Data.Errors == 0 {
-		t.Fatalf("期望 data.errors > 0，实际=%+v", out.Data)
-	}
-	if strings.TrimSpace(out.Message) == "" {
-		t.Fatalf("失败文案不能为空，实际=%q", out.Message)
 	}
 }
 

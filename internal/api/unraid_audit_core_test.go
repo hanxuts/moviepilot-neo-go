@@ -126,11 +126,11 @@ type auditTestAction struct {
 	fn  func(context.Context, workflow.ActionRequest) workflow.ActionResult
 }
 
-func (a auditTestAction) Type() string                { return a.typ }
-func (a auditTestAction) Name() string                { return a.typ }
-func (a auditTestAction) Description() string         { return "audit test action" }
+func (a auditTestAction) Type() string                      { return a.typ }
+func (a auditTestAction) Name() string                      { return a.typ }
+func (a auditTestAction) Description() string               { return "audit test action" }
 func (a auditTestAction) Contract() workflow.ActionContract { return workflow.ActionContract{} }
-func (a auditTestAction) DefaultData() map[string]any { return map[string]any{} }
+func (a auditTestAction) DefaultData() map[string]any       { return map[string]any{} }
 func (a auditTestAction) Execute(ctx context.Context, req workflow.ActionRequest) workflow.ActionResult {
 	return a.fn(ctx, req)
 }

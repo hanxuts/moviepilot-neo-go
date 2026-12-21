@@ -107,11 +107,11 @@ func TestLocalScraperMovieCompletenessAndLiteEnrichment(t *testing.T) {
 	defer srv.Close()
 
 	tmdb := NewTMDBClient(TMDBConfig{
-		APIKeyOrToken: "mock-token",
-		BaseURL:       srv.URL + "/3",
-		ImageBaseURL:  srv.URL + "/img",
+		APIKeyOrToken:   "mock-token",
+		BaseURL:         srv.URL + "/3",
+		ImageBaseURL:    srv.URL + "/img",
 		BackdropBaseURL: srv.URL + "/orig",
-		HTTPClient:    srv.Client(),
+		HTTPClient:      srv.Client(),
 	})
 
 	// 1. 先验证 GetDetail 解析 logo_path 与 thumb_path 优先级

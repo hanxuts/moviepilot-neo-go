@@ -39,15 +39,14 @@ func TestTransferNotifyAggregator_MergesFullSeasonAndWaitsForPendingUploads(t *t
 
 	// 1. 模拟 115 慢速排队上传整季：E07 完成 -> 等待 120ms（远超 40ms debounce，但同季仍有在途上传）-> E08 完成 -> E09 完成
 	base := chain.TransferCompleteEventPayload{
-		TMDBID:        900101,
-		Title:         "爱上草莓的季节",
-		Year:          "2026",
-		Category:      "日韩剧",
-		MediaType:     domain.MediaTypeTV,
-		Season:        1,
-		ResourceTerm:  "1080p WEB-DL H264 AAC 2.0",
-		DownloadHash:  "hash_strawberry_s01",
-		CloudUploaded: true,
+		TMDBID:       900101,
+		Title:        "爱上草莓的季节",
+		Year:         "2026",
+		Category:     "日韩剧",
+		MediaType:    domain.MediaTypeTV,
+		Season:       1,
+		ResourceTerm: "1080p WEB-DL H264 AAC 2.0",
+		DownloadHash: "hash_strawberry_s01",
 	}
 	p7 := base
 	p7.Episodes = []int{7}

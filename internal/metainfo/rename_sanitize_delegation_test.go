@@ -10,10 +10,10 @@ import (
 func TestRenameSanitizeDelegationToPluginSDK(t *testing.T) {
 	t.Run("RenderRenamePath与pluginsdk.SanitizeRenameDict清洗口径一致", func(t *testing.T) {
 		cases := []struct {
-			name    string
-			tpl     string
-			ctx     map[string]any
-			want    string
+			name string
+			tpl  string
+			ctx  map[string]any
+			want string
 		}{
 			{
 				name: "Fate/stay night",

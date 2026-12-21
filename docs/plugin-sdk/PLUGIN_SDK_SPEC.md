@@ -2,7 +2,7 @@
 
 > **适用版本**：MoviePilot-Neo-Go `v2.x`（`api_version: 1`）
 > **运行形态**：一期统一采用 `runtime: binary`（独立子进程 + Unix Domain Socket 双向 HTTP/JSON 通信；任何语言只要实现本协议均可开发，Go 开发者推荐使用 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`）。
-> **架构红线**：插件**严禁**直连宿主 SQLite/PostgreSQL 数据库、**严禁**读取宿主 `app.env` 或站点 Cookie / 115 凭据 / Emby API Key / TMDB Key；全部受权能力必须经由宿主 UDS `/host/v1/*` 能力桥按「`manifest.yaml` 声明 ∩ 用户授权快照」最小权限原则调用。
+> **架构红线**：插件**严禁**直连宿主 SQLite/PostgreSQL 数据库、**严禁**读取宿主 `app.env` 或站点 Cookie / 存储凭据 / Emby API Key / TMDB Key；全部受权能力必须经由宿主 UDS `/host/v1/*` 能力桥按「`manifest.yaml` 声明 ∩ 用户授权快照」最小权限原则调用。
 
 ---
 
@@ -166,11 +166,11 @@ ui:
 | `kv:write` | 写入插件存储 | low | 写入/删除本插件专属 `plugindata` 命名空间键值 |
 | `config:read` | 读取插件配置 | low | 读取 `PluginConfig:<ns>` 配置字典 |
 | `config:write` | 修改插件配置 | medium | 修改 `PluginConfig:<ns>` 配置字典 |
-| `storage:read` | 读取媒体库文件 | medium | 查看目录映射、列出媒体库文件、流式 Range 读取本地/115 文件 |
-| `storage:write` | 写入媒体库文件 | **high** | 向本地媒体库、STRM 目录或 115 云盘写入白名单伴生文件（字幕/封面/NFO） |
+| `storage:read` | 读取媒体库文件 | medium | 查看目录映射、列出本地媒体库文件、流式 Range 读取本地文件 |
+| `storage:write` | 写入媒体库文件 | **high** | 向本地媒体库写入白名单伴生文件（字幕/封面/NFO） |
 | `media:recognize` | 媒体识别 | low | 调用宿主 NeoLex v2 词法与识别引擎 |
 | `metadata:read` | 读取元数据 | low | 复用宿主 TMDB 缓存与代理查询影视详情 |
-| `transfer:read` | 读取整理历史 | low | 查询整理历史与上云安全锁游标 |
+| `transfer:read` | 读取整理历史 | low | 查询整理历史与安全索引游标 |
 | `site:read` | 读取站点摘要 | low | 读取脱敏站点 ID/名称/域名/启用态（严禁含 Cookie/UA/Token） |
 | `downloader:read` | 读取下载器状态 | medium | 获取下载器任务快照与磁盘空间 |
 | `downloader:write` | 操作下载器任务 | **high** | 删除下载器种子及可选本地文件 |
@@ -268,10 +268,10 @@ ui:
 
 | 端点 | 所需权限 | 参数 / 响应与安全约束 |
 |---|---|---|
-| `GET /host/v1/directories` | `storage:read` | 返回已配置的下载目录、本地/云端媒体库目录与 STRM 映射（仅路径与存储类型，无任何网盘凭据） |
-| `GET /host/v1/storage/list?storage=local&path=...` | `storage:read` | 列出目录条目（`storage` 取 `local`/`strm`/`u115`）；**硬约束**：路径必须位于已配置的媒体库/STRM 根之内，拒绝 `..` 与越界访问 |
-| `GET /host/v1/storage/read?storage=local&path=...` | `storage:read` | 流式读取文件内容，**完整支持 `Range` 请求头**（如音频抽轨调轴）。当 `storage=u115` 时，宿主返回/转发 5 分钟短时签名 Range 流（经 Neo-Warp / 宿主代理），**永不暴露 115 Cookie 或长期直链** |
-| `POST /host/v1/storage/write` | `storage:write` | 写入字幕、封面、NFO 等伴生文件。支持 `multipart/form-data` 或 JSON（含 base64 `content`）指定 `target`（`library_local` \| `strm_dir` \| `cloud`）与 `path`。**安全护栏**：仅允许白名单扩展名（`.srt .ass .ssa .vtt .sup .sub .idx .jpg .png .webp .nfo`）、单文件 ≤ `20 MB`、拒绝 `..`、必须在已配置媒体库/STRM 根内；`target=cloud` 自动走宿主 115 限速上传队列 |
+| `GET /host/v1/directories` | `storage:read` | 返回已配置的本地下载目录与本地媒体库目录（仅路径，无任何凭据） |
+| `GET /host/v1/storage/list?path=...` | `storage:read` | 列出本地目录条目；**硬约束**：路径必须位于已配置的本地媒体库根之内，拒绝 `..` 与越界访问 |
+| `GET /host/v1/storage/read?path=...` | `storage:read` | 流式读取本地文件内容，**完整支持 `Range` 请求头**（如音频抽轨调轴），路径必须位于已配置本地媒体库根之内 |
+| `POST /host/v1/storage/write` | `storage:write` | 写入字幕、封面、NFO 等伴生文件。支持 `multipart/form-data` 或 JSON（含 base64 `content`）指定 `target`（仅 `library_local`）与 `path`。**安全护栏**：仅允许白名单扩展名（`.srt .ass .ssa .vtt .sup .sub .idx .jpg .png .webp .nfo`）、单文件 ≤ `20 MB`、拒绝 `..`、必须在已配置本地媒体库根内 |
 
 ### 5.3 媒体识别、元数据、整理历史、站点与媒体服务器
 
@@ -279,8 +279,8 @@ ui:
 |---|---|---|
 | `POST /host/v1/media/recognize` | `media:recognize` | 调用宿主 NeoLex v2 识别文件名/路径/标题，返回结构化解析结果与匹配媒体信息 |
 | `GET /host/v1/metadata/tmdb/{type}/{id}` | `metadata:read` | `type` 取 `movie` 或 `tv`，复用宿主 TMDB 缓存与代理，不返回 TMDB API Key |
-| `GET /host/v1/transfer/history?since_id=0&limit=50` | `transfer:read` | 按单调递增 `id > since_id` 游标分页查询整理历史（含 `id`、`src`、`dest`、`dest_storage`、`cloud_path`、`strm_path`、`tmdbid`、`title`、`seasons`、`episodes`、`status`），供事件漏收补偿 |
-| `GET /host/v1/transfer/safety-index` | `transfer:read` | 单次 SQL 获取已整理且已上 115 云端的安全记录 |
+| `GET /host/v1/transfer/history?since_id=0&limit=50` | `transfer:read` | 按单调递增 `id > since_id` 游标分页查询整理历史（含 `id`、`src`、`dest`、`dest_storage`、`date`、`download_hash`、`tmdbid`、`title`、`seasons`、`episodes`、`status`），供事件漏收补偿 |
+| `GET /host/v1/transfer/safety-index` | `transfer:read` | 分页获取已成功整理的本地安全记录 |
 | `GET /host/v1/sites` | `site:read` | 返回脱敏站点列表（`id`、`name`、`domain`、`is_active`），**严禁包含 Cookie、UA、Token、代理** |
 | `POST /host/v1/mediaserver/refresh` | `mediaserver:write` | 请求体 `{"server":"","mode":"by_path\|item\|library\|scheduled_task","path":"...","item_id":"...","library_id":"...","task_name":"ScanExternalTrackTask"}`；API Key 留在宿主 |
 | `GET /host/v1/mediaserver/emby/servers` | `mediaserver:read` | 查询 Emby 服务器、用户与媒体库目录 |
@@ -302,12 +302,12 @@ ui:
 
 ### 5.5 轻量只读媒体库聚合、文件目标与沙箱安全封面
 
-> **当前范围说明（轻量只读最小集）**：本组接口直接复用宿主现有成功整理记录（`transferhistory` / `strm_record`）与既有 `mediaserveritem` 元数据/封面补全（纯数据库与内存聚合，普通请求绝不触发磁盘递归扫盘或逐作品远程刮削）。**不包含**全盘递归扫盘索引引擎、异步刷新任务队列、快照版本锁、`/host/v1/library/changes` 增量游标、媒体库变更事件总线或跨 iframe 前端查询缓存协议。
+> **当前范围说明（轻量只读最小集）**：本组接口直接复用宿主现有成功整理记录（`transferhistory`）与既有 `mediaserveritem` 元数据/封面补全（纯数据库与内存聚合，普通请求绝不触发磁盘递归扫盘或逐作品远程刮削）。**不包含**全盘递归扫盘索引引擎、异步刷新任务队列、快照版本锁、`/host/v1/library/changes` 增量游标、媒体库变更事件总线或跨 iframe 前端查询缓存协议。
 
 | 端点 | Go SDK 方法 | 所需权限（Grant） | 参数 / 响应与安全边界 |
 |---|---|---|---|
 | `GET /host/v1/library/media` | `HostClient.ListLibraryMedia` | `metadata:read` | 参数：`type`（`movie`\|`tv`\|`""`）、`query`（标题/年份）、`page`（默认 `1`）、`page_size`（默认 `30`，上限 `100`）。按作品聚合稳定分页返回 `media_id`（有 TMDB ID 时优先 `tmdb:<type>:<id>`，无 TMDB ID 时按类型+规范化标题+年份确定性生成 `work:<type>:<hash>`，不伪造元数据）、`title`、`year`、`tmdb_id`、`imdb_id`、`poster_url`、`backdrop_url`、`artwork_ref`、`file_count`、`season_count`、`seasons`、`updated_at` 及 `source`。**安全红线**：列表响应严禁泄露任何物理文件路径，并实时按当前授权目录边界过滤。 |
-| `GET /host/v1/library/media/{id}/targets` | `HostClient.ListLibraryTargets` | `storage:read` | 参数：`season`（可选按季筛选）、`page`（默认 `1`）、`page_size`（默认 `100`，上限 `200`）。返回作品在当前授权目录内的文件目标（`file_id`、`storage`、`path`、`pick_code`、`file_name`、`size`、`season`、`episode`、`transfer_id`、`is_strm`、`updated_at`），支持多季/多集/同集多版本及本地、云盘（如 `u115`）、STRM 目标表达；返回字段可直接传给 `HostClient.ReadStorageStream`。**安全红线**：`pick_code` 仅含纯云盘句柄，绝不含 Cookie/Token/长期直链；目录或权限撤销后立刻不可见，绝不越权返回缓存路径。 |
+| `GET /host/v1/library/media/{id}/targets` | `HostClient.ListLibraryTargets` | `storage:read` | 参数：`season`（可选按季筛选）、`page`（默认 `1`）、`page_size`（默认 `100`，上限 `200`）。返回作品在当前授权目录内的本地文件目标（`file_id`、`storage`、`path`、`file_name`、`size`、`season`、`episode`、`transfer_id`、`updated_at`），支持多季/多集/同集多版本；`path` 可直接传给 `HostClient.ReadStorageStream`。**安全红线**：目录或权限撤销后立刻不可见，绝不越权返回缓存路径。 |
 | `POST /host/v1/library/artwork/resolve` | `HostClient.ResolveLibraryArtwork` | `metadata:read` | 请求体 `{"artwork_ref":"...","poster_url":"...","kind":"poster\|backdrop","width":500}`，返回 `{"url":"/api/v1/plugin/artwork?token=...","expires_at":...}`。将合法 TMDB 图片路径或宿主 `mediaserveritem` 已存在的受控媒体服图片引用解析为短时（默认 20 分钟）HMAC-SHA256 签名只读代理 URL，供无 `allow-same-origin`、无 Cookie 的社区沙箱 iframe 直接 `<img src>` 加载。**安全红线**：无图或无匹配媒体服条目时安全返回空 URL；严禁暴露 TMDB Key、媒体服 Key、Cookie 或内网地址；拒绝任意外部非法 URL、SSRF 目标与路径穿越（返回 `403`）；代理端点仅放行安全 `image/*`（拒绝 SVG/HTML）并强制附带 `X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: cross-origin` 与 `Cache-Control: private, max-age=...`。 |
 
 ---
@@ -334,9 +334,7 @@ ui:
     "tmdbid": 157336,
     "src": "/downloads/Interstellar.mkv",
     "dest": "/media/外语电影/星际穿越 (2014)/星际穿越.mkv",
-    "dest_storage": "u115",
-    "cloud_path": "/media/外语电影/星际穿越 (2014)/星际穿越.mkv",
-    "strm_path": "/strm/外语电影/星际穿越 (2014)/星际穿越.strm"
+    "dest_storage": "local"
   }
 }
 ```
@@ -600,6 +598,6 @@ export interface PluginMountContext {
 | `401 Unauthorized` | 缺少或无效 `X-Plugin-Token` / `?sig=` 过期 | 检查插件是否正确透传 `MP_HOST_TOKEN`，或前端签名短链是否超过 60s |
 | `403 Forbidden` | 权限未声明、未授权（待授权）、路径越界或扩展名不在白名单 | 检查 `manifest.yaml` `permissions` 与管理员授权快照 `PluginGrants:<id>`；确认目标路径在已配置媒体库根内 |
 | `413 Payload Too Large` | 代理请求体超 `http_proxy.max_body_mb` 或 `storage/write` 超 20 MB | 调整 `http_proxy.max_body_mb`（上限 256）或拆分文件 |
-| `429 Too Many Requests` | 超过插件 `http_proxy.max_concurrency` 或 115 写入限速保护 | 降低前端并发或等待退避重试 |
+| `429 Too Many Requests` | 超过插件 `http_proxy.max_concurrency` | 降低前端并发或等待退避重试 |
 | `502 Bad Gateway` | 插件未运行、熔断（`circuit_open`）或 UDS 通信失败 | 查看 `plugin:<id>` 日志板块，确认未触发内存超限或连续崩溃熔断 |
 | `504 Gateway Timeout` | 跨插件 RPC 超 30s、事件投递超 2s 或同步 Hook 超 800ms | 优化耗时操作改为异步队列处理 |

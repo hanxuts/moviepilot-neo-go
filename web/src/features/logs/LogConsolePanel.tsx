@@ -12,7 +12,6 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
-  Cloud,
   Copy,
   Cpu,
   Download,
@@ -36,7 +35,6 @@ import {
   Workflow,
   WrapText,
   X,
-  Zap,
 } from 'lucide-react'
 import {
   Badge,
@@ -389,8 +387,6 @@ function scopeIcon(id: string) {
   if (id === 'search') return <Search className="h-3.5 w-3.5" />
   if (id === 'download') return <HardDrive className="h-3.5 w-3.5" />
   if (id === 'transfer') return <FolderInput className="h-3.5 w-3.5" />
-  if (id === 'cloud115') return <Cloud className="h-3.5 w-3.5" />
-  if (id === 'mediaproxy') return <Zap className="h-3.5 w-3.5" />
   if (id === 'metadata') return <Sparkles className="h-3.5 w-3.5" />
   if (id === 'mediaserver') return <Server className="h-3.5 w-3.5" />
   if (id === 'workflow') return <Workflow className="h-3.5 w-3.5" />

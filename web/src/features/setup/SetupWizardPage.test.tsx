@@ -59,7 +59,6 @@ const FRESH_WIZARD_RESPONSE = {
       downloaders: [],
       media_servers: [],
       directories: [],
-      neowarp: { enabled: false, listen_port: 8097 },
       filter_profiles: [],
     },
   },
@@ -183,16 +182,12 @@ describe('SetupWizardPage', () => {
     // 补全目标目录后推进至 Step 4 -> Step 5
     fireEvent.change(screen.getByLabelText('目标媒体库目录（可选）'), { target: { value: '/media' } })
     fireEvent.click(screen.getByRole('button', { name: /下一步/ }))
-    await screen.findByText('媒体服务器')
+    await screen.findByRole('heading', { name: '媒体服务器' })
 
-    // Neo-Warp 默认关闭时端口框被禁用
-    expect(screen.getByLabelText('反代监听端口')).toBeDisabled()
-
-    // 推进至 Step 5 验证中文映射与播放加速仅显示「关闭」
+    // 推进至 Step 5 验证中文汇总映射
     fireEvent.click(screen.getByRole('button', { name: /下一步/ }))
     expect(await screen.findByText('过滤预设与确认完成')).toBeInTheDocument()
     expect(screen.getByText(/本地存储 → 本地存储/)).toBeInTheDocument()
-    expect(screen.getByText('关闭')).toBeInTheDocument()
 
     // 点击摘要中的「下载器」条目跳回 Step 3
     fireEvent.click(screen.getByRole('button', { name: /下载器：/ }))
@@ -286,7 +281,7 @@ describe('SetupWizardPage', () => {
             { name: '电影', storage: 'local', download_path: '/dl/m', library_storage: 'local', library_path: '/lib/m', transfer_type: 'link' },
             { name: '剧集', storage: 'local', download_path: '/dl/t', library_storage: 'local', library_path: '/lib/t', transfer_type: 'link' },
             { name: '动漫', storage: 'local', download_path: '/dl/a', library_storage: 'local', library_path: '/lib/a', transfer_type: 'link' },
-            { name: '纪录片', storage: 'local', download_path: '/dl/d', library_storage: 'u115', library_path: '/lib/d', transfer_type: 'move' },
+            { name: '纪录片', storage: 'local', download_path: '/dl/d', library_storage: 'local', library_path: '/lib/d', transfer_type: 'move' },
           ],
           media_servers: [],
           filter_profiles: [],

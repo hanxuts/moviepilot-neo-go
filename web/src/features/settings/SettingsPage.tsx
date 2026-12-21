@@ -6,7 +6,6 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   Bell,
   Bot,
@@ -14,7 +13,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
-  Cloud,
   Download,
   FileCode2,
   FolderCog,
@@ -827,15 +825,11 @@ export default function SettingsPage() {
     }, 90)
   }
 
-  // URL 查询参数定位（兼容 ?tab=...&section=...、已迁移的 ?tab=cloud 和旧 ?module=...）
+  // URL 查询参数定位（兼容 ?tab=...&section=... 和旧 ?module=...）
   useEffect(() => {
     const qTab = searchParams.get('tab')
     const qSec = searchParams.get('section')
     const qMod = searchParams.get('module')
-    if (qTab === 'cloud') {
-      navigate(qSec === 'sec-cloud-neowarp' ? '/cloud?tab=neowarp' : '/cloud?tab=settings', { replace: true })
-      return
-    }
     if (qTab === 'storage') {
       setActiveTab('directory')
       triggerScrollPulse(qSec || 'sec-dir-storage')
@@ -874,10 +868,6 @@ export default function SettingsPage() {
         navigate(entry.externalPath)
         return
       }
-      if (entry.id === 'sec-cloud-u115' || entry.id === 'sec-cloud-upload-policy') {
-        navigate('/cloud?tab=settings')
-        return
-      }
       setActiveTab(entry.tab)
       setSearchParams({ tab: entry.tab, section: entry.sectionId }, { replace: true })
       if (entry.advancedTab) {
@@ -899,7 +889,7 @@ export default function SettingsPage() {
       triggerScrollPulse(entry.sectionId)
     }
 
-    if (entry.externalPath || entry.id === 'sec-cloud-u115' || entry.id === 'sec-cloud-upload-policy') {
+    if (entry.externalPath) {
       confirmLeave(() => executeJump(true))
       return
     }
@@ -937,18 +927,6 @@ export default function SettingsPage() {
           return null
         }
       }
-      const fetchMediaProxyConfig = async () => {
-        try {
-          const res = await api.get<{ data?: Record<string, any> } | Record<string, any>>('mediaproxy/config', {
-            reveal: '1',
-          })
-          return res && typeof res === 'object' && 'data' in res && res.data ? res.data : res
-        } catch (err) {
-          if (isNotFoundError(err)) return null
-          failedKeys.push('MediaProxyConfig')
-          return null
-        }
-      }
       const fetchOptionalUserConfig = async (key: string): Promise<boolean | null> => {
         try {
           const res = await api.get(`user/config/${encodeURIComponent(key)}`)
@@ -961,8 +939,6 @@ export default function SettingsPage() {
         'Downloaders',
         'MediaServers',
         'Storages',
-        'U115StrmConfig',
-        'Cloud115Config',
         'ExtModelConfig',
         'Notifications',
         'Directories',
@@ -1032,9 +1008,8 @@ export default function SettingsPage() {
         }
       }
 
-      const [batchOutcome, mediaProxyConfig, subscribeOpenEditAfterAdd] = await Promise.all([
+      const [batchOutcome, subscribeOpenEditAfterAdd] = await Promise.all([
         fetchSettingsBatch(),
-        fetchMediaProxyConfig(),
         fetchOptionalUserConfig(SUBSCRIBE_OPEN_EDIT_AFTER_ADD_KEY),
       ])
 
@@ -1058,8 +1033,6 @@ export default function SettingsPage() {
       const downloaders = resolvedValues.Downloaders
       const mediaServers = resolvedValues.MediaServers
       const storages = resolvedValues.Storages
-      const u115StrmConfig = resolvedValues.U115StrmConfig
-      const cloud115Config = resolvedValues.Cloud115Config
       const extModelConfig = resolvedValues.ExtModelConfig
       const notifications = resolvedValues.Notifications
       const directories = resolvedValues.Directories
@@ -1092,8 +1065,6 @@ export default function SettingsPage() {
           downloaders,
           mediaServers,
           storages,
-          u115StrmConfig,
-          cloud115Config,
           extModelConfig,
           notifications,
           directories,
@@ -1121,7 +1092,6 @@ export default function SettingsPage() {
           bestVersionFilterRuleGroups,
           notificationTemplates,
           plexPartialRefresh,
-          mediaProxyConfig,
           subscribeOpenEditAfterAdd,
         },
         failedKeys,
@@ -1243,13 +1213,6 @@ export default function SettingsPage() {
   })
   const [mediaServers, setMediaServers] = useState<MediaServerConf[]>([])
   const [storages, setStorages] = useState<StorageConf[]>([])
-  const hasU139Storage = storages.some(st => String(st.type || '').toLowerCase() === 'u139')
-  const u139UsageQ = useQuery({
-    queryKey: ['storage', 'usage', 'u139'],
-    queryFn: () => api.get<any>('storage/usage/u139').catch(() => null),
-    enabled: activeTab === 'directory' && hasU139Storage,
-    staleTime: 30_000,
-  })
   const [directories, setDirectories] = useState<TransferDirectoryConf[]>([])
   const [notifications, setNotifications] = useState<NotificationConf[]>([])
   const [filterProfiles, setFilterProfiles] = useState<StructuredFilterProfile[]>([])
@@ -2230,7 +2193,7 @@ export default function SettingsPage() {
     }
   }
 
-  // 媒体服务器 CRUD + 刷新（同步写入 Emby 同步删除联动或 Plex 精准局部刷新）
+  // 媒体服务器 CRUD + 刷新（含 Plex 精准局部刷新）
   const handleSaveMediaServer = async (next: MediaServerConf, extra?: MediaServerSaveExtra) => {
     if (
       !guardSettingWrite(
@@ -2261,17 +2224,6 @@ export default function SettingsPage() {
       setMediaServers(nextList)
       setMsModal(prev => (prev.open && prev.index < 0 ? { ...prev, index: savedIndex } : prev))
       void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
-      if (extra?.syncDelete) {
-        const sdRes: any = await api.post('cloud/sync-delete/config', {
-          enabled: extra.syncDelete.enabled,
-          mode: extra.syncDelete.mode,
-        })
-        if (sdRes && typeof sdRes === 'object' && sdRes.success === false) {
-          toast.error(`媒体服务器 ${next.name} 已保存，但${sdRes.message || '保存 Emby 同步删除策略失败'}`)
-          return
-        }
-        void queryClient.invalidateQueries({ queryKey: ['cloud', 'sync-delete'] })
-      }
       if (extra?.plexLocalRefresh !== undefined) {
         const plexResults = await Promise.all([
           api.post('system/env', {
@@ -2341,9 +2293,7 @@ export default function SettingsPage() {
     if (ok) {
       setStorages(nextList)
       setStorageModal({ open: false, index: -1, item: null })
-      void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
       void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
-      void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] })
       void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
     }
   }
@@ -3399,7 +3349,7 @@ export default function SettingsPage() {
                     />
                   </div>
                   <p className="text-xs text-[var(--fg-muted)] sm:pb-1.5">
-                    同步删除与局部刷新请在各服务器卡片内配置
+                    局部刷新请在各服务器卡片内配置
                   </p>
                 </div>
               </div>
@@ -3417,38 +3367,18 @@ export default function SettingsPage() {
             icon={<HardDrive />}
             tone="info"
             title="存储实例"
-            subtitle="管理本地与网盘账号授权；离线下载、STRM 与同步删除请前往云盘作业台"
+            subtitle="管理本地与其他已配置存储实例"
             instant
             count={storages.length}
             highlighted={pulseSectionId === 'sec-dir-storage'}
             actions={
               <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    confirmLeave(() => {
-                      if (isDirty) {
-                        resetDirtyToBaseline()
-                        if (dirtyDirectoryCount > 0) {
-                          setDirtyDirDrafts({})
-                          setDirResetVersion(v => v + 1)
-                        }
-                      }
-                      navigate('/cloud')
-                    })
-                  }
-                >
-                  <Cloud className="h-3.5 w-3.5" />
-                  <span>云盘作业台</span>
-                  <ArrowRight className="h-3.5 w-3.5 opacity-70" />
-                </Button>
                 {storages.length > 0 && (
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() =>
-                      setStorageModal({ open: true, index: -1, item: createDefaultStorage('u115', storages.length) })
+                      setStorageModal({ open: true, index: -1, item: createDefaultStorage('local', storages.length) })
                     }
                   >
                     <Plus className="h-3.5 w-3.5" /> 添加存储
@@ -3463,23 +3393,12 @@ export default function SettingsPage() {
                 const usage =
                   stType === 'local' && storageStatQ.data?.total_storage
                     ? { total: storageStatQ.data.total_storage, used: storageStatQ.data.used_storage }
-                    : stType === 'u115' && storageStatQ.data?.cloud115_total
-                      ? { total: storageStatQ.data.cloud115_total, used: storageStatQ.data.cloud115_used }
-                      : stType === 'u139' && u139UsageQ.data?.total
-                        ? { total: u139UsageQ.data.total, used: u139UsageQ.data.used }
-                        : undefined
-                const account =
-                  stType === 'u115'
-                    ? storageStatQ.data?.cloud115_account
-                    : stType === 'u139' && u139UsageQ.data?.configured
-                      ? { user_name: u139UsageQ.data.phone_masked || u139UsageQ.data.user_name }
-                      : undefined
+                    : undefined
                 return (
                   <StorageCard
                     key={storageStableKeys[idx]}
                     storage={st}
                     usage={usage}
-                    account={account}
                     dragProps={buildDragProps('storages', idx, storages, setStorages, 'Storages', '存储')}
                     onEdit={() => {
                       if (draggedRecentlyRef.current) return
@@ -3492,9 +3411,9 @@ export default function SettingsPage() {
               {storages.length === 0 && (
                 <AddInstanceCard
                   label="添加存储"
-                  hint="115 / 移动云盘 / 阿里云盘 / OpenList / Rclone / SMB"
+                  hint="本地 / 阿里云盘 / OpenList / Rclone / SMB"
                   onClick={() =>
-                    setStorageModal({ open: true, index: -1, item: createDefaultStorage('u115', storages.length) })
+                    setStorageModal({ open: true, index: -1, item: createDefaultStorage('local', storages.length) })
                   }
                 />
               )}
@@ -3605,7 +3524,7 @@ export default function SettingsPage() {
                   label="缺参按需 MediaInfo 探测"
                   help={{
                     summary: '当文件名缺少分辨率或编码信息时，按需读取视频文件头补全属性。',
-                    recommended: '本地硬盘可开启；网盘挂载建议关闭以防触发风控',
+                    recommended: '本地硬盘可开启；远程挂载建议关闭以提升稳定性',
                   }}
                   checked={Boolean(cfg.transfer_mediainfo_probe)}
                   onCheckedChange={v => setField('transfer_mediainfo_probe', v)}
@@ -4807,10 +4726,6 @@ export default function SettingsPage() {
             plexLocalRefresh={Boolean(cfg.plex_local_refresh)}
             onOpenChange={open => setMsModal(prev => ({ ...prev, open }))}
             onSave={handleSaveMediaServer}
-            onNavigateSyncDelete={() => {
-              setMsModal({ open: false, index: -1, item: null })
-              navigate('/cloud?tab=sync-delete')
-            }}
           />
         </Suspense>
       )}
@@ -4825,12 +4740,6 @@ export default function SettingsPage() {
             saving={savingSection === 'storage-modal'}
             onOpenChange={open => setStorageModal(prev => ({ ...prev, open }))}
             onSave={handleSaveStorage}
-            onCloudAuthorized={() => {
-              void queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] })
-              void queryClient.invalidateQueries({ queryKey: ['dashboard', 'storage'] })
-              void queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] })
-              void queryClient.invalidateQueries({ queryKey: ['system', 'settings-hydration'] })
-            }}
           />
         </Suspense>
       )}

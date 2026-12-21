@@ -16,146 +16,6 @@ import (
 
 // ---------- 测试桩 ----------
 
-type mockStrmStore struct {
-	mu      sync.Mutex
-	records map[string]*domain.StrmRecord
-	infos   map[string]*domain.StrmMediaInfo
-}
-
-func newMockStrmStore() *mockStrmStore {
-	return &mockStrmStore{
-		records: make(map[string]*domain.StrmRecord),
-		infos:   make(map[string]*domain.StrmMediaInfo),
-	}
-}
-
-func (s *mockStrmStore) GetStrmByPath(_ context.Context, p string) (*domain.StrmRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.records[p], nil
-}
-func (s *mockStrmStore) GetStrmByRelPath(_ context.Context, rel string) (*domain.StrmRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range s.records {
-		if r.MediaRelPath == rel {
-			return r, nil
-		}
-	}
-	return nil, nil
-}
-func (s *mockStrmStore) GetStrmByPickCode(_ context.Context, _, _ string) (*domain.StrmRecord, error) {
-	return nil, nil
-}
-func (s *mockStrmStore) GetStrmByTransferID(_ context.Context, tid int64) (*domain.StrmRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range s.records {
-		if r.TransferID != nil && *r.TransferID == tid {
-			return r, nil
-		}
-	}
-	return nil, nil
-}
-func (s *mockStrmStore) UpsertStrmRecord(_ context.Context, rec *domain.StrmRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cp := *rec
-	s.records[rec.StrmPath] = &cp
-	return nil
-}
-func (s *mockStrmStore) DeleteStrmByPath(_ context.Context, p string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.records, p)
-	return nil
-}
-func (s *mockStrmStore) RecordStrmPlayOutcome(_ context.Context, _ string, _ bool) error { return nil }
-func (s *mockStrmStore) GetStrmMediaInfo(_ context.Context, _, key string) (*domain.StrmMediaInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.infos[key], nil
-}
-func (s *mockStrmStore) GetStrmMediaInfoByRelPath(_ context.Context, rel string) (*domain.StrmMediaInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, mi := range s.infos {
-		if mi.MediaRelPath == rel {
-			return mi, nil
-		}
-	}
-	return nil, nil
-}
-func (s *mockStrmStore) UpsertStrmMediaInfo(_ context.Context, info *domain.StrmMediaInfo) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cp := *info
-	s.infos[info.MediaKey] = &cp
-	return nil
-}
-
-type mockCloudTransfer struct {
-	mu      sync.Mutex
-	actions []string
-}
-
-func (m *mockCloudTransfer) UploadToCloud(_ context.Context, _, _, targetCloudPath string) (*CloudUploadResult, error) {
-	m.mu.Lock()
-	m.actions = append(m.actions, "upload:"+targetCloudPath)
-	m.mu.Unlock()
-	return &CloudUploadResult{
-		RemoteFileID: "fid-9001",
-		PickCode:     "pc-9001",
-		CloudPath:    targetCloudPath,
-		FileSize:     10 * 1024 * 1024 * 1024,
-		SHA1:         "ABCDEF123456",
-	}, nil
-}
-func (m *mockCloudTransfer) RenameCloudFile(_ context.Context, _, fid, newName string) error {
-	m.mu.Lock()
-	m.actions = append(m.actions, "rename:"+fid+"->"+newName)
-	m.mu.Unlock()
-	return nil
-}
-func (m *mockCloudTransfer) MoveCloudFile(_ context.Context, _, fid, targetDir string) (*CloudUploadResult, error) {
-	m.mu.Lock()
-	m.actions = append(m.actions, "move:"+fid+"->"+targetDir)
-	m.mu.Unlock()
-	return &CloudUploadResult{
-		RemoteFileID: fid,
-		PickCode:     "pc-" + fid,
-		CloudPath:    targetDir + "/moved.mkv",
-		FileSize:     8 * 1024 * 1024 * 1024,
-	}, nil
-}
-
-type mockStrmWriter struct {
-	mu      sync.Mutex
-	written []string
-}
-
-func (w *mockStrmWriter) WriteAtomicStrm(_ context.Context, strmPath string, _ *domain.StrmRecord) error {
-	w.mu.Lock()
-	w.written = append(w.written, strmPath)
-	w.mu.Unlock()
-	return nil
-}
-
-type mockProber struct{}
-
-func (p *mockProber) ProbeLocal(_ context.Context, _ string) (*domain.StrmMediaInfo, error) {
-	return &domain.StrmMediaInfo{
-		Container:  "mkv",
-		VideoRange: "DoVi",
-		DVProfile:  "DVP8",
-		Streams: []domain.MediaStream{
-			{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, DVProfile: 8, VideoRange: "DoVi"},
-			{Index: 1, Type: "Audio", Codec: "truehd", Language: "chi", Title: "国语 Atmos"},
-			{Index: 2, Type: "Subtitle", Codec: "ass", Language: "chi", Title: "特效中字"},
-		},
-	}, nil
-}
-
 type mockHistoryStore struct {
 	mu      sync.Mutex
 	nextID  int64
@@ -374,95 +234,10 @@ func (h *mockPluginHook) InvokeSubscribeIntercept(_ context.Context, _ string, i
 
 // ---------- 测试用例 ----------
 
-func TestTransferChainLocalUploadAndCloudRenameBeforeMove(t *testing.T) {
-	strmStore := newMockStrmStore()
-	cloudExec := &mockCloudTransfer{}
-	strmWriter := &mockStrmWriter{}
-	histStore := &mockHistoryStore{}
-
-	tc := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{
-			LocalRoot: "/media",
-			CloudRoot: "/media",
-			StrmRoot:  "/strm",
-		},
-		CloudExec:    cloudExec,
-		StrmWriter:   strmWriter,
-		Prober:       &mockProber{},
-		StrmStore:    strmStore,
-		HistoryStore: histStore,
-	})
-
-	// 1. 本地上传 115：5ms 写 strm_mediainfo_cache + 写 strm_record(cloud_uploaded=true, transfer_id) + 原子写 STRM
-	rel1, _ := domain.NewMediaRelPath("Movies/Dune (2024)/Dune.2024.2160p.REMUX.mkv")
-	out1, err := tc.Execute(context.Background(), TransferTask{
-		SrcStorage:   "local",
-		SrcPath:      "/downloads/Dune.2024.mkv",
-		DestStorage:  "u115",
-		StorageSlug:  "u115_main",
-		MediaRelPath: rel1,
-		Mode:         TransferModeLocalUpload115,
-		DownloadHash: "ABC123",
-		Media:        &domain.MediaInfo{Type: domain.MediaTypeMovie, Title: "Dune", Year: "2024", TMDBID: 693134},
-	})
-	if err != nil || !out1.Status || !out1.CloudUploaded || !out1.MediaProbed {
-		t.Fatalf("本地上传 115 整理失败: out=%+v err=%v", out1, err)
-	}
-	mi, _ := strmStore.GetStrmMediaInfoByRelPath(context.Background(), rel1.String())
-	if mi == nil || mi.ProbedSource != "local_ingest" || mi.DVProfile != "DVP8" {
-		t.Fatalf("strm_mediainfo_cache 未在上云时正确写入: %+v", mi)
-	}
-	sr, _ := strmStore.GetStrmByTransferID(context.Background(), out1.TransferID)
-	if sr == nil || !sr.CloudUploaded || sr.StrmPath != "/strm/Movies/Dune (2024)/Dune.2024.2160p.REMUX.strm" {
-		t.Fatalf("strm_record(cloud_uploaded=true) 异常: %+v", sr)
-	}
-
-	// 2. 115 云端离线/分享转存：严格验证「先改名(主文件+伴生字幕) -> 后秒移 -> 再写 STRM」
-	cloudExec.actions = nil
-	rel2, _ := domain.NewMediaRelPath("TV/Frieren/Season 01/Frieren - S01E01.mkv")
-	out2, err := tc.Execute(context.Background(), TransferTask{
-		SrcStorage:      "u115",
-		SrcPath:         "/BT/raw.mkv",
-		SrcRemoteFileID: "fid-main",
-		DestStorage:     "u115",
-		StorageSlug:     "u115_main",
-		MediaRelPath:    rel2,
-		Mode:            TransferModeCloud115Move,
-		CompanionFiles:  []CompanionFile{{RemoteFileID: "fid-sub", TargetName: "Frieren - S01E01.zh.ass"}},
-		Media:           &domain.MediaInfo{Type: domain.MediaTypeTV, Title: "Frieren", TMDBID: 209867},
-		Season:          1,
-		Episodes:        []int{1},
-	})
-	if err != nil || !out2.Status || !out2.CloudUploaded {
-		t.Fatalf("云端先改名后秒移失败: out=%+v err=%v", out2, err)
-	}
-	if len(cloudExec.actions) < 4 ||
-		!strings.HasPrefix(cloudExec.actions[0], "rename:fid-main->Frieren - S01E01.mkv") ||
-		!strings.HasPrefix(cloudExec.actions[1], "rename:fid-sub->Frieren - S01E01.zh.ass") ||
-		!strings.HasPrefix(cloudExec.actions[3], "move:fid-main->/media/TV/Frieren/Season 01") {
-		t.Fatalf("云端改名与秒移顺序不合规: %v", cloudExec.actions)
-	}
-
-	// 3. 严禁对 /BT 中转源目录生成 STRM
-	tcStaging := NewTransferChain(TransferChainDeps{
-		Projector: domain.PathProjector{CloudRoot: "/BT", StrmRoot: "/strm"},
-		CloudExec: cloudExec,
-	})
-	relBad, _ := domain.NewMediaRelPath("temp/video.mkv")
-	if _, err := tcStaging.Execute(context.Background(), TransferTask{
-		SrcRemoteFileID: "fid-bad",
-		MediaRelPath:    relBad,
-		Mode:            TransferModeCloud115Move,
-	}); err == nil {
-		t.Fatal("应拒绝将 /BT 中转目录作为最终整理/STRM 目标")
-	}
-}
-
 func TestSubscribeChainSevenUpgradesAndLegacyContracts(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	repo := newMockSubRepo()
 	disp := &mockDispatcher{}
-	strmStore := newMockStrmStore()
 	filter := &mockScoringFilter{}
 	metaGW := &mockMetadataGW{
 		airDates: []EpisodeAirDate{
@@ -482,7 +257,6 @@ func TestSubscribeChainSevenUpgradesAndLegacyContracts(t *testing.T) {
 		Dispatcher:  disp,
 		MediaChain:  mediaChain,
 		Filter:      filter,
-		StrmStore:   strmStore,
 		PluginHooks: &mockPluginHook{blockNonAdmin: true},
 		CategoryRules: []SubscribeCategoryRule{
 			{Category: "日番", FilterGroups: []string{"Anime4K"}, SavePath: "/media/Anime", BestVersion: true, HoldForBest: true},
@@ -614,39 +388,14 @@ func TestSubscribeChainSevenUpgradesAndLegacyContracts(t *testing.T) {
 	}
 
 	// 升级 4 全通道回消 + 升级 3 完结转洗版待机 (State='H')
-	relEp1 := domain.MediaRelPath("TV/Frieren/S01E01.REMUX.withsub.mkv")
-	_ = strmStore.UpsertStrmMediaInfo(context.Background(), &domain.StrmMediaInfo{
-		StorageSlug:  "u115",
-		MediaKey:     "pc-real-remux",
-		MediaRelPath: relEp1.String(),
-		ProbeStatus:  "ready",
-		VideoRange:   "DoVi",
-		DVProfile:    "DVP8",
-		Streams: []domain.MediaStream{
-			{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, DVProfile: 8, VideoRange: "DoVi"},
-			{Index: 1, Type: "Audio", Codec: "truehd", Language: "chi", Title: "国语 Atmos"},
-		},
-	})
 	_ = sc.HandleIngestEvent(context.Background(), TransferCompleteEventPayload{
-		SubscribeID:  subID,
-		Season:       1,
-		Episodes:     []int{1, 2, 3},
-		MediaRelPath: relEp1,
+		SubscribeID: subID,
+		Season:      1,
+		Episodes:    []int{1, 2, 3},
 	})
 	subHold, _ := repo.GetSubscribe(context.Background(), subID)
 	if subHold == nil || subHold.State != SubscribeStateHold || subHold.LackEpisode != 0 {
 		t.Fatalf("集齐后开启 HoldForBestVersion 应切入洗版待机态 'H'，实际: %+v", subHold)
-	}
-
-	// 升级 1：真实 MediaInfo 基线洗版——库中第 1 集已是真 4K REMUX DVP8 + 国语 + 外挂特效中字，绝不被低档 4K WEB-DL 覆盖！
-	roundReal, _ := sc.ExecuteSubscribeSearch(context.Background(), subID, "manual", []indexer.SearchResultItem{
-		{
-			Torrent: domain.TorrentInfo{Title: "Frieren.S01E01.2160p.WEB-DL.FakeDV", InfoHash: "hash_fake_dv"},
-			Parsed:  &domain.ParsedMedia{BeginEpisode: &ep1, ResourcePix: "2160p", ResourceType: "WEB-DL", DVProfile: "DVP8"},
-		},
-	})
-	if roundReal.SelectedCount != 0 || roundReal.DeltaInsufficient != 1 {
-		t.Fatalf("真实 MediaInfo 基线应保护真 4K REMUX 不被低档 WEB-DL 覆盖: %+v", roundReal)
 	}
 
 	// 升级 3：全季包折叠——同轮同时出现全季 REMUX 包与单集 E02，必须折叠单集只下全季包
@@ -761,32 +510,6 @@ func TestSubscribeRSSPushDormantCalendarDecisionCapAndConcurrentTransfer(t *test
 		t.Fatalf("多版本独立进度未记录: %+v", subMulti.VersionProgress)
 	}
 
-	// 验证 TransferChain 按 MediaRelPath 并发互斥无数据竞争
-	cloudExec := &mockCloudTransfer{}
-	tc := NewTransferChain(TransferChainDeps{
-		Projector:    domain.PathProjector{LocalRoot: "/media", CloudRoot: "/media", StrmRoot: "/strm"},
-		CloudExec:    cloudExec,
-		StrmWriter:   &mockStrmWriter{},
-		Prober:       &mockProber{},
-		StrmStore:    newMockStrmStore(),
-		HistoryStore: &mockHistoryStore{},
-	})
-	rel, _ := domain.NewMediaRelPath("Movies/Concurrent (2026)/Concurrent.mkv")
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = tc.Execute(context.Background(), TransferTask{
-				SrcPath:      "/tmp/a.mkv",
-				DestStorage:  "u115",
-				StorageSlug:  "u115",
-				MediaRelPath: rel,
-				Mode:         TransferModeLocalUpload115,
-			})
-		}()
-	}
-	wg.Wait()
 }
 
 func TestAppendDecisionRoundCapsCandidates(t *testing.T) {
@@ -895,5 +618,3 @@ func TestTransferRecordHistoryMovieSkipsE00AndCapturesCategorySize(t *testing.T)
 		t.Fatalf("期望 src_fileitem.size=2048，实际 %+v", rec.SrcFileItem)
 	}
 }
-
-

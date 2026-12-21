@@ -36,15 +36,15 @@ type fakeSlowRuntime struct {
 	token  string
 }
 
-func (f *fakeSlowRuntime) Kind() string               { return "binary" }
-func (f *fakeSlowRuntime) Client() *http.Client       { return f.client }
+func (f *fakeSlowRuntime) Kind() string                 { return "binary" }
+func (f *fakeSlowRuntime) Client() *http.Client         { return f.client }
 func (f *fakeSlowRuntime) Transport() http.RoundTripper { return f.client.Transport }
-func (f *fakeSlowRuntime) Token() string              { return f.token }
-func (f *fakeSlowRuntime) PID() int             { return 0 }
-func (f *fakeSlowRuntime) PGID() int            { return 0 }
-func (f *fakeSlowRuntime) SocketPath() string   { return "" }
-func (f *fakeSlowRuntime) CloseStdin()          {}
-func (f *fakeSlowRuntime) Kill()                {}
+func (f *fakeSlowRuntime) Token() string                { return f.token }
+func (f *fakeSlowRuntime) PID() int                     { return 0 }
+func (f *fakeSlowRuntime) PGID() int                    { return 0 }
+func (f *fakeSlowRuntime) SocketPath() string           { return "" }
+func (f *fakeSlowRuntime) CloseStdin()                  {}
+func (f *fakeSlowRuntime) Kill()                        {}
 func (f *fakeSlowRuntime) Stop(_ context.Context, _ time.Duration, _ chan error) {
 }
 

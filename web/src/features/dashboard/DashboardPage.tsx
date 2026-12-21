@@ -37,11 +37,7 @@ import {
   SUBSCRIBE_LIST_QUERY_KEY,
   invalidateSubscribeQueries,
 } from '@/lib/api/queryInvalidation'
-import { normalizeNeoWarpMetrics, type RawNeoWarpMetrics } from '@/lib/formatMetrics'
 import type {
-  Cloud115AccountInfo,
-  Cloud139StatusInfo,
-  CloudGuardStatus,
   DownloaderInfo,
   DownloadingTask,
   LibraryRecommendSource,
@@ -58,8 +54,6 @@ import { type BentoWidgetId, DEFAULT_BENTO_WIDGETS, useUIStore } from '@/stores/
 import { SiteAuthRequiredNotice } from '@/features/sites/SiteAuthRequiredNotice'
 import {
   AiringTodayWidget,
-  Cloud115Widget,
-  CloudWarpSetupBanner,
   CpuWidget,
   type DashboardMemoryPayload,
   type DashboardScheduleItem,
@@ -72,7 +66,6 @@ import {
   type MediaServerPlayingItem,
   MediaStatisticWidget,
   MemoryWidget,
-  NeoWarpWidget,
   NetworkWidget,
   OpsStatusStrip,
   PlayingWidget,
@@ -102,7 +95,6 @@ import {
 } from './recommendSources'
 
 const GRID_LAYOUT_STORAGE_KEY = 'mp-neo-dashboard-grid-layout'
-const CLOUD_WARP_BANNER_DISMISSED_KEY = 'mp-neo-dashboard-cloud-warp-banner-dismissed'
 
 type WidgetColSpan = 4 | 6 | 8 | 12
 
@@ -200,8 +192,6 @@ const DEFAULT_WIDGET_SPANS: Partial<Record<BentoWidgetId, WidgetColSpan>> = {
   opsStatus: 12,
   storage: 4,
   mediaStatistic: 8,
-  cloud115: 4,
-  neowarp: 8,
   recentImports: 6,
   airingToday: 6,
   scheduler: 8,
@@ -222,8 +212,6 @@ const DEFAULT_LAYOUT_ORDER: BentoWidgetId[] = [
   'opsStatus',
   'storage',
   'mediaStatistic',
-  'cloud115',
-  'neowarp',
   'recentImports',
   'airingToday',
   'scheduler',
@@ -249,35 +237,8 @@ const LAYOUT_PRESETS: Array<{
   {
     id: 'default',
     label: '默认精简',
-    visible: ['opsStatus', 'storage', 'mediaStatistic', 'cloud115', 'neowarp', 'recentImports', 'airingToday'],
+    visible: ['opsStatus', 'storage', 'mediaStatistic', 'recentImports', 'airingToday'],
     spans: DEFAULT_WIDGET_SPANS,
-  },
-  {
-    id: 'cloud_media',
-    label: '云盘影音',
-    visible: [
-      'opsStatus',
-      'cloud115',
-      'neowarp',
-      'airingToday',
-      'recentImports',
-      'mediaRecommend',
-      'library',
-      'latest',
-      'playing',
-    ],
-    spans: {
-      ...DEFAULT_WIDGET_SPANS,
-      opsStatus: 12,
-      cloud115: 4,
-      neowarp: 8,
-      airingToday: 6,
-      recentImports: 6,
-      mediaRecommend: 12,
-      library: 12,
-      latest: 12,
-      playing: 12,
-    },
   },
   {
     id: 'ops',
@@ -285,14 +246,12 @@ const LAYOUT_PRESETS: Array<{
     visible: [
       'opsStatus',
       'storage',
-      'cloud115',
       'systemInfo',
       'cpu',
       'memory',
       'network',
       'speed',
       'scheduler',
-      'neowarp',
       'weeklyOverview',
       'quickActions',
     ],
@@ -300,14 +259,12 @@ const LAYOUT_PRESETS: Array<{
       ...DEFAULT_WIDGET_SPANS,
       opsStatus: 12,
       storage: 4,
-      cloud115: 4,
       systemInfo: 4,
       cpu: 4,
       memory: 4,
       network: 4,
       speed: 4,
       scheduler: 8,
-      neowarp: 12,
       weeklyOverview: 8,
       quickActions: 4,
     },
@@ -470,7 +427,7 @@ function unwrapArray<T>(res: unknown): T[] {
 
 /**
  * 一体化所见即所得仪表板：
- * 支持实时拖拽换位、单卡宽度调节（1/3 · 1/2 · 2/3 · 满宽）、一键显隐/恢复卡片与 3 套快捷预设，
+ * 支持实时拖拽换位、单卡宽度调节（1/3 · 1/2 · 2/3 · 满宽）、一键显隐/恢复卡片与 2 套快捷预设，
  * 并自动持久化至 /user/config/DashboardGridLayout（本地 localStorage 兜底）。
  */
 export default function DashboardPage() {
@@ -478,21 +435,6 @@ export default function DashboardPage() {
   const authUser = useAuthStore(s => s.user)
   // 普通成员（is_superuser === false）跳过后端 RequireAdmin 查询，彻底消除首页 403 Toast；未显式注入 user 的单测场景保持兼容
   const isSuperuser = authUser ? Boolean(authUser.is_superuser) : true
-  const [cloudWarpBannerDismissed, setCloudWarpBannerDismissed] = useState<boolean>(() => {
-    try {
-      return typeof window !== 'undefined' && window.localStorage?.getItem(CLOUD_WARP_BANNER_DISMISSED_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
-  const handleDismissCloudWarpBanner = useCallback(() => {
-    setCloudWarpBannerDismissed(true)
-    try {
-      window.localStorage?.setItem(CLOUD_WARP_BANNER_DISMISSED_KEY, '1')
-    } catch {
-      // ignore
-    }
-  }, [])
   const [isManualRefreshing, setIsManualRefreshing] = useState(false)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -1077,41 +1019,6 @@ export default function DashboardPage() {
     enabled: isSuperuser,
   })
 
-  const cloud115UsageQ = useQuery({
-    queryKey: ['storage', 'usage', 'u115'],
-    queryFn: () => api.get<Cloud115AccountInfo>('storage/usage/u115'),
-    enabled: isSuperuser,
-    retry: false,
-    staleTime: 60_000,
-  })
-
-  const cloud139UsageQ = useQuery({
-    queryKey: ['storage', 'usage', 'u139'],
-    queryFn: () => api.get<Cloud139StatusInfo>('storage/usage/u139').catch(() => null),
-    enabled: isSuperuser,
-    retry: false,
-    staleTime: 60_000,
-  })
-
-  const cloudGuardQ = useQuery({
-    queryKey: ['cloud', 'guard'],
-    queryFn: async () => {
-      const res: any = await api.get('cloud/guard')
-      return (res?.data || res || null) as
-        | (CloudGuardStatus & {
-            tripped?: boolean
-            reason?: string
-            cooldown_end?: string
-            cookie_expired?: boolean
-            cookie_auth_error?: string
-          })
-        | null
-    },
-    enabled: isSuperuser,
-    refetchInterval: isSuperuser ? 30_000 : false,
-    retry: false,
-  })
-
   const subscribesQ = useQuery({
     queryKey: SUBSCRIBE_LIST_QUERY_KEY,
     queryFn: async () => unwrapArray<SubscribeItem>(await api.get('subscribe/')),
@@ -1266,13 +1173,6 @@ export default function DashboardPage() {
     refetchInterval: isSuperuser && visibleSet.has('scheduler') ? 15000 : false,
   })
 
-  const warpQ = useQuery({
-    queryKey: ['mediaproxy', 'metrics'],
-    queryFn: async () => normalizeNeoWarpMetrics(await api.get<RawNeoWarpMetrics>('mediaproxy/metrics')),
-    enabled: isSuperuser && visibleSet.has('neowarp'),
-    refetchInterval: isSuperuser && visibleSet.has('neowarp') ? 15000 : false,
-  })
-
   const libraryQ = useQuery({
     queryKey: ['mediaserver', 'library'],
     queryFn: async () => unwrapArray<MediaServerLibraryItem>(await api.get('mediaserver/library')),
@@ -1331,68 +1231,13 @@ export default function DashboardPage() {
     enabled: isSuperuser && visibleSet.has('systemInfo'),
   })
 
-  // 未连接 115（且无其他活跃云盘）且未启用 302 直链反代时，将 2 张空/全 0.0% 大卡片合并为可折叠的单行引导条
-  const shouldCollapseCloudAndWarp = useMemo(() => {
-    if (editLayout || !isSuperuser) return false
-    if (!visibleSet.has('cloud115') || !visibleSet.has('neowarp')) return false
-    if (cloud115UsageQ.isLoading || cloudGuardQ.isLoading || warpQ.isLoading) return false
-    if (!cloud115UsageQ.isFetched || !cloudGuardQ.isFetched || !warpQ.isFetched) return false
-    if (cloud115UsageQ.isError || cloudGuardQ.isError || warpQ.isError) return false
-
-    const effective115 = cloud115UsageQ.data?.configured
-      ? cloud115UsageQ.data
-      : cloudGuardQ.data?.account || cloud115UsageQ.data
-    const is115Configured = Boolean(
-      effective115?.configured ||
-        effective115?.user_name ||
-        effective115?.user_id ||
-        (effective115?.total || 0) > 0 ||
-        (cloudGuardQ.data?.state !== 'unconfigured' && (cloudGuardQ.data?.has_cookie || cloudGuardQ.data?.has_openapi)),
-    )
-    const is139Configured = Boolean(cloud139UsageQ.data?.configured)
-    const warp = warpQ.data
-    const isWarpInactive =
-      !warp?.enabled &&
-      (warp?.requests_today ?? 0) === 0 &&
-      (warp?.mediainfo_cached ?? 0) === 0 &&
-      (warp?.redirect_hit_rate ?? 0) === 0 &&
-      (warp?.avg_latency_ms ?? 0) === 0
-
-    return !is115Configured && !is139Configured && isWarpInactive
-  }, [
-    editLayout,
-    isSuperuser,
-    visibleSet,
-    cloud115UsageQ.isLoading,
-    cloud115UsageQ.isFetched,
-    cloud115UsageQ.isError,
-    cloud115UsageQ.data,
-    cloudGuardQ.isLoading,
-    cloudGuardQ.isFetched,
-    cloudGuardQ.isError,
-    cloudGuardQ.data,
-    cloud139UsageQ.data,
-    warpQ.isLoading,
-    warpQ.isFetched,
-    warpQ.isError,
-    warpQ.data,
-  ])
-
-  const firstCollapsedCloudWarpId = useMemo<BentoWidgetId | null>(() => {
-    if (!shouldCollapseCloudAndWarp) return null
-    return visibleWidgets.find(w => w.id === 'cloud115' || w.id === 'neowarp')?.id ?? null
-  }, [shouldCollapseCloudAndWarp, visibleWidgets])
-
   // 聚合最新刷新时间（供顶栏低噪展示）
   const latestDataUpdatedAt = Math.max(
     lastRefreshedAt,
     storageQ.dataUpdatedAt,
-    cloud115UsageQ.dataUpdatedAt,
-    cloudGuardQ.dataUpdatedAt,
     dlQ.dataUpdatedAt,
     statQ.dataUpdatedAt,
     recentImportsQ.dataUpdatedAt,
-    warpQ.dataUpdatedAt,
     calendarQ.dataUpdatedAt,
     scheduleQ.dataUpdatedAt,
   )
@@ -1417,20 +1262,6 @@ export default function DashboardPage() {
       ).length,
     [siteStatsQ.data],
   )
-  const cloud115IssueLabel = useMemo(() => {
-    const issues: string[] = []
-    const g = cloudGuardQ.data
-    if (g?.tripped || g?.state === 'cooldown' || g?.state === 'openapi_cooldown') issues.push('115 冷却中')
-    else if (g?.state === 'unconfigured') {
-      // 未配置 115 云盘属于正常空闲态，不计入仪表板异常告警
-    } else if (g?.cookie_expired) issues.push('115 Cookie 已过期')
-    else if (g?.state === 'degraded') issues.push('115 通道降级')
-    else if (cloudGuardQ.isError) issues.push('115 状态异常')
-    const c139 = cloud139UsageQ.data
-    if (c139?.configured && c139.healthy === false) issues.push('移动云盘异常')
-    return issues.length > 0 ? issues.join(' · ') : null
-  }, [cloudGuardQ.data, cloudGuardQ.isError, cloud139UsageQ.data])
-
   useEffect(() => {
     if (typeof cpuQ.data === 'number' && Number.isFinite(cpuQ.data)) {
       setCpuHistory(prev => [...prev.slice(-29), cpuQ.data!])
@@ -1559,11 +1390,8 @@ export default function DashboardPage() {
     try {
       await Promise.allSettled([
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-        queryClient.invalidateQueries({ queryKey: ['mediaproxy'] }),
         queryClient.invalidateQueries({ queryKey: ['mediaserver'] }),
-        queryClient.invalidateQueries({ queryKey: ['cloud', 'guard'] }),
         queryClient.invalidateQueries({ queryKey: ['history', 'transfer', 'dashboard'] }),
-        queryClient.invalidateQueries({ queryKey: ['storage', 'usage', 'u115'] }),
         queryClient.invalidateQueries({ queryKey: ['download'] }),
         invalidateSubscribeQueries(queryClient),
         new Promise(resolve => window.setTimeout(resolve, 360)),
@@ -1586,10 +1414,7 @@ export default function DashboardPage() {
             totalSubCount={totalSubCount}
             activeDownloadCount={activeDownloadCount}
             failedSiteCount={failedSiteCount}
-            cloud115IssueLabel={cloud115IssueLabel}
             storage={storageQ.data}
-            cloud115={cloud115UsageQ.data}
-            cloud139={cloud139UsageQ.data}
             loading={subscribesQ.isLoading && activeDownloadsQ.isLoading}
             colSpan={span}
           />
@@ -1598,29 +1423,10 @@ export default function DashboardPage() {
         return (
           <StorageWidget
             storage={storageQ.data}
-            cloud115={cloud115UsageQ.data}
-            hideCloud115Summary={visibleSet.has('cloud115')}
             loading={storageQ.isLoading}
             error={storageQ.isError ? storageQ.error || true : null}
             retrying={storageQ.isFetching && !storageQ.isLoading}
             onRetry={() => void storageQ.refetch()}
-          />
-        )
-      case 'cloud115':
-        return (
-          <Cloud115Widget
-            account={cloud115UsageQ.data}
-            guard={cloudGuardQ.data}
-            cloud139={cloud139UsageQ.data}
-            loading={cloud115UsageQ.isLoading && !cloudGuardQ.data && !cloud115UsageQ.isError}
-            error={cloud115UsageQ.isError ? cloud115UsageQ.error || true : null}
-            guardError={cloudGuardQ.isError ? cloudGuardQ.error || true : null}
-            retrying={(cloud115UsageQ.isFetching || cloudGuardQ.isFetching || cloud139UsageQ.isFetching) && !cloud115UsageQ.isLoading}
-            onRetry={() => {
-              void cloud115UsageQ.refetch()
-              void cloudGuardQ.refetch()
-              void cloud139UsageQ.refetch()
-            }}
           />
         )
       case 'mediaStatistic':
@@ -1701,16 +1507,6 @@ export default function DashboardPage() {
             error={scheduleQ.isError ? scheduleQ.error || true : null}
             retrying={scheduleQ.isFetching && !scheduleQ.isLoading}
             onRetry={() => void scheduleQ.refetch()}
-          />
-        )
-      case 'neowarp':
-        return (
-          <NeoWarpWidget
-            warp={warpQ.data}
-            loading={warpQ.isLoading}
-            error={warpQ.isError ? warpQ.error || true : null}
-            retrying={warpQ.isFetching && !warpQ.isLoading}
-            onRetry={() => void warpQ.refetch()}
           />
         )
       case 'library':
@@ -1981,16 +1777,6 @@ export default function DashboardPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-6 lg:grid-cols-12 gap-4 items-stretch">
           {visibleWidgets.map((w, visIdx) => {
-            if (shouldCollapseCloudAndWarp && (w.id === 'cloud115' || w.id === 'neowarp')) {
-              if (cloudWarpBannerDismissed || w.id !== firstCollapsedCloudWarpId) {
-                return null
-              }
-              return (
-                <div key="cloud-warp-setup-banner" className="min-w-0 md:col-span-6 lg:col-span-12">
-                  <CloudWarpSetupBanner onDismiss={handleDismissCloudWarpBanner} />
-                </div>
-              )
-            }
             const span = layoutSpans[w.id] ?? DEFAULT_WIDGET_SPANS[w.id] ?? 4
             const activeResizeH = resizingState?.id === w.id ? resizingState.height : undefined
             const explicitHeight = activeResizeH ?? layoutHeights[w.id]

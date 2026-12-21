@@ -891,7 +891,7 @@ func (c *UgreenClient) ListUsers(ctx context.Context) ([]domain.MediaServerUser,
 	return out, nil
 }
 
-// GetItemMeta 获取绿联单个条目元数据（供 Neo-Warp 详情页/播控预热及 PlayURL 验证）。
+// GetItemMeta 获取绿联单个条目元数据。
 func (c *UgreenClient) GetItemMeta(ctx context.Context, itemID string) (*domain.MediaServerItemMeta, error) {
 	safeID, err := SanitizeItemID(itemID)
 	if err != nil {
@@ -1003,7 +1003,7 @@ func (c *UgreenClient) GetItemMeta(ctx context.Context, itemID string) (*domain.
 	}, nil
 }
 
-// GetNextEpisodes 返回紧邻当前集之后的 count 集（支持 media_service 模式下 Neo-Warp 片尾 T-180s 智能预热）。
+// GetNextEpisodes 返回紧邻当前集之后的 count 集（支持 media_service 模式）。
 func (c *UgreenClient) GetNextEpisodes(ctx context.Context, itemID string, count int) ([]domain.MediaServerItemMeta, error) {
 	if count <= 0 {
 		count = 2
@@ -1083,7 +1083,7 @@ func (c *UgreenClient) RefreshByPaths(ctx context.Context, paths []string) error
 		return err
 	}
 	if c.ActiveMode() == UgreenModeMediaService {
-		// 绿联 9443 媒体库服务 Emby 兼容端口暂未开放扫描接口，静默成功不阻断整理/STRM 主链
+		// 绿联 9443 媒体库服务 Emby 兼容端口暂未开放扫描接口，静默成功不阻断整理主链
 		return nil
 	}
 	libs, err := c.cachedLibraries(ctx)

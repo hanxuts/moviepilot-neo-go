@@ -106,8 +106,8 @@ var (
 		"10":          {ID: "10", MediaType: domain.MediaTypeTV, IsAnimation: true, Label: "少儿"},
 	}
 
-	aiComicShortMarkers = []string{"动态漫", "漫剧", "沙雕动画", "ai漫"}
-	animationTagMarkers = []string{"动画", "番剧", "国创", "动漫", "少儿", "animation", "anime"}
+	aiComicShortMarkers  = []string{"动态漫", "漫剧", "沙雕动画", "ai漫"}
+	animationTagMarkers  = []string{"动画", "番剧", "国创", "动漫", "少儿", "animation", "anime"}
 	shortDramaTagMarkers = []string{
 		"短剧", "微短剧", "竖屏短剧", "竖屏", "短片", "十分剧场", "动态漫", "漫剧", "short drama",
 	}
@@ -125,7 +125,7 @@ var (
 			`文盲修仙|突破炼气期|闯仙界|小孩哥.{0,6}拿捏|749局太子爷)`,
 	)
 	reStreamingLeadingBracketTag = regexp.MustCompile(`(?i)^\s*(?:[\[【(（]\s*(?:独播|自制|限免|VIP|会员|4K|超清|首播|热播|更新|出品)[^\]】)）]{0,8}[\]】)）]\s*)+`)
-	rePlatformModifierBracket = regexp.MustCompile(
+	rePlatformModifierBracket    = regexp.MustCompile(
 		`(?i)\s*[\[【(（]\s*(?:` +
 			`中配(?:版)?|国配(?:版)?|国语(?:版|配音)?|普通话(?:版)?|日语(?:版|配音)?|日配(?:版)?|` +
 			`粤语(?:版|配音)?|英语(?:版|配音)?|原声(?:版)?|台配(?:版)?|闽南语(?:版)?|川渝(?:版|方言版)?|` +

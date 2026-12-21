@@ -152,12 +152,6 @@ export function formatCountryLabel(raw?: string | null): string {
 
 const STORAGE_LABELS: Record<string, string> = {
   local: '本地存储',
-  u115: '115 网盘',
-  '115': '115 网盘',
-  u139: '移动云盘',
-  '139': '移动云盘',
-  '139yun': '移动云盘',
-  cloud139: '移动云盘',
   alipan: '阿里云盘',
   aliyun: '阿里云盘',
   rclone: 'Rclone',
@@ -210,27 +204,6 @@ export function formatTransferStateLabel(raw?: string | null): string {
   return TRANSFER_STATE_LABELS[s.toLowerCase()] || s
 }
 
-const STRM_SOURCE_LABELS: Record<string, string> = {
-  local: '本地整理',
-  organize: '自动整理',
-  transfer: '媒体整理',
-  share_mount: '分享秒传挂载',
-  offline: '离线下载入库',
-  cloud_scan: '云盘全量扫描',
-  full_scan: '云盘全量扫描',
-  cloud_sync: '云盘增量同步',
-  life_event: 'LifeEvent 增量',
-  manual: '手动创建',
-  u115: '115 网盘',
-  u139: '移动云盘',
-}
-
-export function formatStrmSourceLabel(raw?: string | null): string {
-  const s = (raw || '').trim()
-  if (!s) return '未知来源'
-  return STRM_SOURCE_LABELS[s.toLowerCase()] || s
-}
-
 const WORKFLOW_SCENARIO_LABELS: Record<string, string> = {
   live_dry_run: '实时沙盒演练',
   normal: '常规执行',
@@ -243,20 +216,6 @@ export function formatWorkflowScenarioLabel(raw?: string | null): string {
   const s = (raw || '').trim()
   if (!s) return '常规演练'
   return WORKFLOW_SCENARIO_LABELS[s.toLowerCase()] || s
-}
-
-const CLOUD_CHANNEL_LABELS: Record<string, string> = {
-  hybrid: '双通道混合',
-  cookie: 'Cookie 主通道',
-  openapi: 'OpenAPI 通道',
-  oauth: 'OpenAPI 通道',
-  web: 'Web 通道',
-}
-
-export function formatCloudChannelLabel(raw?: string | null): string {
-  const s = (raw || '').trim()
-  if (!s) return '双通道混合'
-  return CLOUD_CHANNEL_LABELS[s.toLowerCase()] || s
 }
 
 const PLUGIN_RENDER_MODE_LABELS: Record<string, string> = {

@@ -427,7 +427,7 @@ func collectLocalDirectoryPaths(rawDirs []map[string]any) []string {
 		}
 		libStorage := strings.ToLower(strings.TrimSpace(firstNonEmptyMapStr(item, "library_storage", "dir_dest_storage")))
 		if libStorage == "" {
-			// 与目录配置规范对齐：未填 library_storage 时继承 storage（避免将云盘规则的默认 /media 误判为本地盘）
+			// 与目录配置规范对齐：未填 library_storage 时继承 storage
 			libStorage = dlStorage
 		}
 		dlPath := firstNonEmptyMapStr(item, "download_path", "dir_src_path")
@@ -554,17 +554,6 @@ func (s *Server) handleDashboardStorage(w http.ResponseWriter, r *http.Request) 
 	resp := map[string]any{
 		"total_storage": total,
 		"used_storage":  used,
-	}
-	if s.deps.Cloud115 != nil && s.deps.Cloud115.HasOpenAPIChannel() {
-		uCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-		info, err := s.deps.Cloud115.AccountInfo(uCtx)
-		cancel()
-		if err == nil && info != nil {
-			resp["cloud115_total"] = info.Total
-			resp["cloud115_used"] = info.Used
-			resp["cloud115_available"] = info.Available
-			resp["cloud115_account"] = info
-		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -14,25 +14,17 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ChevronsUpDown,
-  Clock,
-  Cloud,
-  CloudUpload,
   Copy,
   CornerDownRight,
   Database,
   FolderOpen,
   FolderTree,
   HardDrive,
-  Hourglass,
-  LayoutGrid,
   Layers,
   List,
-  ListOrdered,
-  Loader2,
   MinusCircle,
   MoreHorizontal,
   MoreVertical,
-  Play,
   RefreshCw,
   RotateCcw,
   ScrollText,
@@ -41,13 +33,11 @@ import {
   Trash2,
   X,
   XCircle,
-  Zap,
 } from 'lucide-react'
 import {
   Badge,
   Button,
   Checkbox,
-  ConfirmDialog,
   DangerConfirmDialog,
   Dialog,
   DialogBody,
@@ -80,15 +70,6 @@ import type { TransferHistoryItem } from '@/lib/api/types'
 import { formatEpisodeStringRange } from '@/lib/formatEpisodes'
 import { useUIStore } from '@/stores/uiStore'
 import { ReorganizeDialog, type ReorganizeHistorySeed } from '@/features/files/ReorganizeDialog'
-import {
-  TransferQueueList,
-  formatDurationShort,
-  formatSpeed,
-  getStageBadgeMeta,
-  useTransferQueue,
-  useTransferQueueActions,
-  type ActiveTransferQueueItem,
-} from './TransferQueuePanel'
 
 const MODE_LABELS: Record<string, string> = {
   move: '移动',
@@ -97,28 +78,10 @@ const MODE_LABELS: Record<string, string> = {
   softlink: '软链接',
   rclone_copy: 'Rclone 复制',
   rclone_move: 'Rclone 移动',
-  rapid_115: '115 秒传',
-  upload_115: '115 上传',
-  rapid_139: '移动云盘秒传',
-  upload_139: '移动云盘上传',
-  cloud_rename_move: '云端整理',
-}
-
-function isRapidTransferMode(mode?: string): boolean {
-  const m = (mode || '').toLowerCase()
-  return m === 'rapid_115' || m === 'rapid_139'
-}
-
-function isCloudUploadTransferMode(mode?: string): boolean {
-  const m = (mode || '').toLowerCase()
-  return m === 'upload_115' || m === 'upload_139'
 }
 
 const STORAGE_LABELS: Record<string, string> = {
   local: '本地',
-  u115: '115',
-  u139: '移动云盘',
-  '139': '移动云盘',
   alipan: '阿里云盘',
   rclone: 'Rclone',
   alist: 'Alist',
@@ -271,16 +234,9 @@ function getStorageLabel(storage?: string): string {
   return STORAGE_LABELS[storage.toLowerCase()] || storage
 }
 
-function getModeLabel(mode?: string, destStorage?: string): string {
+function getModeLabel(mode?: string): string {
   if (!mode) return '整理'
-  const m = mode.toLowerCase()
-  const ds = (destStorage || '').trim().toLowerCase()
-  if (ds === 'u139' || ds === '139' || ds === '139yun' || ds === 'cloud139') {
-    if (m === 'rapid_115') return '移动云盘秒传'
-    if (m === 'upload_115') return '移动云盘上传'
-    if (m === 'cloud_move') return '移动云盘整理'
-  }
-  return MODE_LABELS[m] || mode
+  return MODE_LABELS[mode.toLowerCase()] || mode
 }
 
 function copyText(text: string, label = '路径') {
@@ -392,8 +348,6 @@ export default function HistoryPage() {
   const deleteAbortRef = useRef(false)
   const [reorganizeTargets, setReorganizeTargets] = useState<TransferHistoryItem[]>([])
   const [clearAllOpen, setClearAllOpen] = useState(false)
-  const [queueOpen, setQueueOpen] = useState(false)
-  const [cancelQueueTarget, setCancelQueueTarget] = useState<ActiveTransferQueueItem | null>(null)
 
   // 每次打开删除整理记录弹窗时重置为最安全的默认态（仅删记录）
   useEffect(() => {
@@ -409,9 +363,6 @@ export default function HistoryPage() {
     let totalBytes = 0
     let srcCount = 0
     let destCount = 0
-    let cloudDestCount = 0
-    let localDestCount = 0
-    let strmCount = 0
     const srcStorages = new Set<string>()
     const destStorages = new Set<string>()
     for (const item of deleteTargets) {
@@ -420,29 +371,15 @@ export default function HistoryPage() {
         srcCount += 1
         srcStorages.add(getStorageLabel(item.src_storage))
       }
-      const hasDestFile = Boolean(item.dest?.trim() || item.cloud_path?.trim() || item.strm_path?.trim())
-      if (hasDestFile) {
+      if (item.dest?.trim()) {
         destCount += 1
         destStorages.add(getStorageLabel(item.dest_storage))
-        const ds = (item.dest_storage || '').toLowerCase()
-        const isCloudDest = ds === 'u115' || ds === '115' || ds === 'u139' || ds === '139' || Boolean(item.cloud_path?.trim())
-        if (isCloudDest) {
-          cloudDestCount += 1
-        } else if (item.dest?.trim()) {
-          localDestCount += 1
-        }
-        if (item.strm_path?.trim()) {
-          strmCount += 1
-        }
       }
     }
     return {
       totalBytes,
       srcCount,
       destCount,
-      cloudDestCount,
-      localDestCount,
-      strmCount,
       srcStorageText: Array.from(srcStorages).join(' / ') || '本地',
       destStorageText: Array.from(destStorages).join(' / ') || '媒体库',
     }
@@ -498,36 +435,6 @@ export default function HistoryPage() {
     placeholderData: keepPreviousData,
     // 首页默认视图在前台每 5s 自动轻刷新，确保毫秒级同盘 move 等快速整理落盘后无需手动刷新即可可见
     refetchInterval: page === 1 && !hasActiveFilters ? 5000 : false,
-  })
-
-  const queueQ = useTransferQueue(true)
-  const activeQueueItems = useMemo(() => queueQ.data || [], [queueQ.data])
-  const { busyKey: queueBusyKey, forceUploadMut, cancelMut } = useTransferQueueActions()
-
-  // 与当前分页/搜索/状态筛选协同：仅在第 1 页且未限定特定完成状态时将进行中任务作为置顶记录行融入列表
-  const visibleActiveQueueItems = useMemo(() => {
-    if (page !== 1 || effectiveQuery.status) return []
-    const kw = (effectiveQuery.title || '').trim().toLowerCase()
-    if (!kw) return activeQueueItems
-    const plain = kw.replace(/[*?]+/g, '')
-    if (!plain) return activeQueueItems
-    return activeQueueItems.filter(it =>
-      [it.title, it.src, it.dest, it.category].some(s => (s || '').toLowerCase().includes(plain)),
-    )
-  }, [activeQueueItems, page, effectiveQuery.status, effectiveQuery.title])
-
-  const transferNowMut = useMutation({
-    mutationFn: () => api.post<ApiWriteResult>('transfer/now'),
-    onSuccess: res => {
-      const errMsg = getApiFailureMessage(res, '触发整理失败')
-      if (errMsg) {
-        toast.error(errMsg)
-        return
-      }
-      toast.success(res?.message || '已触发立即整理')
-      void queryClient.invalidateQueries({ queryKey: ['transfer', 'queue'] })
-    },
-    onError: err => toast.error(err instanceof Error ? err.message : '触发整理失败'),
   })
 
   const deleteMut = useMutation({
@@ -788,11 +695,9 @@ export default function HistoryPage() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const hasOpenModal =
-        queueOpen ||
         clearAllOpen ||
         deleteTargets.length > 0 ||
-        reorganizeTargets.length > 0 ||
-        Boolean(cancelQueueTarget)
+        reorganizeTargets.length > 0
       if (hasOpenModal) return
 
       const target = e.target as HTMLElement | null
@@ -826,11 +731,9 @@ export default function HistoryPage() {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
-    queueOpen,
     clearAllOpen,
     deleteTargets.length,
     reorganizeTargets.length,
-    cancelQueueTarget,
     searchSuggestOpen,
     selectedArray.length,
   ])
@@ -891,14 +794,13 @@ export default function HistoryPage() {
   }
 
   /**
-   * 单条整理记录的水平 3 步排障生命线（源文件 → 整理/移动 → STRM/入库）
+   * 单条整理记录的水平 2 步排障生命线（源文件 → 整理/移动）
    * 仅在记录展开时渲染，标明成功/失败/跳过卡点，并附一键直达 /logs?domain=transfer 与重新整理。
    */
   const renderTransferLifeline = (item: TransferHistoryItem) => {
     const srcOk = Boolean(item.src)
     const transferOk = Boolean(item.status)
-    const hasStrm = Boolean(item.strm_path)
-    const modeLabel = getModeLabel(item.mode, item.dest_storage)
+    const modeLabel = getModeLabel(item.mode)
     const srcName = splitPathDirAndName(item.src).name
     const logParams = new URLSearchParams({
       domain: 'transfer',
@@ -928,12 +830,6 @@ export default function HistoryPage() {
         title: '整理/移动',
         detail: transferOk ? modeLabel : `${modeLabel}失败`,
         tone: transferOk ? 'ok' : 'err',
-      },
-      {
-        key: 'strm',
-        title: 'STRM/入库',
-        detail: !transferOk ? '跳过' : hasStrm ? '已生成 STRM' : '已入库',
-        tone: !transferOk ? 'skip' : 'ok',
       },
     ]
 
@@ -1002,16 +898,13 @@ export default function HistoryPage() {
     const checked = Boolean(selectedIds[item.id])
     const srcSplit = splitPathDirAndName(item.src)
     const destSplit = splitPathDirAndName(item.dest)
-    const cloudSplit = splitPathDirAndName(item.cloud_path)
-    const strmSplit = splitPathDirAndName(item.strm_path)
-    const showCloudPath = Boolean(item.cloud_path && item.cloud_path !== item.dest)
     const timeMeta = formatCompactNaturalTime(item.date, item.date_ts)
     const fileSize = getHistoryFileSize(item)
     const episodeMeta = getSeasonEpisodeTagMeta(item)
     const qualityTag = getQualityTag(item)
     const secondaryLine = item.category || [item.year, item.type].filter(Boolean).join(' · ') || item.type || ''
     const pathExpanded = Boolean(desktopExpandedPaths[item.id])
-    const hasAnyPath = Boolean(item.src || item.dest || showCloudPath || item.strm_path)
+    const hasAnyPath = Boolean(item.src || item.dest)
     // 路径为次要信息：默认仅单行展示文件名（非隐私模式下 title 悬停可看全路径），展开后显示完整目录 + 文件名
     const renderPathText = (split: { dir: string; name: string }, nameClass: string) =>
       pathExpanded ? (
@@ -1165,58 +1058,6 @@ export default function HistoryPage() {
               </div>
             )}
 
-            {/* 云盘路径行 */}
-            {showCloudPath && item.cloud_path && (
-              <div className="flex items-start gap-1.5 min-w-0">
-                <CornerDownRight className="h-3.5 w-3.5 text-[var(--status-info)]/75 shrink-0 mt-[2px]" />
-                <span className="inline-flex shrink-0 items-center gap-1 px-1.5 py-[1px] mt-[1px] rounded-[5px] bg-[var(--status-info-soft)] text-[var(--status-info)] mp-text-ui font-medium leading-[1.4] whitespace-nowrap">
-                  <Cloud className="h-3 w-3" />
-                  云盘
-                </span>
-                <span className={cn(pathTextClass, 'mp-privacy')} title={safeTitle(item.cloud_path)}>
-                  {renderPathText(cloudSplit, 'text-[var(--status-info)]')}
-                </span>
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation()
-                    copyText(item.cloud_path || '', '云盘路径')
-                  }}
-                  title="复制云盘路径"
-                  aria-label="复制云盘路径"
-                  className="h-5 w-5 mp-touch-target mt-[1px] rounded-[5px] inline-flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--status-info)] hover:bg-[var(--status-info-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] transition-colors cursor-pointer shrink-0"
-                >
-                  <Copy className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-
-            {/* STRM 路径行 */}
-            {item.strm_path && (
-              <div className="flex items-start gap-1.5 min-w-0">
-                <CornerDownRight className="h-3.5 w-3.5 text-[var(--fg-muted)]/75 shrink-0 mt-[2px]" />
-                <span className="inline-flex shrink-0 items-center gap-1 px-1.5 py-[1px] mt-[1px] rounded-[5px] bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium leading-[1.4] whitespace-nowrap">
-                  <LayoutGrid className="h-3 w-3" />
-                  STRM
-                </span>
-                <span className={cn(pathTextClass, 'mp-privacy')} title={safeTitle(item.strm_path)}>
-                  {renderPathText(strmSplit, 'text-[var(--fg-secondary)]')}
-                </span>
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation()
-                    copyText(item.strm_path || '', 'STRM 路径')
-                  }}
-                  title="复制 STRM 路径"
-                  aria-label="复制 STRM 路径"
-                  className={copyBtnClass}
-                >
-                  <Copy className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-
             {/* 失败原因告警条（内联排障操作闭环） */}
             {!item.status && item.errmsg && (
               <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-[var(--status-err)] bg-[var(--status-err-soft)] rounded-md px-2.5 py-1.5 mt-0.5">
@@ -1262,7 +1103,7 @@ export default function HistoryPage() {
               </div>
             )}
 
-            {/* 展开时渲染水平 3 步排障生命线（源文件 → 整理/移动 → STRM/入库） */}
+            {/* 展开时渲染水平 2 步排障生命线（源文件 → 整理/移动） */}
             {pathExpanded && renderTransferLifeline(item)}
           </div>
           {hasAnyPath && (
@@ -1298,19 +1139,8 @@ export default function HistoryPage() {
                   失败
                 </span>
               )}
-              <span
-                className={cn(
-                  'h-[22px] px-2 rounded-[6px] mp-text-ui font-medium inline-flex items-center gap-1',
-                  isRapidTransferMode(item.mode)
-                    ? 'bg-[var(--status-info-soft)] text-[var(--status-info)]'
-                    : isCloudUploadTransferMode(item.mode)
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                      : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
-                )}
-              >
-                {isRapidTransferMode(item.mode) && <Zap className="h-3 w-3 shrink-0" />}
-                {isCloudUploadTransferMode(item.mode) && <CloudUpload className="h-3 w-3 shrink-0" />}
-                {getModeLabel(item.mode, item.dest_storage)}
+              <span className="h-[22px] px-2 rounded-[6px] mp-text-ui font-medium inline-flex items-center gap-1 bg-[var(--tile-bg)] text-[var(--fg-secondary)]">
+                {getModeLabel(item.mode)}
               </span>
             </div>
 
@@ -1365,286 +1195,6 @@ export default function HistoryPage() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        </td>
-      </tr>
-    )
-  }
-
-  const renderActiveQueueDesktopRow = (qItem: ActiveTransferQueueItem) => {
-    const badge = getStageBadgeMeta(qItem)
-    const pct = Math.max(0, Math.min(100, Number(qItem.progress) || 0))
-    const isCloudUploading = qItem.state === 'uploading' || qItem.state === 'completing'
-    const isLocalTransfer = qItem.state === 'moving' || qItem.state === 'copying'
-    const isTransferring = isCloudUploading || isLocalTransfer
-    const isWaiting = qItem.state === 'waiting_rapid'
-    const isChecking = qItem.state === 'hashing' || qItem.state === 'rapid_checking'
-    const speedText = formatSpeed(qItem.speed_bps)
-    const etaText = formatDurationShort(qItem.eta_seconds)
-    const totalBytes = qItem.total_bytes || 0
-    const uploadedBytes = qItem.uploaded_bytes || 0
-    const hasByteProgress = isCloudUploading || (isLocalTransfer && (pct > 0 || uploadedBytes > 0))
-    const isIndeterminate = isChecking || ((isLocalTransfer || qItem.state === 'running') && !hasByteProgress)
-    const isBusy = queueBusyKey === qItem.key
-
-    const synthItem: TransferHistoryItem = {
-      id: -1,
-      title: qItem.title,
-      type: qItem.type,
-      image: qItem.image,
-      seasons: qItem.seasons,
-      episodes: qItem.episodes,
-      src: qItem.src,
-      dest: qItem.dest,
-      category: qItem.category,
-      status: true,
-    }
-    const episodeMeta = getSeasonEpisodeTagMeta(synthItem)
-    const qualityTag = (qItem.quality || '').trim() || getQualityTag(synthItem)
-    const srcSplit = splitPathDirAndName(qItem.src)
-    const destSplit = splitPathDirAndName(qItem.dest)
-    const srcStorageLabel = getStorageLabel(qItem.src_storage || 'local')
-    const destStorageLabel = getStorageLabel(qItem.dest_storage || 'u115')
-
-    const metaSegments: string[] = []
-    if (isTransferring) {
-      if (qItem.stage_label && (qItem.state === 'completing' || (isLocalTransfer && !speedText))) {
-        metaSegments.push(qItem.stage_label)
-      }
-      if (speedText) metaSegments.push(speedText)
-      if (etaText) metaSegments.push(`剩余 ${etaText}`)
-      if (qItem.total_parts && qItem.total_parts > 0) {
-        metaSegments.push(`分片 ${qItem.part_num || 0}/${qItem.total_parts}`)
-      }
-    } else if (isWaiting) {
-      if (qItem.retry_count && qItem.max_retries) {
-        metaSegments.push(`已校验 ${qItem.retry_count}/${qItem.max_retries} 次`)
-      }
-      if (qItem.upload_at) metaSegments.push(`预计上传 ${qItem.upload_at.slice(11, 16) || qItem.upload_at}`)
-      if (qItem.local_strm_ready) metaSegments.push('本地临时 STRM 可播')
-    } else if (isChecking) {
-      metaSegments.push(
-        qItem.stage_label ||
-          (qItem.dest_storage === 'u139' ? '正在计算特征并探测移动云盘秒传' : '正在计算特征并探测 115 秒传'),
-      )
-    } else {
-      metaSegments.push(qItem.stage_label || '正在处理中')
-    }
-
-    const sizeProgressText =
-      hasByteProgress && totalBytes > 0 && uploadedBytes > 0
-        ? `${formatBytes(uploadedBytes, 1)} / ${formatBytes(totalBytes, 1)}`
-        : totalBytes > 0
-          ? formatBytes(totalBytes, 2)
-          : qItem.started_at
-            ? formatCompactNaturalTime(qItem.started_at).compact
-            : '进行中'
-
-    return (
-      <tr
-        key={`active-${qItem.key}`}
-        data-testid="history-active-transfer-row"
-        className="border-b border-[var(--border-hairline)] bg-[color-mix(in_srgb,var(--accent-primary)_4%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent-primary)_7%,transparent)] transition-colors align-middle"
-      >
-        {/* 1. 状态脉冲指示点（对齐复选框列 44px，不参与历史批量删除） */}
-        <td className="w-[44px] pl-4 pr-2 py-2.5 align-middle">
-          <div className="flex items-center justify-center w-4" title={badge.label}>
-            <span
-              className={cn(
-                'h-2 w-2 rounded-full mp-dot-pulse motion-reduce:animate-none',
-                isWaiting
-                  ? 'bg-[var(--status-warn)]'
-                  : isChecking
-                    ? 'bg-[var(--status-info)]'
-                    : qItem.state === 'completing'
-                      ? 'bg-[var(--status-ok)]'
-                      : 'bg-[var(--accent-primary)]',
-              )}
-            />
-          </div>
-        </td>
-
-        {/* 2. 片名 + 季集 + 规格（无海报，与已完成记录像素级同构） */}
-        <td
-          className={cn(
-            'px-3 py-2.5 min-w-0 align-middle',
-            groupMode ? 'w-[200px] max-w-[200px]' : 'w-[260px] xl:w-[290px] max-w-[290px]',
-          )}
-        >
-          <div className="min-w-0 space-y-1">
-            <div
-              className="text-sm font-semibold text-[var(--fg-primary)] leading-[1.42] break-words [overflow-wrap:anywhere]"
-              title={safeTitle([qItem.title, episodeMeta.full].filter(Boolean).join(' ') || qItem.dest || '整理中')}
-            >
-              <span className="mp-privacy">{qItem.title || destSplit.name || srcSplit.name || '整理中'}</span>
-              {episodeMeta.full && (
-                <span
-                  title={episodeMeta.full}
-                  className="ml-1.5 inline-block max-w-[140px] truncate align-[-3px] px-1.5 py-[1px] rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-semibold leading-[1.4] tabular-nums"
-                >
-                  {episodeMeta.short || episodeMeta.full}
-                </span>
-              )}
-            </div>
-            {(qItem.category || qualityTag) && (
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0 leading-[1.35]">
-                {qItem.category && (
-                  <span className="shrink-0 h-[18px] px-1.5 rounded-[5px] inline-flex items-center bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium truncate max-w-[140px]">
-                    {qItem.category}
-                  </span>
-                )}
-                {qualityTag && (
-                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums truncate min-w-0">
-                    {qualityTag}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        </td>
-
-        {/* 3. 路径 + 紧凑内联进度条 + 速率/分片实时指标 + 外露「立即上传」快捷按钮 */}
-        <td className="px-3 py-2.5 min-w-[260px] align-middle">
-          <div className="flex flex-col gap-1 min-w-0 py-0.5">
-            {qItem.src && (
-              <div className="flex items-start gap-1.5 min-w-0">
-                <span className="inline-flex shrink-0 items-center px-1.5 py-[1px] mt-[1px] rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium leading-[1.4] whitespace-nowrap">
-                  {srcStorageLabel}
-                </span>
-                <span
-                  className="flex-1 min-w-0 text-[12px] leading-[1.42] truncate text-[var(--fg-secondary)] mp-privacy"
-                  title={safeTitle(qItem.src)}
-                >
-                  {srcSplit.name || qItem.src}
-                </span>
-              </div>
-            )}
-
-            {qItem.dest && (
-              <div className="flex items-start gap-1.5 min-w-0">
-                <CornerDownRight className="h-3.5 w-3.5 text-[var(--fg-muted)]/60 shrink-0 mt-[2px]" />
-                <span className="inline-flex shrink-0 items-center px-1.5 py-[1px] mt-[1px] rounded-[5px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] mp-text-ui font-medium leading-[1.4] whitespace-nowrap">
-                  {destStorageLabel}
-                </span>
-                <span
-                  className="flex-1 min-w-0 text-[12px] leading-[1.42] truncate text-[var(--fg-primary)]/90 mp-privacy"
-                  title={safeTitle(qItem.dest)}
-                >
-                  {destSplit.name || qItem.dest}
-                </span>
-              </div>
-            )}
-
-            {/* 内联精致 3px 进度轨 + 速率/剩余时间/分片 */}
-            <div className="mt-0.5 space-y-1">
-              <div
-                role="progressbar"
-                aria-valuenow={Math.round(pct)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={`${qItem.title || '整理任务'} 进度`}
-                className="h-[3px] w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden"
-              >
-                {isIndeterminate ? (
-                  <div className="h-full w-1/3 rounded-full bg-[var(--status-info)]/80 animate-pulse motion-reduce:animate-none" />
-                ) : isWaiting ? (
-                  <div className="h-full w-full rounded-full bg-[var(--status-warn)]/35" />
-                ) : (
-                  <div
-                    className={cn(
-                      'h-full rounded-full transition-[width] duration-300 ease-out',
-                      qItem.state === 'completing' ? 'bg-[var(--status-ok)]' : 'bg-[var(--accent-primary)]',
-                    )}
-                    style={{ width: `${Math.max(pct, hasByteProgress ? 2 : 0)}%` }}
-                  />
-                )}
-              </div>
-              {(metaSegments.length > 0 || qItem.can_force_upload) && (
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums truncate min-w-0">
-                    {metaSegments.join(' · ')}
-                  </div>
-                  {qItem.can_force_upload && (
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      disabled={isBusy}
-                      onClick={() => forceUploadMut.mutate(qItem.key)}
-                      title="跳过剩余延迟等待，立即上传至云盘"
-                      className="shrink-0"
-                    >
-                      <Play className="h-3 w-3" />
-                      立即上传
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </td>
-
-        {/* 4. 状态徽章 + 百分比 / 已传与总大小（172px 严格对齐） */}
-        <td className="w-[172px] px-3 py-2.5 whitespace-nowrap align-middle">
-          <div className="flex flex-col gap-[5px]">
-            <div className="flex items-center gap-1.5">
-              <span
-                className={cn(
-                  'h-[22px] px-2 rounded-[6px] mp-text-ui font-medium inline-flex items-center gap-1',
-                  badge.className,
-                )}
-              >
-                {isCloudUploading ? (
-                  <CloudUpload className="h-3 w-3 shrink-0" />
-                ) : isLocalTransfer ? (
-                  <HardDrive className="h-3 w-3 shrink-0" />
-                ) : isWaiting ? (
-                  <Clock className="h-3 w-3 shrink-0" />
-                ) : isChecking ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none" />
-                ) : null}
-                {badge.label}
-              </span>
-              {hasByteProgress && (
-                <span className="text-[12px] font-semibold tabular-nums text-[var(--fg-primary)]">
-                  {pct.toFixed(1)}%
-                </span>
-              )}
-            </div>
-            <div className="text-[12px] text-[var(--fg-muted)] tabular-nums leading-tight">{sizeProgressText}</div>
-          </div>
-        </td>
-
-        {/* 5. 操作列（同款 28×28 三点菜单） */}
-        <td className="w-[44px] pl-1 pr-3 py-2.5 text-right align-middle">
-          {qItem.can_force_upload || qItem.can_cancel ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  className="h-7 w-7 mp-touch-target rounded-[6px] inline-flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] transition-colors cursor-pointer disabled:opacity-40"
-                  title="任务操作"
-                  aria-label={`操作 ${qItem.title || qItem.key}`}
-                >
-                  <MoreVertical className="h-4 w-4" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {qItem.can_force_upload && (
-                  <DropdownMenuItem disabled={isBusy} onSelect={() => forceUploadMut.mutate(qItem.key)}>
-                    <Play className="h-3.5 w-3.5" />
-                    立即上传至云盘
-                  </DropdownMenuItem>
-                )}
-                {qItem.can_force_upload && qItem.can_cancel && <DropdownMenuSeparator />}
-                {qItem.can_cancel && (
-                  <DropdownMenuItem danger disabled={isBusy} onSelect={() => setCancelQueueTarget(qItem)}>
-                    <Square className="h-3.5 w-3.5" />
-                    取消上传（保留分片续传）
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
         </td>
       </tr>
     )
@@ -1799,16 +1349,6 @@ export default function HistoryPage() {
 
           {/* 右：顶栏恒定 ≤3 个决策点（整理队列 / 分组视图 / 更多），多选态操作统一迁至底部浮动栏 */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            <Button size="sm" variant="secondary" onClick={() => setQueueOpen(true)}>
-              <Hourglass className="h-3.5 w-3.5" />
-              整理队列
-              {activeQueueItems.length > 0 && (
-                <span className="ml-0.5 px-1.5 h-[18px] rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-semibold tabular-nums inline-flex items-center">
-                  {activeQueueItems.length}
-                </span>
-              )}
-            </Button>
-
             <Button
               size="sm"
               variant={groupMode ? 'tonal' : 'ghost'}
@@ -1829,10 +1369,6 @@ export default function HistoryPage() {
                 <DropdownMenuItem onSelect={() => void historyQ.refetch()}>
                   <RefreshCw className={cn('h-3.5 w-3.5', historyQ.isFetching && 'animate-spin motion-reduce:animate-none')} />
                   刷新列表
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => transferNowMut.mutate()}>
-                  <Play className="h-3.5 w-3.5" />
-                  立即触发整理
                 </DropdownMenuItem>
                 {groupMode && groupedRows.length > 0 && (
                   <DropdownMenuItem onSelect={toggleAllGroups}>
@@ -1858,14 +1394,14 @@ export default function HistoryPage() {
           </div>
         </div>
 
-        {/* 4 列高密度表格（空态且无进行中任务时隐藏表头；进行中上传直接融入表格置顶记录行） */}
-        {historyQ.isLoading && !historyQ.data && visibleActiveQueueItems.length === 0 ? (
+        {/* 4 列高密度表格 */}
+        {historyQ.isLoading && !historyQ.data ? (
           <div className="p-4 space-y-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-14 w-full rounded-lg" />
             ))}
           </div>
-        ) : historyQ.isError && visibleActiveQueueItems.length === 0 ? (
+        ) : historyQ.isError ? (
           <QueryErrorState
             framed={false}
             title="加载整理历史失败"
@@ -1873,7 +1409,7 @@ export default function HistoryPage() {
             onRetry={() => void historyQ.refetch()}
             retrying={historyQ.isFetching}
           />
-        ) : rows.length === 0 && visibleActiveQueueItems.length === 0 ? (
+        ) : rows.length === 0 ? (
           <EmptyState
             icon={<FolderTree className="h-8 w-8" />}
             title="暂无整理记录"
@@ -1907,7 +1443,6 @@ export default function HistoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {visibleActiveQueueItems.map(qItem => renderActiveQueueDesktopRow(qItem))}
                 {groupMode
                   ? groupedRows.map(group => {
                       const collapsed = Boolean(collapsedGroups[group.title])
@@ -2103,23 +1638,6 @@ export default function HistoryPage() {
             </Button>
             <Button
               size="icon"
-              variant="secondary"
-              className="h-10 w-10 relative"
-              onClick={() => setQueueOpen(true)}
-              title="整理队列"
-              aria-label={
-                activeQueueItems.length > 0 ? `打开整理队列（${activeQueueItems.length} 项进行中）` : '打开整理队列'
-              }
-            >
-              <Hourglass className="h-4 w-4" />
-              {activeQueueItems.length > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] mp-text-ui font-semibold tabular-nums inline-flex items-center justify-center leading-none">
-                  {activeQueueItems.length}
-                </span>
-              )}
-            </Button>
-            <Button
-              size="icon"
               variant={mobileBatchMode ? 'primary' : 'secondary'}
               className="h-10 w-10"
               onClick={() => {
@@ -2149,20 +1667,20 @@ export default function HistoryPage() {
           options={STATUS_FILTER_OPTIONS}
         />
 
-        {historyQ.isLoading && !historyQ.data && visibleActiveQueueItems.length === 0 ? (
+        {historyQ.isLoading && !historyQ.data ? (
           <div className="space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-40 w-full rounded-xl" />
             ))}
           </div>
-        ) : historyQ.isError && visibleActiveQueueItems.length === 0 ? (
+        ) : historyQ.isError ? (
           <QueryErrorState
             title="加载整理历史失败"
             error={historyQ.error}
             onRetry={() => void historyQ.refetch()}
             retrying={historyQ.isFetching}
           />
-        ) : rows.length === 0 && visibleActiveQueueItems.length === 0 ? (
+        ) : rows.length === 0 ? (
           <div className="mp-card">
             <EmptyState
               icon={<FolderTree className="h-7 w-7" />}
@@ -2178,140 +1696,6 @@ export default function HistoryPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            {visibleActiveQueueItems.map(qItem => {
-              const badge = getStageBadgeMeta(qItem)
-              const pct = Math.max(0, Math.min(100, Number(qItem.progress) || 0))
-              const isCloudUploading = qItem.state === 'uploading' || qItem.state === 'completing'
-              const isLocalTransfer = qItem.state === 'moving' || qItem.state === 'copying'
-              const isWaiting = qItem.state === 'waiting_rapid'
-              const isChecking = qItem.state === 'hashing' || qItem.state === 'rapid_checking'
-              const speedText = formatSpeed(qItem.speed_bps)
-              const etaText = formatDurationShort(qItem.eta_seconds)
-              const totalBytes = qItem.total_bytes || 0
-              const uploadedBytes = qItem.uploaded_bytes || 0
-              const hasByteProgress = isCloudUploading || (isLocalTransfer && (pct > 0 || uploadedBytes > 0))
-              const isIndeterminate = isChecking || ((isLocalTransfer || qItem.state === 'running') && !hasByteProgress)
-              const synthItem: TransferHistoryItem = {
-                id: -1,
-                title: qItem.title,
-                type: qItem.type,
-                image: qItem.image,
-                seasons: qItem.seasons,
-                episodes: qItem.episodes,
-                src: qItem.src,
-                dest: qItem.dest,
-                category: qItem.category,
-                status: true,
-              }
-              const episodeMeta = getSeasonEpisodeTagMeta(synthItem)
-              const destName = splitPathDirAndName(qItem.dest || qItem.src).name
-              const isBusy = queueBusyKey === qItem.key
-              const metricPrefix = [
-                speedText,
-                etaText ? `剩余 ${etaText}` : '',
-                qItem.total_parts ? `分片 ${qItem.part_num || 0}/${qItem.total_parts}` : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')
-              return (
-                <div
-                  key={`m-active-${qItem.key}`}
-                  className="mp-card p-3 space-y-2 bg-[color-mix(in_srgb,var(--accent-primary)_4%,var(--bg-surface))]"
-                >
-                  <div className="grid grid-cols-[1fr_auto] gap-2 items-start">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[var(--fg-primary)] leading-[1.4] break-words [overflow-wrap:anywhere]">
-                        <span className="mp-privacy" title={safeTitle(qItem.title || destName)}>
-                          {qItem.title || destName || '整理中'}
-                        </span>
-                        {episodeMeta.full && (
-                          <span
-                            title={episodeMeta.full}
-                            className="ml-1.5 inline-block max-w-[140px] truncate align-[-3px] px-1.5 py-[1px] rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] mp-text-ui font-semibold leading-[1.4] tabular-nums"
-                          >
-                            {episodeMeta.short || episodeMeta.full}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                        <span className={cn('px-1.5 py-[1px] rounded-md mp-text-ui font-medium', badge.className)}>
-                          {badge.label}
-                        </span>
-                        {hasByteProgress && (
-                          <span className="text-xs font-semibold tabular-nums text-[var(--fg-primary)]">
-                            {pct.toFixed(1)}%
-                          </span>
-                        )}
-                        {totalBytes > 0 && (
-                          <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
-                            {hasByteProgress && uploadedBytes > 0
-                              ? `${formatBytes(uploadedBytes, 1)} / ${formatBytes(totalBytes, 1)}`
-                              : formatBytes(totalBytes, 2)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {(qItem.can_force_upload || qItem.can_cancel) && (
-                      <div className="flex items-center gap-2">
-                        {qItem.can_force_upload && (
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            className="mp-touch-target"
-                            disabled={isBusy}
-                            onClick={() => forceUploadMut.mutate(qItem.key)}
-                          >
-                            立即上传
-                          </Button>
-                        )}
-                        {qItem.can_cancel && (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={isBusy}
-                            onClick={() => setCancelQueueTarget(qItem)}
-                            className="mp-touch-target text-[var(--fg-muted)] hover:text-[var(--status-err)]"
-                          >
-                            取消
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-valuenow={Math.round(pct)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${qItem.title || '整理任务'} 进度`}
-                    className="h-[3px] w-full rounded-full bg-[var(--surface-recessed)] overflow-hidden"
-                  >
-                    {isIndeterminate ? (
-                      <div className="h-full w-1/3 rounded-full bg-[var(--status-info)]/80 animate-pulse motion-reduce:animate-none" />
-                    ) : isWaiting ? (
-                      <div className="h-full w-full rounded-full bg-[var(--status-warn)]/35" />
-                    ) : (
-                      <div
-                        className={cn(
-                          'h-full rounded-full transition-[width] duration-300 ease-out',
-                          qItem.state === 'completing' ? 'bg-[var(--status-ok)]' : 'bg-[var(--accent-primary)]',
-                        )}
-                        style={{ width: `${Math.max(pct, hasByteProgress ? 2 : 0)}%` }}
-                      />
-                    )}
-                  </div>
-                  <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums truncate">
-                    {metricPrefix && <span>{metricPrefix}</span>}
-                    {metricPrefix && destName && <span> · </span>}
-                    {destName && (
-                      <span className="mp-privacy" title={safeTitle(qItem.dest || qItem.src)}>
-                        {destName}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
             {rows.map(item => {
               const checked = Boolean(selectedIds[item.id])
               const expanded = Boolean(mobileExpandedPaths[item.id])
@@ -2418,7 +1802,7 @@ export default function HistoryPage() {
                     </div>
                   </div>
 
-                  {/* 中段路径凹槽（次要信息：默认仅文件名，点击展开完整路径与云盘/STRM 路径，支持一键复制） */}
+                  {/* 中段路径凹槽（次要信息：默认仅文件名，点击展开完整路径，支持一键复制） */}
                   <div
                     role="button"
                     tabIndex={0}
@@ -2494,44 +1878,6 @@ export default function HistoryPage() {
                         </button>
                       )}
                     </div>
-                    {expanded && item.cloud_path && item.cloud_path !== item.dest && (
-                      <div className="pt-1 border-t border-[var(--border-hairline)] flex items-start justify-between gap-1.5 text-[var(--status-info)]">
-                        <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] mp-privacy" title={safeTitle(item.cloud_path)}>
-                          云盘：{item.cloud_path}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation()
-                            copyText(item.cloud_path || '', '云盘路径')
-                          }}
-                          title="复制云盘路径"
-                          aria-label="复制云盘路径"
-                          className="h-5 w-5 mp-touch-target rounded-md inline-flex items-center justify-center text-[var(--status-info)] hover:bg-[var(--status-info-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] shrink-0 cursor-pointer"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                      </div>
-                    )}
-                    {expanded && item.strm_path && (
-                      <div className="pt-1 border-t border-[var(--border-hairline)] flex items-start justify-between gap-1.5 text-[var(--fg-secondary)]">
-                        <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] mp-privacy" title={safeTitle(item.strm_path)}>
-                          STRM：{item.strm_path}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation()
-                            copyText(item.strm_path || '', 'STRM 路径')
-                          }}
-                          title="复制 STRM 路径"
-                          aria-label="复制 STRM 路径"
-                          className="h-5 w-5 mp-touch-target rounded-md inline-flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] shrink-0 cursor-pointer"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                      </div>
-                    )}
                     {expanded && renderTransferLifeline(item)}
                   </div>
 
@@ -2575,17 +1921,7 @@ export default function HistoryPage() {
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <div className="flex items-center gap-1.5">
                       <Badge tone={item.status ? 'ok' : 'err'}>{item.status ? '成功' : '失败'}</Badge>
-                      <Badge
-                        tone={
-                          isRapidTransferMode(item.mode)
-                            ? 'info'
-                            : isCloudUploadTransferMode(item.mode)
-                              ? 'accent'
-                              : 'neutral'
-                        }
-                      >
-                        {getModeLabel(item.mode, item.dest_storage)}
-                      </Badge>
+                      <Badge tone="neutral">{getModeLabel(item.mode)}</Badge>
                     </div>
                     <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
                       {fileSize > 0 ? `${formatBytes(fileSize, 2)} · ` : ''}
@@ -2653,22 +1989,10 @@ export default function HistoryPage() {
                   : willDeleteDest
                     ? 'dest'
                     : 'record'
-            const destDetailParts: string[] = []
-            if (deleteSummary.cloudDestCount > 0) {
-              destDetailParts.push(`含 ${deleteSummary.cloudDestCount} 个云盘远端文件`)
-            }
-            if (deleteSummary.localDestCount > 0) {
-              destDetailParts.push(`${deleteSummary.localDestCount} 个本地媒体库目标文件`)
-            }
-            if (deleteSummary.strmCount > 0) {
-              destDetailParts.push(`${deleteSummary.strmCount} 个本地 .strm 文件`)
-            }
             const destDetailText =
               deleteSummary.destCount === 0
                 ? '所选记录无已入库的目标文件'
-                : destDetailParts.length > 0
-                  ? `同步删除：${destDetailParts.join('、')}`
-                  : '移除整理后的媒体库目标文件'
+                : '移除整理后的媒体库目标文件'
             const deleteProgressPct =
               deleteProgress && deleteProgress.total > 0
                 ? Math.min(100, Math.round((deleteProgress.current / deleteProgress.total) * 100))
@@ -2725,31 +2049,16 @@ export default function HistoryPage() {
                             </span>
                           </div>
                         )}
-                        {(singleItem.dest || singleItem.cloud_path) && (
+                        {singleItem.dest && (
                           <div className="flex items-start gap-2 min-w-0">
                             <span className="px-1.5 py-[1px] rounded-md bg-[var(--bg-surface)] mp-text-ui font-medium text-[var(--fg-muted)] shrink-0">
                               库 · {getStorageLabel(singleItem.dest_storage)}
                             </span>
                             <span
                               className="min-w-0 flex-1 font-mono text-xs text-[var(--fg-primary)] break-all mp-privacy"
-                              title={safeTitle(singleItem.dest || singleItem.cloud_path)}
+                              title={safeTitle(singleItem.dest)}
                             >
-                              {splitPathDirAndName(singleItem.dest || singleItem.cloud_path).name ||
-                                singleItem.dest ||
-                                singleItem.cloud_path}
-                            </span>
-                          </div>
-                        )}
-                        {singleItem.strm_path && (
-                          <div className="flex items-start gap-2 min-w-0">
-                            <span className="px-1.5 py-[1px] rounded-md bg-[var(--bg-surface)] mp-text-ui font-medium text-[var(--fg-muted)] shrink-0">
-                              STRM
-                            </span>
-                            <span
-                              className="min-w-0 flex-1 font-mono mp-text-ui text-[var(--fg-muted)] break-all mp-privacy"
-                              title={safeTitle(singleItem.strm_path)}
-                            >
-                              {splitPathDirAndName(singleItem.strm_path).name || singleItem.strm_path}
+                              {splitPathDirAndName(singleItem.dest).name || singleItem.dest}
                             </span>
                           </div>
                         )}
@@ -2776,7 +2085,7 @@ export default function HistoryPage() {
                                 </span>
                               </div>
                               <span className="mp-text-ui text-[var(--fg-muted)] shrink-0">
-                                {getModeLabel(it.mode, it.dest_storage)}
+                                {getModeLabel(it.mode)}
                               </span>
                             </div>
                           )
@@ -2800,7 +2109,7 @@ export default function HistoryPage() {
                         </span>
                         <div className="min-w-0">
                           <div className="text-[13px] font-medium text-[var(--fg-primary)]">删除历史记录</div>
-                          <div className="mp-text-ui text-[var(--fg-muted)]">仅清除整理记录，不影响磁盘与云盘文件</div>
+                          <div className="mp-text-ui text-[var(--fg-muted)]">仅清除整理记录，不影响磁盘文件</div>
                         </div>
                       </div>
                       <span className="px-2 py-0.5 rounded-md bg-[var(--tile-bg)] mp-text-ui font-medium text-[var(--fg-muted)] shrink-0">
@@ -2860,7 +2169,7 @@ export default function HistoryPage() {
                       </div>
                     </div>
 
-                    {/* 可选项 2：同时删除媒体库文件（显式区分 115 云盘远端文件与本地 .strm / 媒体库目标文件） */}
+                    {/* 可选项 2：同时删除媒体库文件 */}
                     <div
                       onClick={() => {
                         if (deleteSummary.destCount > 0 && !deleteMut.isPending) {
@@ -2884,11 +2193,7 @@ export default function HistoryPage() {
                               : 'bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
                           )}
                         >
-                          {deleteSummary.cloudDestCount > 0 ? (
-                            <Cloud className="h-3.5 w-3.5" />
-                          ) : (
-                            <FolderOpen className="h-3.5 w-3.5" />
-                          )}
+                          <FolderOpen className="h-3.5 w-3.5" />
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -2896,11 +2201,6 @@ export default function HistoryPage() {
                             {deleteSummary.destCount > 0 && (
                               <span className="mp-text-ui tabular-nums text-[var(--fg-muted)]">
                                 {deleteSummary.destStorageText} · {deleteSummary.destCount} 项
-                              </span>
-                            )}
-                            {deleteSummary.cloudDestCount > 0 && (
-                              <span className="px-1.5 py-[1px] rounded-md mp-text-ui font-medium tabular-nums bg-[var(--status-info-soft)] text-[var(--status-info)]">
-                                含 {deleteSummary.cloudDestCount} 个云盘远端文件
                               </span>
                             )}
                           </div>
@@ -3025,7 +2325,7 @@ export default function HistoryPage() {
         open={clearAllOpen}
         onOpenChange={setClearAllOpen}
         title="清空全部整理记录？"
-        description={`将清空共 ${total || rows.length} 条入库整理历史记录，仅清除数据库记录，不影响磁盘与云盘文件。`}
+        description={`将清空共 ${total || rows.length} 条入库整理历史记录，仅清除数据库记录，不影响磁盘文件。`}
         confirmText="清空全部记录"
         loading={clearAllMut.isPending}
         onConfirm={() => clearAllMut.mutate()}
@@ -3044,80 +2344,6 @@ export default function HistoryPage() {
         }}
       />
 
-      {/* 整理队列弹窗（实时字节进度条 / 速度 / 分片 / 延迟秒传倒计时与立即上传；接口出错展示 QueryErrorState） */}
-      <Dialog open={queueOpen} onOpenChange={setQueueOpen}>
-        <DialogContent size="lg">
-          <DialogHeader>
-            <DialogTitle>整理与云盘上传队列</DialogTitle>
-          </DialogHeader>
-          <DialogBody className="p-0">
-            {queueQ.isLoading && activeQueueItems.length === 0 ? (
-              <div className="p-4">
-                <Skeleton className="h-24 w-full rounded-lg" />
-              </div>
-            ) : queueQ.isError && activeQueueItems.length === 0 ? (
-              <QueryErrorState
-                framed={false}
-                title="加载整理队列失败"
-                error={queueQ.error}
-                onRetry={() => void queueQ.refetch()}
-                retrying={queueQ.isFetching}
-              />
-            ) : activeQueueItems.length === 0 ? (
-              <div className="p-6">
-                <EmptyState icon={<ListOrdered className="h-7 w-7" />} title="当前整理队列为空" />
-              </div>
-            ) : (
-              <div className="max-h-[420px] overflow-y-auto">
-                <TransferQueueList items={activeQueueItems} onRequestCancel={setCancelQueueTarget} />
-              </div>
-            )}
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => void queueQ.refetch()}>
-              刷新
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              loading={transferNowMut.isPending}
-              onClick={() => transferNowMut.mutate()}
-            >
-              <Play className="h-3.5 w-3.5" />
-              立即触发整理
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 取消云盘上传任务二次确认弹窗（桌面/移动活跃行与队列弹窗共用） */}
-      <ConfirmDialog
-        open={Boolean(cancelQueueTarget)}
-        onOpenChange={open => {
-          if (!open && !cancelMut.isPending) setCancelQueueTarget(null)
-        }}
-        title="取消云盘上传任务？"
-        description={
-          cancelQueueTarget ? (
-            <span>
-              将中止「
-              <span className="mp-privacy font-medium text-[var(--fg-primary)]">
-                {cancelQueueTarget.title || cancelQueueTarget.dest || cancelQueueTarget.key}
-              </span>
-              」的上传任务，已上传分片会保留以便后续续传。
-            </span>
-          ) : undefined
-        }
-        confirmText="取消上传"
-        tone="danger"
-        loading={cancelMut.isPending}
-        onConfirm={() => {
-          if (!cancelQueueTarget) return
-          cancelMut.mutate(cancelQueueTarget.key, {
-            onSettled: () => setCancelQueueTarget(null),
-          })
-        }}
-      />
       {/* 多选态底部浮动上下文操作栏（桌面与移动端共用，保持顶栏始终 ≤4 主控点） */}
       {(selectedArray.length > 0 || mobileBatchMode) && (
         <div

@@ -36,8 +36,8 @@ type alreadyExistsDriver struct {
 	name string
 }
 
-func (d *alreadyExistsDriver) Name() string                      { return d.name }
-func (d *alreadyExistsDriver) Type() string                      { return downloader.TypeQBittorrent }
+func (d *alreadyExistsDriver) Name() string                           { return d.name }
+func (d *alreadyExistsDriver) Type() string                           { return downloader.TypeQBittorrent }
 func (d *alreadyExistsDriver) Ping(_ context.Context) (string, error) { return "5.0.0", nil }
 func (d *alreadyExistsDriver) ListTorrents(_ context.Context, _ downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	return []downloader.TorrentItem{

@@ -21,7 +21,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/eventbus"
 	"github.com/4Nest/moviepilot-neo-go/internal/filter"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaproxy"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 )
 
@@ -150,10 +149,6 @@ func setupBug041Env(t *testing.T) (http.Handler, *db.DB, string, string) {
 		Filter:     filterEng,
 		Events:     bus,
 	})
-	proxyCtrl := mediaproxy.NewController(mediaproxy.ControllerDeps{
-		SigningSecret: boot.ResourceSecretKey,
-	})
-
 	srv := api.NewServer(api.Dependencies{
 		Config:         cfgMgr,
 		DB:             database,
@@ -168,7 +163,6 @@ func setupBug041Env(t *testing.T) (http.Handler, *db.DB, string, string) {
 		MediaChain:     mediaChain,
 		SubscribeChain: subChain,
 		SubscribeRepo:  subRepo,
-		MediaProxyCtrl: proxyCtrl,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -221,9 +215,6 @@ func TestBUG041_057_RegressionSuite(t *testing.T) {
 	})
 	t.Run("BUG044_045_050_051_052_057_SubscribeGuards", func(t *testing.T) {
 		testBUG044_045_050_051_052_057_SubscribeGuards(t, h, adminTok, normalTok)
-	})
-	t.Run("BUG047_048_NeoWarpXSSAndFilterFailClosed", func(t *testing.T) {
-		testBUG047_048_NeoWarpXSSAndFilterFailClosed(t, h, adminTok)
 	})
 	t.Run("BUG049_053_054_055_EnvWorkflowAndFilter", func(t *testing.T) {
 		testBUG049_053_054_055_EnvWorkflowAndFilter(t, h, adminTok)
@@ -425,35 +416,6 @@ func testBUG044_045_050_051_052_057_SubscribeGuards(t *testing.T, h http.Handler
 		t.Fatalf("BUG-057: 创建者应能自行删除订阅，实际 %d: %s", delUserSub.Code, delUserSub.Body.String())
 	}
 }
-
-func testBUG047_048_NeoWarpXSSAndFilterFailClosed(t *testing.T, h http.Handler, adminTok string) {
-
-	// BUG-047: external_player_url 含引号属性注入必须被 400 拦截
-	rec := doBug041Req(t, h, http.MethodPost, "/api/v1/mediaproxy/config", adminTok,
-		`{"enabled":false,"server_type":"emby","upstream_url":"http://127.0.0.1:8096","listen_addr":"127.0.0.1:18091","external_player_url":"/static/x.js\" data-bt2=\"injected"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("BUG-047: 恶意 external_player_url 应返回 400，实际 %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// BUG-048: 非法 client_filter_mode:"bogus" 必须返回 400
-	rec = doBug041Req(t, h, http.MethodPost, "/api/v1/mediaproxy/config", adminTok,
-		`{"enabled":false,"server_type":"emby","upstream_url":"http://127.0.0.1:8096","listen_addr":"127.0.0.1:18091","client_filter_mode":"bogus","client_filter_patterns":["OnlyMe"]}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("BUG-048: 非法 client_filter_mode 应返回 400，实际 %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// BUG-047 辅助函数单测：正常相对路径与 https 合法，javascript:/双斜杠拒绝
-	if err := mediaproxy.ValidateExternalPlayerURL("/static/external-player.js"); err != nil {
-		t.Fatalf("合法站内相对路径被误拒: %v", err)
-	}
-	if err := mediaproxy.ValidateExternalPlayerURL("javascript:alert(1)"); err == nil {
-		t.Fatalf("javascript: URL 应被拒绝")
-	}
-	if err := mediaproxy.ValidateExternalPlayerURL("//evil.example/x.js"); err == nil {
-		t.Fatalf("协议相对路径 // 应被拒绝")
-	}
-}
-
 func testBUG049_053_054_055_EnvWorkflowAndFilter(t *testing.T, h http.Handler, adminTok string) {
 
 	// BUG-049: /system/env 小写 movie_rename_format 非法模板不可绕过校验

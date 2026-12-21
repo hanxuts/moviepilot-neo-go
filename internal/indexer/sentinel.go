@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	DefaultCircuitThreshold       = 3
-	DefaultCircuitCooldown        = 30 * time.Minute
-	DefaultHalfOpenProbeTimeout   = 120 * time.Second
+	DefaultCircuitThreshold     = 3
+	DefaultCircuitCooldown      = 30 * time.Minute
+	DefaultHalfOpenProbeTimeout = 120 * time.Second
 )
 
 // SentinelStatus 对外展示的站点熔断实时状态快照。

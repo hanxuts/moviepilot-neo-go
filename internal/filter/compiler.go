@@ -657,10 +657,10 @@ func compileProfile(p domain.StructuredFilterProfile) *compiledProfile {
 
 func compileCustomRule(r domain.CustomFilterRule) *compiledCustomRule {
 	cr := &compiledCustomRule{
-		raw:        r,
-		label:      firstNonEmptyRuleLabel(r.Name, r.ID),
-		includeRe:  compilePattern(r.Include),
-		excludeRe:  compilePattern(r.Exclude),
+		raw:       r,
+		label:     firstNonEmptyRuleLabel(r.Name, r.ID),
+		includeRe: compilePattern(r.Include),
+		excludeRe: compilePattern(r.Exclude),
 		excludeOnly: strings.TrimSpace(r.Include) == "" &&
 			strings.TrimSpace(r.SizeRange) == "" &&
 			strings.TrimSpace(r.Seeders) == "" &&
@@ -1380,17 +1380,17 @@ func matchCompiledCategory(categories []string, target string) bool {
 // =========================================================================
 
 type filterEvalCtx struct {
-	pm           *domain.ParsedMedia
-	ti           *domain.TorrentInfo
-	combined     string
-	bits         uint64
-	dv           DVProfile
-	normRes      string
-	normResDone  bool
-	upRT         string
-	upRTDone     bool
-	upVC         string
-	upVCDone     bool
+	pm              *domain.ParsedMedia
+	ti              *domain.TorrentInfo
+	combined        string
+	bits            uint64
+	dv              DVProfile
+	normRes         string
+	normResDone     bool
+	upRT            string
+	upRTDone        bool
+	upVC            string
+	upVCDone        bool
 	lowCombined     string
 	lowCombDone     bool
 	patternText     string

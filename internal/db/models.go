@@ -60,54 +60,6 @@ type SchedulerHistoryRecord struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// CloudFileCacheRecord 对应扩展表 cloud_file_cache。
-type CloudFileCacheRecord struct {
-	ID           int64     `json:"id"`
-	StorageSlug  string    `json:"storage_slug"`
-	RemoteFileID string    `json:"remote_file_id"`
-	ParentCID    string    `json:"parent_cid"`
-	PickCode     string    `json:"pick_code"`
-	CloudPath    string    `json:"cloud_path"`
-	SHA1         string    `json:"sha1"`
-	FileSize     int64     `json:"file_size"`
-	IsDir        bool      `json:"is_dir"`
-	UpdatedAt    time.Time `json:"updated_at"`
-}
-
-// OfflineTaskTrackRecord 对应扩展表 offline_task_track。
-type OfflineTaskTrackRecord struct {
-	ID            int64     `json:"id"`
-	StorageSlug   string    `json:"storage_slug"`
-	InfoHash      string    `json:"info_hash"`
-	Name          string    `json:"name"`
-	FileID        string    `json:"file_id,omitempty"`
-	WPPathID      string    `json:"wp_path_id,omitempty"`
-	TargetCID     string    `json:"target_cid,omitempty"`
-	Status        string    `json:"status"`
-	Percent       float64   `json:"percent"`
-	TransferState string    `json:"transfer_state"` // pending | transferred | skipped | failed | manual
-	Retries       int       `json:"retries"`
-	LastError     string    `json:"last_error,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-// EmbyDeleteConfirmRecord 对应扩展表 emby_delete_confirm。
-type EmbyDeleteConfirmRecord struct {
-	ID          int64      `json:"id"`
-	ServerName  string     `json:"server_name"`
-	ItemID      string     `json:"item_id"`
-	ItemName    string     `json:"item_name"`
-	ItemPath    string     `json:"item_path"`
-	CloudPath   string     `json:"cloud_path"`
-	StrmPath    string     `json:"strm_path"`
-	EventRaw    string     `json:"event_raw"`
-	Status      string     `json:"status"` // pending | executing | executed | rejected
-	TGMsgID     string     `json:"tg_msg_id"`
-	ExecutingAt *time.Time `json:"executing_at,omitempty"`
-	LastError   string     `json:"last_error,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-}
-
 // MonthlyTransferStats 对应仪表盘月度整理统计。
 type MonthlyTransferStats struct {
 	MovieCount   int `json:"movie_count_month"`

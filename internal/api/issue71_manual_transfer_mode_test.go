@@ -32,11 +32,11 @@ func TestResolveManualItemTransferPolicyReadsDirectoryTransferType(t *testing.T)
 			"enabled":         true,
 		},
 		map[string]any{
-			"name":            "电影云盘移动",
+			"name":            "电影移动",
 			"storage":         "local",
 			"download_path":   "/downloads/movie",
-			"library_storage": "u115",
-			"library_path":    "/Cloud/Movies",
+			"library_storage": "local",
+			"library_path":    "/media/movie",
 			"transfer_type":   "move",
 			"enabled":         true,
 		},
@@ -55,10 +55,10 @@ func TestResolveManualItemTransferPolicyReadsDirectoryTransferType(t *testing.T)
 	}
 
 	st2, root2, tt2 := srv.resolveManualItemTransferPolicy(ctx, "/downloads/movie/Test.Movie.2026.mkv", domain.MediaTypeMovie, "", "", "", nil)
-	if st2 != "u115" || root2 != "/Cloud/Movies" || tt2 != "move" {
-		t.Fatalf("unexpected cloud move policy: st=%q root=%q tt=%q", st2, root2, tt2)
+	if st2 != "local" || root2 != "/media/movie" || tt2 != "move" {
+		t.Fatalf("unexpected local movie move policy: st=%q root=%q tt=%q", st2, root2, tt2)
 	}
-	if mode2 := resolveManualTransferMode("local", st2, tt2); mode2 != chain.TransferModeLocalUpload115 {
-		t.Fatalf("expected TransferModeLocalUpload115, got %q", mode2)
+	if mode2 := resolveManualTransferMode("local", st2, tt2); mode2 != chain.TransferModeLocalMove {
+		t.Fatalf("expected TransferModeLocalMove, got %q", mode2)
 	}
 }

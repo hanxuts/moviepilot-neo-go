@@ -32,7 +32,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/downloader"
 	"github.com/4Nest/moviepilot-neo-go/internal/filter"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
-	"github.com/4Nest/moviepilot-neo-go/internal/mediaproxy"
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo/extmodel"
@@ -428,7 +427,6 @@ func (s *Server) readSettingValueForPrincipal(ctx context.Context, p *Principal,
 		return nil, http.StatusForbidden, "该系统配置仅允许交互式管理员会话访问，API 令牌仅可读写识别词与过滤/订阅规则配置"
 	}
 	if config.SensitiveReadBlocklist[normKey] || normKey == "APPPUSHCREDENTIALS" ||
-		normKey == "CLOUD115PENDINGRESUMES" || normKey == "CLOUD115UPLOADHASHCACHE" ||
 		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" ||
 		normKey == strings.ToUpper(auth.RevokedTokensConfigKey) {
 		return nil, http.StatusForbidden, "敏感安全配置不支持直接读取"
@@ -519,7 +517,6 @@ func (s *Server) handleSetSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if config.SensitiveWriteBlocklist[normKey] ||
-		normKey == "CLOUD115PENDINGRESUMES" || normKey == "CLOUD115UPLOADHASHCACHE" ||
 		normKey == "NOTIFICATIONREADSTATE" || normKey == "NOTIFICATIONCLEARBEFORE" ||
 		normKey == strings.ToUpper(auth.RevokedTokensConfigKey) {
 		if s.deps.Logs != nil {
@@ -963,24 +960,6 @@ func (s *Server) reloadPhase2OnConfigChange(ctx context.Context, key string) {
 		if s.deps.LexEngine != nil {
 			s.deps.LexEngine.UpdateOptions(LoadNeoLexOptions(ctx, s.deps.DB))
 		}
-	case "Storages", "U115StrmConfig", cloud115CredsConfigKey, cloud139CredsConfigKey,
-		"U115_QPS_LIMIT", "Env:U115_QPS_LIMIT",
-		"U115_DOWNURL_QPS", "Env:U115_DOWNURL_QPS",
-		"U115_AUTH_MODE", "Env:U115_AUTH_MODE":
-		if key == "Storages" {
-			BackfillCloud115CredentialsToStorages(ctx, s.deps.DB)
-			BackfillCloud139CredentialsToStorages(ctx, s.deps.DB)
-		}
-		if s.deps.Cloud115 != nil {
-			LoadCloud115CredentialsFromDB(ctx, s.deps.DB, s.deps.Cloud115)
-		}
-		if s.deps.Cloud139 != nil {
-			LoadCloud139CredentialsFromDB(ctx, s.deps.DB, s.deps.Cloud139)
-		}
-	case Cloud115UploadPolicyConfigKey:
-		if s.deps.TransferChain != nil {
-			s.deps.TransferChain.SetUploadPolicy(LoadCloud115UploadPolicy(ctx, s.deps.DB))
-		}
 	case SchedulerDisabledJobsConfigKey:
 		if s.deps.Scheduler != nil {
 			disabled := LoadDisabledSchedulerJobs(ctx, s.deps.DB)
@@ -1058,7 +1037,6 @@ func parseLogQueryParams(r *http.Request) domain.LogQueryParams {
 		SubID:      subID,
 		WorkflowID: wfID,
 		TransferID: q.Get("transfer_id"),
-		PickCode:   q.Get("pick_code"),
 		BeforeSeq:  beforeSeq,
 		AfterSeq:   parseInt64Query(r, "after_seq", 0),
 		Limit:      parseIntQuery(r, "limit", 200),
@@ -2791,13 +2769,6 @@ type setupWizardDirectoryInput struct {
 	TransferType   string `json:"transfer_type"`
 }
 
-type setupWizardNeoWarpInput struct {
-	Enabled     *bool  `json:"enabled,omitempty"`
-	Port        *int   `json:"port,omitempty"`
-	ServerType  string `json:"server_type,omitempty"`
-	UpstreamURL string `json:"upstream_url,omitempty"`
-}
-
 type setupWizardSaveRequest struct {
 	Skip         bool                         `json:"skip"`
 	ProxyHost    *string                      `json:"proxy_host,omitempty"`
@@ -2805,7 +2776,6 @@ type setupWizardSaveRequest struct {
 	Downloader   *setupWizardDownloaderInput  `json:"downloader,omitempty"`
 	Directory    *setupWizardDirectoryInput   `json:"directory,omitempty"`
 	MediaServer  *setupWizardMediaServerInput `json:"media_server,omitempty"`
-	NeoWarp      *setupWizardNeoWarpInput     `json:"neowarp,omitempty"`
 	FilterPreset string                       `json:"filter_preset,omitempty"`
 }
 
@@ -3072,25 +3042,6 @@ func (s *Server) handleGetSetupWizard(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	neoWarpCfg := DefaultMediaProxyConfig()
-	neoWarpPort := 8097
-	if s.deps.DB != nil {
-		if rawNW, ok, _ := s.deps.DB.GetConfig(ctx, "NeoWarpConfig"); ok && rawNW != nil {
-			if b, err := json.Marshal(rawNW); err == nil {
-				_ = json.Unmarshal(b, &neoWarpCfg)
-			}
-		}
-	}
-	if p := parsePortFromListenAddr(neoWarpCfg.ListenAddr); p > 0 {
-		neoWarpPort = p
-	} else if s.deps.Config != nil {
-		if rawPort, ok := s.deps.Config.GetRuntimeEnv(ctx, "NEOWARP_PORT"); ok {
-			if p := asIntValue(rawPort); p > 0 {
-				neoWarpPort = p
-			}
-		}
-	}
-
 	profiles := LoadStructuredFilterProfiles(ctx, s.deps.DB)
 	profileSummaries := make([]map[string]any, 0, len(profiles))
 	activeProfile := ""
@@ -3170,15 +3121,8 @@ func (s *Server) handleGetSetupWizard(w http.ResponseWriter, r *http.Request) {
 				"media_servers":           msSummaries,
 				"directories":             dirSummaries,
 				"directory_count":         len(dirSummaries),
-				"neowarp": map[string]any{
-					"enabled":      neoWarpCfg.Enabled,
-					"listen_port":  neoWarpPort,
-					"server_type":  neoWarpCfg.ServerType,
-					"server_name":  neoWarpCfg.ServerName,
-					"upstream_url": neoWarpCfg.UpstreamURL,
-				},
-				"filter_profiles":       profileSummaries,
-				"active_filter_profile": activeProfile,
+				"filter_profiles":         profileSummaries,
+				"active_filter_profile":   activeProfile,
 			},
 		},
 	})
@@ -3297,28 +3241,6 @@ func (s *Server) handleSaveSetupWizard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if req.NeoWarp != nil {
-		nwST := strings.ToLower(strings.TrimSpace(req.NeoWarp.ServerType))
-		if nwST == "plex" {
-			writeDetailError(w, http.StatusBadRequest, mediaproxy.ErrPlexProxyForbidden.Error())
-			return
-		}
-		if nwST != "" && nwST != "emby" && nwST != "jellyfin" && nwST != "ugreen" {
-			writeDetailError(w, http.StatusBadRequest, "不支持的 Neo-Warp 服务器类型: "+req.NeoWarp.ServerType)
-			return
-		}
-		if req.NeoWarp.Port != nil && (*req.NeoWarp.Port < 1 || *req.NeoWarp.Port > 65535) {
-			writeDetailError(w, http.StatusBadRequest, "Neo-Warp 反代端口必须在 1-65535 之间")
-			return
-		}
-		if up := strings.TrimSpace(req.NeoWarp.UpstreamURL); up != "" {
-			if _, uerr := mediaproxy.ValidateUpstreamURL(up); uerr != nil {
-				writeDetailError(w, http.StatusBadRequest, uerr.Error())
-				return
-			}
-		}
-	}
-
 	updatedKeys := make([]string, 0, 8)
 	appendKey := func(k string) {
 		for _, existing := range updatedKeys {
@@ -3434,35 +3356,7 @@ func (s *Server) handleSaveSetupWizard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Neo-Warp 302 反代无损合并（保留其余高阶字段，严禁 Plex 反代）
-	if req.NeoWarp != nil && (req.NeoWarp.Enabled != nil || req.NeoWarp.Port != nil) {
-		nwMap := s.loadNeoWarpRawMap(ctx)
-		if req.NeoWarp.Enabled != nil {
-			nwMap["enabled"] = *req.NeoWarp.Enabled
-		}
-		if req.NeoWarp.Port != nil && *req.NeoWarp.Port > 0 {
-			nwMap["listen_addr"] = fmt.Sprintf(":%d", *req.NeoWarp.Port)
-		}
-		if up := strings.TrimSpace(req.NeoWarp.UpstreamURL); up != "" {
-			nwMap["upstream_url"] = up
-		} else if stringVal(nwMap, "upstream_url", "") == "" {
-			if savedPrimaryMS.host != "" && (savedPrimaryMS.tp == "emby" || savedPrimaryMS.tp == "jellyfin" || savedPrimaryMS.tp == "ugreen") {
-				nwMap["server_type"] = savedPrimaryMS.tp
-				nwMap["server_name"] = savedPrimaryMS.name
-				nwMap["upstream_url"] = savedPrimaryMS.host
-			}
-		}
-		if st := strings.ToLower(strings.TrimSpace(req.NeoWarp.ServerType)); st == "emby" || st == "jellyfin" || st == "ugreen" {
-			nwMap["server_type"] = st
-		}
-		if err := s.deps.DB.SetConfig(ctx, "NeoWarpConfig", nwMap); err != nil {
-			writeDetailError(w, http.StatusInternalServerError, "保存 Neo-Warp 配置失败")
-			return
-		}
-		appendKey("NeoWarpConfig")
-	}
-
-	// 6. 过滤规则预设（无损启用/追加，绝不覆盖已有自定义规则组）
+	// 5. 过滤规则预设（无损启用/追加，绝不覆盖已有自定义规则组）
 	presetID := strings.TrimSpace(req.FilterPreset)
 	if presetID != "" && presetID != "keep_existing" && presetID != "skip" {
 		if tpl, ok := buildSetupFilterPreset(presetID); ok {
@@ -3789,22 +3683,6 @@ func mergeSetupDirectory(existing []map[string]any, in setupWizardDirectoryInput
 	}
 	out = append(out, entry)
 	return out, true
-}
-
-func (s *Server) loadNeoWarpRawMap(ctx context.Context) map[string]any {
-	defBytes, _ := json.Marshal(DefaultMediaProxyConfig())
-	out := map[string]any{}
-	_ = json.Unmarshal(defBytes, &out)
-	if s.deps.DB != nil {
-		if raw, ok, _ := s.deps.DB.GetConfig(ctx, "NeoWarpConfig"); ok && raw != nil {
-			if m, ok2 := raw.(map[string]any); ok2 {
-				for k, v := range m {
-					out[k] = v
-				}
-			}
-		}
-	}
-	return out
 }
 
 func asStringAnyMap(v any) map[string]any {

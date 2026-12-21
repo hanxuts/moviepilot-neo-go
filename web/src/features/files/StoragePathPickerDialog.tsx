@@ -4,7 +4,6 @@ import {
   ArrowUp,
   Check,
   ChevronRight,
-  Cloud,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -57,7 +56,7 @@ export interface StoragePathPickerDialogProps {
   title?: string
   description?: string
   allowClear?: boolean
-  /** 禁止选择根目录 /（如 115 分享转存必须选择子目录） */
+  /** 禁止选择根目录 / */
   disallowRoot?: boolean
   onSelect: (result: { storage: string; path: string; fileid?: string }) => boolean | void
 }
@@ -86,7 +85,7 @@ function formatPresetChipLabel(preset: PathPickerPreset): string {
 
 /**
  * 通用存储目录选择器弹窗（对齐 FilesPage 单壳工作台美学，零套娃、切目录零闪烁）：
- * - 真实调用 `POST /api/v1/storage/list` 浏览本地存储、115 网盘与其他已配置存储；
+ * - 真实调用 `POST /api/v1/storage/list` 浏览本地存储与其他已配置存储；
  * - 仅展示归属当前存储的快捷目录，支持面包屑、返回上级、单击选中/双击进入与原地新建文件夹。
  */
 export function StoragePathPickerDialog({
@@ -97,7 +96,7 @@ export function StoragePathPickerDialog({
   storageOptions,
   presets = [],
   title = '选择目标目录',
-  description = '浏览本地存储或云盘目录，单击选中文件夹，双击进入下级目录。',
+  description = '浏览本地存储目录，单击选中文件夹，双击进入下级目录。',
   allowClear = true,
   disallowRoot = false,
   onSelect,
@@ -105,11 +104,7 @@ export function StoragePathPickerDialog({
   const selectableStorages = useMemo(() => {
     const list = storageOptions.filter(o => o.value !== '')
     if (list.length === 0) {
-      return [
-        { value: 'local', label: '本地存储' },
-        { value: 'u115', label: '115 网盘' },
-        { value: 'u139', label: '中国移动云盘' },
-      ]
+      return [{ value: 'local', label: '本地存储' }]
     }
     return list
   }, [storageOptions])
@@ -231,7 +226,7 @@ export function StoragePathPickerDialog({
     return out
   }, [currentPath])
 
-  // 严格按当前存储过滤快捷目录，绝不把本地路径混入 115 网盘视图
+  // 严格按当前存储过滤快捷目录，绝不把本地路径混入其他存储视图
   const matchedPresets = useMemo(() => {
     if (!presets.length) return []
     return presets.filter(p => {
@@ -260,9 +255,7 @@ export function StoragePathPickerDialog({
     setCreatingDir(false)
   }
 
-  const activeStorageLabel =
-    selectableStorages.find(s => s.value === activeStorage)?.label ||
-    (activeStorage === 'u115' ? '115 网盘' : activeStorage === 'u139' ? '中国移动云盘' : activeStorage)
+  const activeStorageLabel = selectableStorages.find(s => s.value === activeStorage)?.label || activeStorage
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -270,7 +263,7 @@ export function StoragePathPickerDialog({
         <DialogHeader>
           <div className="flex items-center gap-2">
             <span className="h-8 w-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] inline-flex items-center justify-center shrink-0">
-              {activeStorage === 'u115' || activeStorage === 'u139' ? <Cloud className="h-4 w-4" /> : <FolderOpen className="h-4 w-4" />}
+              <FolderOpen className="h-4 w-4" />
             </span>
             <div className="min-w-0">
               <DialogTitle>{title}</DialogTitle>
@@ -467,7 +460,7 @@ export function StoragePathPickerDialog({
                 </div>
               ) : listQ.isError && !listQ.isPlaceholderData ? (
                 <EmptyState
-                  icon={<Cloud className="h-7 w-7 text-[var(--status-err)]" />}
+                  icon={<Folder className="h-7 w-7 text-[var(--status-err)]" />}
                   title="读取目录失败"
                   description={listQ.error instanceof Error ? listQ.error.message : '无法加载目录列表'}
                   action={
@@ -545,11 +538,7 @@ export function StoragePathPickerDialog({
             {/* 壳底一体化已选路径栏 */}
             <div className="px-3 py-2 border-t border-[var(--mp-hairline)] bg-[var(--bg-surface)]/45 flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
-                {activeStorage === 'u115' || activeStorage === 'u139' ? (
-                  <Cloud className="h-3.5 w-3.5 text-[var(--accent-text)] shrink-0" />
-                ) : (
-                  <HardDrive className="h-3.5 w-3.5 text-[var(--accent-text)] shrink-0" />
-                )}
+                <HardDrive className="h-3.5 w-3.5 text-[var(--accent-text)] shrink-0" />
                 <span className="text-[var(--fg-muted)] shrink-0">目标路径：</span>
                 <span
                   className="font-mono text-[var(--fg-primary)] truncate mp-privacy"

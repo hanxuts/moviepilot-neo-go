@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
-	"github.com/4Nest/moviepilot-neo-go/internal/cloud115"
+
 	"github.com/4Nest/moviepilot-neo-go/internal/db"
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 	"github.com/4Nest/moviepilot-neo-go/internal/downloader"
@@ -160,77 +160,6 @@ func TestTransferScraperAdapterSkippedMissingOnlyAndStatWarn(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "目标路径不可访问") {
 		t.Fatalf("os.Stat 失败必须输出 WARN 日志，实际日志=%q", logBuf.String())
-	}
-}
-
-func TestOfflineWiringPassesScrapingPolicyToTransferTask(t *testing.T) {
-	ctx := context.Background()
-	fake := newFakeOfflineCloudServer()
-	database, _, deps, _ := setupOfflineWiringFixture(t, fake)
-
-	scraperSpy := &captureTransferScraper{}
-	tfChain := chain.NewTransferChain(chain.TransferChainDeps{
-		Projector:    deps.Transfer.TransferChain.Projector(),
-		CloudExec:    &cloudExecAdapter{client: deps.Cloud115},
-		HistoryStore: chain.NewDBTransferHistoryStore(database),
-		StrmStore:    database,
-		Scraper:      scraperSpy,
-	})
-	t.Cleanup(tfChain.Close)
-	deps.Transfer.TransferChain = tfChain
-	deps.Transfer.MediaChain = chain.NewMediaChain(fakeOfflineMediaRecognizer{}, &spyRecognizeMetadataGW{
-		resolveFn: func(_ *domain.ParsedMedia) *domain.MediaInfo {
-			return &domain.MediaInfo{Title: "Offline Film", Year: "2025", Type: domain.MediaTypeMovie, TMDBID: 710001}
-		},
-	})
-
-	_ = database.SetConfig(ctx, "Directories", []any{
-		map[string]any{
-			"name":            "u115-offline-movie",
-			"storage":         "u115",
-			"download_path":   "/CloudDL",
-			"library_storage": "u115",
-			"library_path":    "/CloudLib",
-			"monitor_type":    "downloader",
-			"scraping":        true,
-		},
-	})
-
-	fake.folderByPath["/CloudDL"] = "cid-dl"
-	fake.folderByPath["/CloudLib"] = "cid-lib"
-	fake.infoByID["fid-off-1"] = map[string]any{
-		"file_id":       "fid-off-1",
-		"file_name":     "Offline.Film.2025.1080p.mkv",
-		"file_category": "1",
-		"size_byte":     1048576,
-		"pick_code":     "pc-off-1",
-		"sha1":          "SHA1OFFLINE1",
-		"paths":         []map[string]any{{"file_id": "0", "file_name": "根目录"}, {"file_id": "cid-dl", "file_name": "CloudDL"}},
-	}
-	_ = database.UpsertOfflineTaskTrack(ctx, db.OfflineTaskTrackRecord{
-		StorageSlug:   "u115",
-		InfoHash:      "cccc000000000000000000000000000000000003",
-		Name:          "Offline.Film.2025.1080p.mkv",
-		FileID:        "fid-off-1",
-		Status:        "2",
-		Percent:       100,
-		TransferState: "pending",
-	})
-
-	state := processCompletedOfflineTask(ctx, deps, cloud115.OfflineTaskRecord{
-		StorageSlug: "u115",
-		InfoHash:    "cccc000000000000000000000000000000000003",
-		Name:        "Offline.Film.2025.1080p.mkv",
-		FileID:      "fid-off-1",
-		WPPathID:    "cid-dl",
-		Status:      2,
-		Percent:     100,
-	})
-	if state != "transferred" {
-		t.Fatalf("离线任务整理应成功 transferred，实际=%q", state)
-	}
-	if len(scraperSpy.tasks) != 1 || !scraperSpy.tasks[0].Scraping {
-		t.Fatalf("115 离线自动整理必须透传 Scraping=true 至 TransferTask，实际=%+v", scraperSpy.tasks)
 	}
 }
 

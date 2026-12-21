@@ -1228,7 +1228,7 @@ var (
 		// 视频
 		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
 		".flv": true, ".webm": true, ".ts": true, ".m2ts": true, ".iso": true,
-		".rmvb": true, ".m4v": true, ".mpg": true, ".mpeg": true, ".strm": true,
+		".rmvb": true, ".m4v": true, ".mpg": true, ".mpeg": true,
 		// 音频
 		".mp3": true, ".flac": true, ".wav": true, ".aac": true, ".m4a": true,
 		".ogg": true, ".opus": true, ".dts": true, ".ac3": true,
@@ -1245,7 +1245,7 @@ var (
 	videoFileExts = map[string]bool{
 		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
 		".flv": true, ".webm": true, ".ts": true, ".m2ts": true, ".iso": true,
-		".rmvb": true, ".m4v": true, ".mpg": true, ".mpeg": true, ".strm": true,
+		".rmvb": true, ".m4v": true, ".mpg": true, ".mpeg": true,
 	}
 	blockedSystemPrefixes = []string{
 		"/etc", "/private/etc", "/proc", "/sys", "/dev", "/boot",
@@ -2438,8 +2438,6 @@ func (s *Server) handleSystemModuleList(w http.ResponseWriter, r *http.Request) 
 		{ID: "metadata", Name: "TMDB 元数据", NameI18n: "TMDB 元数据", NameKey: "system.modules.metadata.name", Category: "metadata", Configured: s.deps.Metadata != nil || tmdbConfigured},
 		{ID: "downloader", Name: "下载器实例", NameI18n: "下载器实例", NameKey: "system.modules.downloader.name", Category: "download", Configured: dlCount > 0},
 		{ID: "mediaserver", Name: "媒体服务器", NameI18n: "媒体服务器", NameKey: "system.modules.mediaserver.name", Category: "media", Configured: msCount > 0},
-		{ID: "cloud115", Name: "115 云盘", NameI18n: "115 云盘", NameKey: "system.modules.cloud115.name", Category: "storage", Configured: s.deps.Cloud115 != nil},
-		{ID: "mediaproxy", Name: "Neo-Warp 反代", NameI18n: "Neo-Warp 反代", NameKey: "system.modules.mediaproxy.name", Category: "media", Configured: s.deps.MediaProxyCtrl != nil || s.deps.MediaProxy != nil},
 		{ID: "indexer", Name: "站点索引", NameI18n: "站点索引", NameKey: "system.modules.indexer.name", Category: "indexer", Configured: s.deps.SiteRegistry != nil || s.deps.SiteChain != nil},
 		{ID: "pluginhost", Name: "插件宿主", NameI18n: "插件宿主", NameKey: "system.modules.pluginhost.name", Category: "plugin", Configured: s.deps.PluginManager != nil},
 	}
@@ -2572,52 +2570,6 @@ func (s *Server) handleSystemModuleTest(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-	case "cloud115":
-		if s.deps.Cloud115 == nil {
-			msg = "115 云盘客户端未初始化"
-		} else {
-			guard := s.deps.Cloud115.GuardState(ctx, "u115")
-			details["guard_tripped"] = guard.Tripped
-			if guard.Tripped {
-				msg = "115 云盘处于风控冷却期: " + guard.Reason
-			} else {
-				pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				usage, err := s.deps.Cloud115.Usage(pCtx)
-				cancel()
-				if err != nil {
-					msg = "115 云盘未授权或连接失败: " + err.Error()
-				} else {
-					ok = true
-					if usage != nil {
-						details["total"] = usage.Total
-						details["available"] = usage.Available
-					}
-					msg = "115 云盘连接正常"
-				}
-			}
-		}
-
-	case "mediaproxy":
-		if s.deps.MediaProxyCtrl != nil {
-			st := s.deps.MediaProxyCtrl.Status()
-			metrics := s.deps.MediaProxyCtrl.Metrics()
-			details["status"] = st
-			details["metrics"] = metrics
-			running, _ := st["running"].(bool)
-			ok = running
-			if ok {
-				msg = "Neo-Warp 302 反代运行正常"
-			} else {
-				msg = "Neo-Warp 302 反代当前未启动"
-			}
-		} else if s.deps.MediaProxy != nil {
-			ok = true
-			details["metrics"] = s.deps.MediaProxy.Metrics()
-			msg = "Neo-Warp 302 反代实例已加载"
-		} else {
-			msg = "Neo-Warp 反代模块未初始化"
-		}
-
 	case "indexer":
 		siteCount := 0
 		activeCount := 0
@@ -2743,8 +2695,6 @@ func (s *Server) handleSystemCacheStats(w http.ResponseWriter, _ *http.Request) 
 				{"id": "search", "label": "搜索缓存", "prefix": "search:"},
 				{"id": "calendar", "label": "日历与剧集组分季缓存", "prefix": "cal:"},
 				{"id": "site_icon", "label": "站点图标缓存", "prefix": "site_icon:"},
-				{"id": "mediaproxy", "label": "Neo-Warp 302 与边缘缓存", "prefix": "mediaproxy:"},
-				{"id": "cloud115", "label": "115 上传哈希缓存", "prefix": "cloud115:"},
 			},
 		},
 	})
@@ -2840,21 +2790,11 @@ func (s *Server) handleSystemCacheClear(w http.ResponseWriter, r *http.Request) 
 			removed += s.deps.Cache.DeleteByPrefix("site_icon:")
 		}
 
-	case "mediaproxy", "mediaproxy:", "neowarp":
-		if s.deps.CacheRegistry != nil {
-			removed += s.deps.CacheRegistry.ClearByPrefix("mediaproxy:")
-		}
-
-	case "cloud115", "cloud115:":
-		if s.deps.CacheRegistry != nil {
-			removed += s.deps.CacheRegistry.ClearByPrefix("cloud115:")
-		}
-
 	default:
 		if s.deps.CacheRegistry != nil {
 			if n, ok := s.deps.CacheRegistry.ClearByName(norm); ok {
 				removed += n
-			} else if strings.HasPrefix(norm, "metadata:") || strings.HasPrefix(norm, "mediaproxy:") || strings.HasPrefix(norm, "cloud115:") {
+			} else if strings.HasPrefix(norm, "metadata:") {
 				removed += s.deps.CacheRegistry.ClearByPrefix(norm)
 			}
 		}
@@ -3697,7 +3637,7 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 
 	flatFiles := make([]map[string]any, 0)
 	if s.deps.DB != nil {
-		// 1. 汇总 transferhistory（经路径一致性校验关联 strm_record，防止 1:N 重复与串号）
+		// 1. 汇总 transferhistory
 		var thWhere string
 		var thArgs []any
 		if sub.TMDBID > 0 {
@@ -3723,7 +3663,6 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 			dlHash       string
 		}
 		var thRows []subTransferRow
-		var thKeys []db.TransferHistoryStrmKey
 		if rows, qerr := s.deps.DB.Query(ctx, thQuery, thArgs...); qerr == nil {
 			for rows.Next() {
 				var r subTransferRow
@@ -3736,18 +3675,9 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 				}
 				r.destFileItem = destItemRaw.String
 				thRows = append(thRows, r)
-				thKeys = append(thKeys, db.TransferHistoryStrmKey{
-					ID:           r.id,
-					Status:       true,
-					Dest:         r.dest,
-					DestStorage:  r.destStorage,
-					DestFileItem: r.destFileItem,
-					Src:          r.src,
-				})
 			}
 			_ = rows.Close()
 		}
-		matchedStrms, _ := s.deps.DB.BatchFindMatchedStrmByTransferHistory(ctx, thKeys)
 		for _, r := range thRows {
 			epNums := []int{1}
 			if sub.Type != domain.MediaTypeMovie {
@@ -3761,17 +3691,7 @@ func (s *Server) handleSubscribeFiles(w http.ResponseWriter, r *http.Request) {
 				}
 				epNums = parsedEps
 			}
-			var strmPath, cloudPath string
-			if rec := matchedStrms[r.id]; rec != nil {
-				strmPath = rec.StrmPath
-				cloudPath = rec.CloudPath
-			}
 			libPath := r.dest
-			if strmPath != "" {
-				libPath = strmPath
-			} else if cloudPath != "" && libPath == "" {
-				libPath = cloudPath
-			}
 			for _, ep := range epNums {
 				slot := ensureEp(ep)
 				if r.src != "" {

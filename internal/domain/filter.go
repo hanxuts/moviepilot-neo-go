@@ -4,7 +4,7 @@ import "strings"
 
 // FilterTraceItem 记录三层过滤引擎单条规则的透明命中/扣分明细。
 type FilterTraceItem struct {
-	Layer  string `json:"layer"`            // L1 | L2 | L3
+	Layer  string `json:"layer"` // L1 | L2 | L3
 	RuleID string `json:"rule_id,omitempty"`
 	Label  string `json:"label"`
 	Delta  int    `json:"delta,omitempty"`

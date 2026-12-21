@@ -530,11 +530,11 @@ describe('Batch UI 4：Type Scale、4px 栅格、圆角、显式过渡与原语�
           size="xs"
           roleMode="tab"
           ariaLabel="切换网盘"
-          value="u115"
+          value="local"
           onValueChange={onChange}
           options={[
-            { value: 'u115', label: '115' },
-            { value: 'u139', label: '移动' },
+            { value: 'local', label: '本地' },
+            { value: 'alipan', label: '阿里' },
           ]}
         />
       </Surface>,
@@ -542,10 +542,10 @@ describe('Batch UI 4：Type Scale、4px 栅格、圆角、显式过渡与原语�
 
     expect(screen.getByTestId('compact-surface').className).toContain('p-4')
     expect(screen.getByRole('heading', { level: 2, name: '网络诊断' }).className).toContain('text-sm')
-    const tab139 = screen.getByRole('tab', { name: '移动' })
-    expect(tab139.className).toContain('mp-text-ui')
-    fireEvent.click(tab139)
-    expect(onChange).toHaveBeenCalledWith('u139')
+    const tabAlipan = screen.getByRole('tab', { name: '阿里' })
+    expect(tabAlipan.className).toContain('mp-text-ui')
+    fireEvent.click(tabAlipan)
+    expect(onChange).toHaveBeenCalledWith('alipan')
     expect(container.querySelector('.shadow-xs')).toBeNull()
   })
 

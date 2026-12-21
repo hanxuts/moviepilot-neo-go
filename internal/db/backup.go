@@ -12,17 +12,7 @@ import (
 
 const preNeoGoBackupInfix = ".pre_neo_go."
 
-// extensionTables 定义 5 张内聚扩展表，用于判定是否首次接管存量数据库。
-var extensionTables = []string{
-	"strm_record",
-	"strm_mediainfo_cache",
-	"cloud_file_cache",
-	"offline_task_track",
-	"emby_delete_confirm",
-}
-
-// needsLegacyMigrationBackup 判断当前 SQLite 是否为存量库（已含旧表如 user/systemconfig）
-// 且尚不完整包含 5 张扩展表，若是则需在增量建表前自动执行在线备份。
+// needsLegacyMigrationBackup 判断当前 SQLite 是否为尚未完成增量列迁移的存量库，若是则在建表前执行在线备份。
 func (d *DB) needsLegacyMigrationBackup(ctx context.Context) (bool, error) {
 	if d.Dialect != DialectSQLite || d.SQLitePath == "" || d.SQLitePath == ":memory:" {
 		return false, nil
@@ -31,7 +21,6 @@ func (d *DB) needsLegacyMigrationBackup(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// 空库无需作为“存量接管”备份
 	if len(tables) == 0 {
 		return false, nil
 	}
@@ -39,12 +28,26 @@ func (d *DB) needsLegacyMigrationBackup(ctx context.Context) (bool, error) {
 	if !hasLegacy {
 		return false, nil
 	}
-	for _, extTbl := range extensionTables {
-		if !tables[extTbl] {
-			return true, nil
+	if !tables["downloadhistory"] {
+		return true, nil
+	}
+	rows, err := d.WritePool.QueryContext(ctx, `PRAGMA table_info(downloadhistory)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt any
+		if serr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); serr != nil {
+			return false, serr
+		}
+		if strings.EqualFold(name, "torrent_publish_date") {
+			return false, nil
 		}
 	}
-	return false, nil
+	return true, rows.Err()
 }
 
 func (d *DB) listSQLiteTables(ctx context.Context) (map[string]bool, error) {

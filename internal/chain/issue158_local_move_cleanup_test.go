@@ -141,9 +141,9 @@ func TestIssue158CancelDownloadResolvesBEP52HybridHash(t *testing.T) {
 	v2Full := v2Trunc + strings.Repeat("c", 24)
 
 	var (
-		mu             sync.Mutex
-		deletedHashes  []string
-		listCalls      int
+		mu            sync.Mutex
+		deletedHashes []string
+		listCalls     int
 	)
 	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -59,10 +59,10 @@ func TestCronParsingAndNext(t *testing.T) {
 	}
 }
 
-func TestBuiltin11CoreJobsRegistration(t *testing.T) {
+func TestBuiltinCoreJobsRegistration(t *testing.T) {
 	specs := BuiltinJobSpecs()
-	if len(specs) != 14 {
-		t.Fatalf("应预置 14 项内置核心任务，实际 %d", len(specs))
+	if len(specs) != 12 {
+		t.Fatalf("应预置 12 项内置核心任务，实际 %d", len(specs))
 	}
 	expectedIDs := []string{
 		JobCookieCloud,
@@ -77,8 +77,6 @@ func TestBuiltin11CoreJobsRegistration(t *testing.T) {
 		JobUserAuth,
 		JobSiteDataRefresh,
 		JobSiteMessageCheck,
-		JobStrmAuditAndLifeSync,
-		JobCloud115OfflineSync,
 	}
 
 	sched := New(Options{})
@@ -87,26 +85,11 @@ func TestBuiltin11CoreJobsRegistration(t *testing.T) {
 		handlers[id] = func(context.Context, ProgressReporter) error { return nil }
 	}
 	if err := sched.RegisterBuiltins(handlers, nil); err != nil {
-		t.Fatalf("批量注册 14 项内置任务失败: %v", err)
+		t.Fatalf("批量注册 12 项内置任务失败: %v", err)
 	}
 	list := sched.List()
-	if len(list) != 14 {
-		t.Fatalf("已注册任务数应为 14，实际 %d", len(list))
-	}
-
-	var offlineSpec *BuiltinJobSpec
-	for _, spec := range specs {
-		if spec.ID == JobCloud115OfflineSync {
-			cp := spec
-			offlineSpec = &cp
-			break
-		}
-	}
-	if offlineSpec == nil {
-		t.Fatalf("BuiltinJobSpecs 缺少 %s", JobCloud115OfflineSync)
-	}
-	if offlineSpec.DefaultInterval != 2*time.Minute || !offlineSpec.CoalesceTriggers || offlineSpec.LogScope != domain.ScopeCloud115 {
-		t.Fatalf("JobCloud115OfflineSync 默认规格不符: %+v", offlineSpec)
+	if len(list) != 12 {
+		t.Fatalf("已注册任务数应为 12，实际 %d", len(list))
 	}
 }
 
@@ -415,7 +398,7 @@ func TestSchedulerIdleNoiseSuppressionAndRichSummary(t *testing.T) {
 	if err := sched.Register(JobConfig{
 		ID:       "failing_job",
 		Name:     "异常巡检任务",
-		LogScope: domain.ScopeCloud115,
+		LogScope: domain.ScopeWorkflow,
 		Fn: func(_ context.Context, _ ProgressReporter) error {
 			return errors.New("上游超时")
 		},
@@ -474,7 +457,7 @@ func TestSchedulerIdleNoiseSuppressionAndRichSummary(t *testing.T) {
 	_ = sched2.Register(JobConfig{
 		ID:       "failing_job",
 		Name:     "异常巡检任务",
-		LogScope: domain.ScopeCloud115,
+		LogScope: domain.ScopeWorkflow,
 		Fn: func(_ context.Context, _ ProgressReporter) error {
 			return errors.New("上游超时")
 		},
@@ -496,7 +479,7 @@ func TestSchedulerIdleNoiseSuppressionAndRichSummary(t *testing.T) {
 	if len(searchRes.Items) != 2 || !hasManualStart || !hasManualDone {
 		t.Fatalf("手动触发任务即便是无变更也应输出开始+完成 2 条 INFO，实际=%+v", searchRes.Items)
 	}
-	c115Res, _ := logMgr.Query(domain.LogQueryParams{Scope: domain.ScopeCloud115, Limit: 10})
+	c115Res, _ := logMgr.Query(domain.LogQueryParams{Scope: domain.ScopeWorkflow, Limit: 10})
 	var hasFailStart, hasFailErr bool
 	for _, it := range c115Res.Items {
 		if it.Level == "INFO" && strings.Contains(it.Message, "开始执行手动任务[异常巡检任务]") {
@@ -593,7 +576,7 @@ func TestSchedulerCoalesceTriggersForTransferJob(t *testing.T) {
 	// 1. 验证事件驱动型整理任务（JobTransfer / JobDirectoryMonitor / JobCloud115OfflineSync）默认开启 CoalesceTriggers，其他任务默认关闭
 	var transferSpecFound bool
 	for _, spec := range BuiltinJobSpecs() {
-		if spec.ID == JobTransfer || spec.ID == JobDirectoryMonitor || spec.ID == JobCloud115OfflineSync {
+		if spec.ID == JobTransfer || spec.ID == JobDirectoryMonitor {
 			if spec.ID == JobTransfer {
 				transferSpecFound = true
 			}

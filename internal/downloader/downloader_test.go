@@ -156,20 +156,20 @@ func TestQBittorrentFallbackReloginAddAndEmptyDirCleanup(t *testing.T) {
 					"last_activity": 1700000900,
 				},
 				{
-					"hash":          "1111111111111111111111111111111111111111",
-					"name":          "Stalled.Show.S01E01.mkv",
-					"size":          2048000,
-					"completed":     102400,
-					"progress":      0.05,
-					"state":         "stalledDL",
-					"save_path":     "/downloads/tv",
-					"content_path":  "/downloads/tv/Stalled.Show.S01E01.mkv",
-					"category":      "tv",
-					"tags":          "exclude-transfer",
-					"ratio":         0.0,
-					"dlspeed":       0,
-					"upspeed":       0,
-					"added_on":      1600000000,
+					"hash":         "1111111111111111111111111111111111111111",
+					"name":         "Stalled.Show.S01E01.mkv",
+					"size":         2048000,
+					"completed":    102400,
+					"progress":     0.05,
+					"state":        "stalledDL",
+					"save_path":    "/downloads/tv",
+					"content_path": "/downloads/tv/Stalled.Show.S01E01.mkv",
+					"category":     "tv",
+					"tags":         "exclude-transfer",
+					"ratio":        0.0,
+					"dlspeed":      0,
+					"upspeed":      0,
+					"added_on":     1600000000,
 				},
 			}
 			_ = json.NewEncoder(w).Encode(resp)
@@ -681,10 +681,10 @@ func TestMultiManagerResolveTargetDefaultAndBT(t *testing.T) {
 
 	// 5. 热重载取消 Main 的 default 后重新切换默认
 	mgr.RegisterDriver(InstanceConfig{
-		Name:      "Main",
-		Type:      TypeQBittorrent,
-		Default:   false,
-		Enabled:   true,
+		Name:    "Main",
+		Type:    TypeQBittorrent,
+		Default: false,
+		Enabled: true,
 	}, nil)
 	mgr.RegisterDriver(InstanceConfig{
 		Name:    "Seed",

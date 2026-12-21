@@ -23,11 +23,11 @@ func TestDeterministicSixStepShutdownOrderAndWALTruncate(t *testing.T) {
 
 	var order []int
 	errs := RunDeterministicShutdown(ShutdownSteps{
-		DrainHTTP:        func(context.Context) error { order = append(order, 1); return nil },
-		StopScheduler:    func(context.Context) error { order = append(order, 2); return nil },
-		Save115Resume:    func(context.Context) error { order = append(order, 3); return nil },
-		ReapPlugins:      func(context.Context) error { order = append(order, 4); return nil },
-		DrainLogsAndBus:  func(context.Context) error { order = append(order, 5); return nil },
+		DrainHTTP:       func(context.Context) error { order = append(order, 1); return nil },
+		StopScheduler:   func(context.Context) error { order = append(order, 2); return nil },
+		DrainTransfers:  func(context.Context) error { order = append(order, 3); return nil },
+		ReapPlugins:     func(context.Context) error { order = append(order, 4); return nil },
+		DrainLogsAndBus: func(context.Context) error { order = append(order, 5); return nil },
 		TruncateAndClose: func(c context.Context) error {
 			order = append(order, 6)
 			return database.TruncateAndClose(c)

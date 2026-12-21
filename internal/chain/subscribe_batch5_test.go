@@ -32,46 +32,6 @@ func (r *countingRSSRecognizer) ParseWithExtra(ctx context.Context, title, subti
 	return r.base.ParseWithExtra(ctx, title, subtitle, labels, extra)
 }
 
-type countingStrmStore struct {
-	mediaInfoCalls atomic.Int32
-}
-
-func (m *countingStrmStore) GetStrmByPath(_ context.Context, _ string) (*domain.StrmRecord, error) {
-	return nil, nil
-}
-func (m *countingStrmStore) GetStrmByRelPath(_ context.Context, _ string) (*domain.StrmRecord, error) {
-	return nil, nil
-}
-func (m *countingStrmStore) GetStrmByPickCode(_ context.Context, _, _ string) (*domain.StrmRecord, error) {
-	return nil, nil
-}
-func (m *countingStrmStore) GetStrmByTransferID(_ context.Context, _ int64) (*domain.StrmRecord, error) {
-	return nil, nil
-}
-func (m *countingStrmStore) UpsertStrmRecord(_ context.Context, _ *domain.StrmRecord) error {
-	return nil
-}
-func (m *countingStrmStore) DeleteStrmByPath(_ context.Context, _ string) error {
-	return nil
-}
-func (m *countingStrmStore) RecordStrmPlayOutcome(_ context.Context, _ string, _ bool) error {
-	return nil
-}
-func (m *countingStrmStore) GetStrmMediaInfo(_ context.Context, _, _ string) (*domain.StrmMediaInfo, error) {
-	m.mediaInfoCalls.Add(1)
-	return nil, nil
-}
-func (m *countingStrmStore) GetStrmMediaInfoByRelPath(_ context.Context, relPath string) (*domain.StrmMediaInfo, error) {
-	m.mediaInfoCalls.Add(1)
-	return &domain.StrmMediaInfo{
-		MediaRelPath: relPath,
-		ProbeStatus:  "ready",
-	}, nil
-}
-func (m *countingStrmStore) UpsertStrmMediaInfo(_ context.Context, _ *domain.StrmMediaInfo) error {
-	return nil
-}
-
 func TestBatch5_BatchIsDownloadBlacklisted(t *testing.T) {
 	ctx := context.Background()
 	_, subRepo, closeDB := openFix2KChainDB(t)
@@ -230,13 +190,11 @@ func TestBatch5_BaselineCacheAndDeferredDisambiguation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	strmStore := &countingStrmStore{}
 	sc := NewSubscribeChain(SubscribeChainDeps{
 		Repo:       subRepo,
 		Dispatcher: &fix2kCaptureDispatcher{},
 		Recognizer: metainfo.NewEngine(metainfo.ParseOptions{}),
 		Filter:     &unraidAuditPassFilter{},
-		StrmStore:  strmStore,
 		NowFunc:    func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) },
 	})
 
@@ -252,9 +210,6 @@ func TestBatch5_BaselineCacheAndDeferredDisambiguation(t *testing.T) {
 	}
 	if _, err := sc.ExecuteSubscribeSearch(ctx, tvID, "manual", packs); err != nil {
 		t.Fatalf("ExecuteSubscribeSearch TV failed: %v", err)
-	}
-	if calls := strmStore.mediaInfoCalls.Load(); calls != 4 {
-		t.Fatalf("expected 4 cached MediaInfo baseline lookups (1 per ep), got %d", calls)
 	}
 
 	// 2. 验证 verifyCandidateSameWork 后置到 L1-L3 与缺集检查之后：已入库（无缺集未开洗版）的候选绝不调用 MediaChain.Recognize

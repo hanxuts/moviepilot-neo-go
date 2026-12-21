@@ -692,8 +692,6 @@ export function WorkflowActionForm({
         out.push({ value: val, label: String(st?.name || val).trim() })
       }
       if (!seen.has('local')) out.unshift({ value: 'local', label: '本地存储' })
-      if (!seen.has('u115')) out.push({ value: 'u115', label: '115 网盘' })
-      if (!seen.has('u139')) out.push({ value: 'u139', label: '移动云盘' })
       return out
     },
     enabled: needStorages,
@@ -1226,11 +1224,7 @@ export function WorkflowActionForm({
         )
 
       case 'ScanFileAction': {
-        const storageOptions = storagesQ.data || [
-          { value: 'local', label: '本地存储' },
-          { value: 'u115', label: '115 网盘' },
-          { value: 'u139', label: '移动云盘' },
-        ]
+        const storageOptions = storagesQ.data || [{ value: 'local', label: '本地存储' }]
         return (
           <div className="space-y-3">
             <div>
@@ -1257,11 +1251,7 @@ export function WorkflowActionForm({
       }
 
       case 'ScrapeFileAction': {
-        const storageOptions = storagesQ.data || [
-          { value: 'local', label: '本地存储' },
-          { value: 'u115', label: '115 网盘' },
-          { value: 'u139', label: '移动云盘' },
-        ]
+        const storageOptions = storagesQ.data || [{ value: 'local', label: '本地存储' }]
         return (
           <div className="space-y-3">
             <div>
@@ -1296,7 +1286,7 @@ export function WorkflowActionForm({
               />
             </div>
             <div className="mp-well px-3 py-2 text-xs text-[var(--fg-secondary)] leading-5">
-              按「设置中心 → 存储 &amp; 目录」中的整理流水线规则执行重命名、整理（硬链/移动/复制）及 STRM 生成。
+              按「设置中心 → 存储 &amp; 目录」中的整理流水线规则执行重命名、整理（硬链/移动/复制）。
             </div>
           </div>
         )

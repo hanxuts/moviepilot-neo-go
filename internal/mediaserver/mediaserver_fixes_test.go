@@ -479,35 +479,6 @@ func TestWebhookJellyfinPlexMultipartAndVirtualDelete(t *testing.T) {
 		t.Fatalf("Plex Webhook 元数据字段补全不完整: %+v", plexEv)
 	}
 
-	// 4. Emby 4.8+ 原生 JSON 删片过滤虚拟条目（LocationType=Virtual / IsVirtualItem=true）
-	store := NewMemoryDeleteConfirmStore()
-	proc := &WebhookProcessor{
-		ConfirmStore: store,
-	}
-	proc.SetSyncDeletePolicy(SyncDeletePolicy{
-		Enabled:     true,
-		Mode:        SyncDeleteModeConfirm,
-		SkipVirtual: true,
-	})
-
-	for _, rawJSON := range []string{
-		`{"Event":"library.deleted","Item":{"Id":"v1","Name":"Missing Ep","Type":"Episode","LocationType":"Virtual"}}`,
-		`{"Event":"library.deleted","Item":{"Id":"v2","Name":"Virtual Ep","Type":"Episode","IsVirtualItem":true}}`,
-	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(rawJSON))
-		req.Header.Set("Content-Type", "application/json")
-		ev, err := ParseHTTPWebhook(req)
-		if err != nil || ev == nil {
-			t.Fatalf("解析虚拟条目 Webhook 失败: err=%v", err)
-		}
-		rec, err := proc.HandleWebhook(context.Background(), ev)
-		if err != nil || rec != nil {
-			t.Fatalf("虚拟条目删片事件应被 SkipVirtual 忽略，实际 err=%v rec=%+v", err, rec)
-		}
-	}
-	if pending, _ := store.ListPending(context.Background()); len(pending) != 0 {
-		t.Fatalf("不应为虚拟条目创建待确认记录: %+v", pending)
-	}
 }
 
 // TestEmbySyncNoteMetadataAndFetchImageWithTag 验证 Issue #133：

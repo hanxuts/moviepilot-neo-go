@@ -847,15 +847,15 @@ func TestAudit500BTPTRegressionSuite(t *testing.T) {
 			wantType: domain.MediaTypeMovie,
 		},
 		{
-			name:     "MixedFractionAndPureBracketTitle",
-			title:    "[LoliHouse] 乱马½ / Ranma 1/2 (2024) [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
-			wantCN:   "乱马½",
+			name:   "MixedFractionAndPureBracketTitle",
+			title:  "[LoliHouse] 乱马½ / Ranma 1/2 (2024) [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+			wantCN: "乱马½",
 		},
 		{
-			name:     "SingleBracketRescueMovieTag",
-			title:    "[Slam Dunk][灌篮高手][The First Slam Dunk][2022][1080P]",
-			wantCN:   "灌篮高手",
-			wantEN:   "The First Slam Dunk",
+			name:   "SingleBracketRescueMovieTag",
+			title:  "[Slam Dunk][灌篮高手][The First Slam Dunk][2022][1080P]",
+			wantCN: "灌篮高手",
+			wantEN: "The First Slam Dunk",
 		},
 		{
 			name:     "TVPlusMovieSeasonPackNotMovie",
@@ -869,9 +869,9 @@ func TestAudit500BTPTRegressionSuite(t *testing.T) {
 			wantType: domain.MediaTypeMovie,
 		},
 		{
-			name:     "FSDTripleLangBackslashNotPath",
-			title:    `[FSD] 葬送的芙莉莲 CN\JP\EN 1080p WEB-DL`,
-			wantCN:   "葬送的芙莉莲",
+			name:   "FSDTripleLangBackslashNotPath",
+			title:  `[FSD] 葬送的芙莉莲 CN\JP\EN 1080p WEB-DL`,
+			wantCN: "葬送的芙莉莲",
 		},
 		{
 			name:     "CommaDecimalFileSizeFast",
@@ -890,16 +890,16 @@ func TestAudit500BTPTRegressionSuite(t *testing.T) {
 			wantPart: "Extra01",
 		},
 		{
-			name:     "BracketCNEpWithV2AndComplete",
-			title:    "[爱恋字幕社] 轻音少女 [第12集_完][1080p][简体]",
-			wantCN:   "轻音少女",
-			wantE:    intPtr(12),
+			name:   "BracketCNEpWithV2AndComplete",
+			title:  "[爱恋字幕社] 轻音少女 [第12集_完][1080p][简体]",
+			wantCN: "轻音少女",
+			wantE:  intPtr(12),
 		},
 		{
-			name:     "WidescreenMetaBracketStripped",
-			title:    "[宽屏版] 新世纪福音战士 [01][1080p]",
-			wantCN:   "新世纪福音战士",
-			wantE:    intPtr(1),
+			name:   "WidescreenMetaBracketStripped",
+			title:  "[宽屏版] 新世纪福音战士 [01][1080p]",
+			wantCN: "新世纪福音战士",
+			wantE:  intPtr(1),
 		},
 	}
 

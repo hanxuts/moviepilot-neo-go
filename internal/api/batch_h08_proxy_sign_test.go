@@ -38,10 +38,8 @@ func TestBatchH08_LOOP7_06_HTTPPluginProxyQueryBinding(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	mediaRoot := filepath.Join(tmpDir, "media")
-	strmRoot := filepath.Join(tmpDir, "strm")
 	pluginsDir := filepath.Join(tmpDir, "plugins")
 	_ = os.MkdirAll(mediaRoot, 0o755)
-	_ = os.MkdirAll(strmRoot, 0o755)
 	_ = os.MkdirAll(pluginsDir, 0o755)
 
 	boot := &config.BootstrapConfig{
@@ -126,7 +124,6 @@ http_proxy:
 			"library_storage": "local",
 			"download_path":   filepath.Join(tmpDir, "downloads"),
 			"library_path":    mediaRoot,
-			"strm_dir":        strmRoot,
 			"media_type":      "电影",
 		},
 	})
@@ -138,13 +135,11 @@ http_proxy:
 	})
 
 	caps := api.NewFullPluginCapabilities(api.PluginCapabilitiesDeps{
-		DB:                     database,
-		Logs:                   logMgr,
-		Bus:                    bus,
-		DefaultMediaRoot:       mediaRoot,
-		DefaultStrmRoot:        strmRoot,
-		DefaultRedirectBaseURL: "http://127.0.0.1:3801/redirect",
-		StreamSignSecret:       boot.ResourceSecretKey,
+		DB:               database,
+		Logs:             logMgr,
+		Bus:              bus,
+		DefaultMediaRoot: mediaRoot,
+		StreamSignSecret: boot.ResourceSecretKey,
 	})
 	proxySecret := make([]byte, 32)
 	if _, err := rand.Read(proxySecret); err != nil {

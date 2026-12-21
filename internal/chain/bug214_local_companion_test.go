@@ -59,10 +59,10 @@ func TestBug214_LocalCompanionFailureMarksPartialFailureAndNoCompleteEvent(t *te
 		t.Fatal(err)
 	}
 
-	hist := &stubMemTransferHistory{}
+	hist := &bugfixMemHistoryStore{}
 	evRec := &bug214EventRecorder{}
 	tc := NewTransferChain(TransferChainDeps{
-		Projector:    domain.PathProjector{LocalRoot: dstRoot, CloudRoot: "/media", StrmRoot: t.TempDir()},
+		Projector:    domain.PathProjector{LocalRoot: dstRoot},
 		PathMutex:    keylock.NewPathMutex(),
 		LocalExec:    &bug214LocalExec{failPath: srcASS},
 		HistoryStore: hist,

@@ -25,7 +25,6 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/indexer"
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
-	"github.com/4Nest/moviepilot-neo-go/internal/strm"
 )
 
 // TestWorkflowActionsSanitizePreserveAndLexTokens 验证 P1-1 & P2-4：
@@ -202,53 +201,6 @@ func TestWorkflowActionsSanitizePreserveAndLexTokens(t *testing.T) {
 		t.Fatalf("兜底按索引匹配的 action 真实密钥未保留或 note 未更新: %+v", pData1)
 	}
 }
-
-// TestStrmMappingsSameRequestStagingPrefixesGuard 验证 P1-3：
-// 同一次 POST /api/v1/cloud/strm/mappings 请求里同时新增 staging_prefixes 与指向该前缀的 custom_mappings 时，
-// 必须按本次生效的 staging_prefixes 拦截，绝不能绕过校验写入数据库。
-func TestStrmMappingsSameRequestStagingPrefixesGuard(t *testing.T) {
-	srv, _, _, _, _, cleanup := newUnraidAuditAPIServer(t, nil)
-	defer cleanup()
-
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-	jwt := loginAdminJWT(t, ts.URL)
-
-	// 同请求把 /CustomTemp 设为中转目录，同时试图将 /CustomTemp/Movies 添加为 STRM 同步目录
-	resp, body := doAdminJSONReq(t, ts.URL, jwt, http.MethodPost, "/api/v1/cloud/strm/mappings", map[string]any{
-		"staging_prefixes": []string{"/CustomTemp"},
-		"custom_mappings": []strm.SyncMapping{
-			{CloudDir: "/CustomTemp/Movies", Enabled: true},
-		},
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /cloud/strm/mappings HTTP 异常: %d %s", resp.StatusCode, string(body))
-	}
-	var res api.APIResponse
-	if err := json.Unmarshal(body, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Success || !strings.Contains(res.Message, "禁止将中转目录") {
-		t.Fatalf("应拦截同请求新增的 staging_prefixes 中转目录，实际=%+v", res)
-	}
-
-	// 同请求使用合法媒体目录应允许保存
-	resp2, body2 := doAdminJSONReq(t, ts.URL, jwt, http.MethodPost, "/api/v1/cloud/strm/mappings", map[string]any{
-		"staging_prefixes": []string{"/CustomTemp"},
-		"custom_mappings": []strm.SyncMapping{
-			{CloudDir: "/media/Movies", Enabled: true},
-		},
-	})
-	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("POST 合法映射 HTTP 异常: %d %s", resp2.StatusCode, string(body2))
-	}
-	var res2 api.APIResponse
-	_ = json.Unmarshal(body2, &res2)
-	if !res2.Success {
-		t.Fatalf("合法目录映射保存失败: %+v", res2)
-	}
-}
-
 func newRichAuditAPIServer(t *testing.T, siteChain *chain.SiteChain, filterEng *filter.Engine) (*api.Server, *db.DB, *config.Manager, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -484,10 +436,10 @@ func TestSiteCookieCloudSyncAPIHonorsBlacklistAndOnlyOnInvalid(t *testing.T) {
 	uuid, pass := "api-cc-uuid", "api-cc-pass"
 
 	cookieData := map[string][]map[string]string{
-		"bl.example.com":     {{"domain": ".bl.example.com", "name": "uid", "value": "new_bl"}},
-		"ok.example.com":     {{"domain": ".ok.example.com", "name": "uid", "value": "new_ok"}},
-		"empty.example.com":  {{"domain": ".empty.example.com", "name": "uid", "value": "new_empty"}},
-		"note.example.com":   {{"domain": ".note.example.com", "name": "uid", "value": "new_note"}},
+		"bl.example.com":    {{"domain": ".bl.example.com", "name": "uid", "value": "new_bl"}},
+		"ok.example.com":    {{"domain": ".ok.example.com", "name": "uid", "value": "new_ok"}},
+		"empty.example.com": {{"domain": ".empty.example.com", "name": "uid", "value": "new_empty"}},
+		"note.example.com":  {{"domain": ".note.example.com", "name": "uid", "value": "new_note"}},
 	}
 	plainBytes, _ := json.Marshal(map[string]any{"cookie_data": cookieData, "user_agent": "CC-UA"})
 	sum := md5.Sum([]byte(uuid + "-" + pass))

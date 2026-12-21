@@ -47,21 +47,21 @@ func TestSubscribeVariantDualTrackIsolation(t *testing.T) {
 		pureE2High := mkCand("Amazing Night S03E02 Pure 2026 2160p TX WEB-DL H265 DDP2.0-ADWeb", "pure_e2_4k", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(2),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		pureE2High.Torrent.Seeders = 84
 
 		pureE2Low := mkCand("Amazing Night S03E02 Pure 2026 1080p TX WEB-DL H265-ADWeb", "pure_e2_1080p", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(2),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "1080p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "1080p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		pureE2Low.Torrent.Seeders = 50
 
 		plusE2 := mkCand("Amazing Night S03E02 Plus 2026 2160p TX WEB-DL H265 DDP2.0-ADWeb", "plus_e2", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(2),
 			ContentVariant: domain.VariantPlus,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		plusE2.Torrent.Seeders = 60
 
@@ -137,7 +137,7 @@ func TestSubscribeVariantDualTrackIsolation(t *testing.T) {
 		pureE2 := mkCand("Amazing Night S03E02 Pure 2026 2160p TX WEB-DL H265-ADWeb", "pure_e2_new", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(2),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		r1, err := sb.chain.ExecuteSubscribeSearch(ctx, subID, "manual", []indexer.SearchResultItem{mainE2, pureE2})
 		if err != nil {
@@ -182,7 +182,7 @@ func TestSubscribeVariantDualTrackIsolation(t *testing.T) {
 		pureE5 := mkCand("Amazing Night S03E05 Pure 2026 2160p TX WEB-DL H265-ADWeb", "pure_e5_done", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(5),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		r2, err := sb.chain.ExecuteSubscribeSearch(ctx, subID, "manual", []indexer.SearchResultItem{mainE5, pureE2, pureE5})
 		if err != nil {
@@ -240,7 +240,7 @@ func TestSubscribeVariantDualTrackIsolation(t *testing.T) {
 		pureE1 := mkCand("Amazing Night S03E01 Pure 2026 2160p TX WEB-DL-ADWeb", "pure_e1", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(1),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 
 		r, err := sb.chain.ExecuteSubscribeSearch(ctx, subID, "manual", []indexer.SearchResultItem{
@@ -304,7 +304,7 @@ func TestSubscribeVariantDualTrackIsolation(t *testing.T) {
 		pureE2 := mkCand("Amazing Night S03E02 Pure 2026 2160p TX WEB-DL-ADWeb", "pure_e2_after_main", &domain.ParsedMedia{
 			BeginSeason: ptrInt(3), BeginEpisode: ptrInt(2),
 			ContentVariant: domain.VariantPure,
-			ResourcePix: "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
+			ResourcePix:    "2160p", ResourceType: "WEB-DL", ResourceTeam: "ADWeb",
 		})
 		round, err := sb.chain.ExecuteSubscribeSearch(ctx, subID, "manual", []indexer.SearchResultItem{mainE2, pureE2})
 		if err != nil {

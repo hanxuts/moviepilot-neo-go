@@ -228,7 +228,7 @@ const BUILTIN_PERMISSION_CATALOG: Record<
   },
   'transfer:read': {
     name: '读取整理历史与安全索引',
-    description: '按游标读取媒体整理历史记录及 115 上云安全锁状态。',
+    description: '按游标读取媒体整理历史记录。',
     risk: 'low',
   },
   'notify:read': {
@@ -269,7 +269,7 @@ const BUILTIN_PERMISSION_CATALOG: Record<
   },
   'storage:read': {
     name: '读取媒体库与存储文件',
-    description: '列出已配置媒体库根目录下的文件，并支持流式 Range 读取或 115 短时流（不暴露凭据）。',
+    description: '列出已配置媒体库根目录下的文件，并支持流式 Range 读取。',
     risk: 'low',
   },
   'storage:write': {

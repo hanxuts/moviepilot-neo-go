@@ -314,21 +314,6 @@ func TestParityP0BackendClosures(t *testing.T) {
 		t.Fatalf("下载器真实测活异常: status=%d body=%s", resp.StatusCode, string(data))
 	}
 
-	// 5. P0 #24: STRM 分区审计返回真实统计而非硬编码 0（且「其他」不重复）
-	if err := database.UpsertStrmRecord(ctx, &domain.StrmRecord{
-		StrmPath:      filepath.Join(tmpDir, "电视剧/动漫番剧/Frieren.S01E01.strm"),
-		MediaRelPath:  "电视剧/动漫番剧/葬送的芙莉莲 (2023)/Season 1/S01E01.mkv",
-		StorageSlug:   "u115",
-		CloudPath:     "/Emby/电视剧/动漫番剧/葬送的芙莉莲 (2023)/Season 1/S01E01.mkv",
-		CloudUploaded: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, data = doAuthedJSON(t, http.MethodGet, ts.URL+"/api/v1/cloud/strm/audit", adminTok, nil)
-	if !strings.Contains(string(data), `"name":"电视剧/动漫番剧","total":1`) || strings.Count(string(data), `"name":"其他"`) != 2 {
-		t.Fatalf("STRM 分区实数审计异常: %s", string(data))
-	}
-
 	// 6. P0 #11: 手动整理预览返回 source/target 双键且绝对 target_path 自动归并为 dest_root
 	_, data = doAuthedJSON(t, http.MethodPost, ts.URL+"/api/v1/transfer/manual", adminTok, map[string]any{
 		"fileitems": []map[string]any{

@@ -989,48 +989,12 @@ func decodeSubscribeRecord(r *http.Request) (chain.SubscribeRecord, error) {
 	return rec, err
 }
 
-func isCloudStorageSavePath(rawSavePath, targetStorage string) (string, bool) {
-	ts := strings.ToLower(strings.TrimSpace(targetStorage))
-	s := strings.TrimSpace(rawSavePath)
-	for _, pref := range []string{"u115:", "115:", "u139:", "139:"} {
-		if len(s) >= len(pref) && strings.EqualFold(s[:len(pref)], pref) {
-			return strings.TrimSpace(s[len(pref):]), true
-		}
-	}
-	if ts == "u115" || ts == "115" || ts == "u139" || ts == "139" {
-		return s, true
-	}
-	return s, false
-}
-
-func (s *Server) isKnownStorageSlug(ctx context.Context, raw string) bool {
+func (s *Server) isKnownStorageSlug(_ context.Context, raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
 		return true
 	}
-	norm := normalizeManualStorageSlug(trimmed)
-	if norm == "local" {
-		return true
-	}
-	if norm == "u115" && s.deps.Cloud115 != nil && (s.deps.Cloud115.HasCookieChannel() || s.deps.Cloud115.HasOpenAPIChannel()) {
-		return true
-	}
-	if norm == "u139" && s.deps.Cloud139 != nil && s.deps.Cloud139.HasAuth() {
-		return true
-	}
-	if s.deps.DB != nil {
-		for _, item := range s.loadConfigMapSlice(ctx, "Storages") {
-			typ := strings.TrimSpace(stringVal(item, "type", ""))
-			name := strings.TrimSpace(stringVal(item, "name", ""))
-			if typ != "" && (strings.EqualFold(typ, trimmed) || normalizeManualStorageSlug(typ) == norm) {
-				return true
-			}
-			if name != "" && (strings.EqualFold(name, trimmed) || normalizeManualStorageSlug(name) == norm) {
-				return true
-			}
-		}
-	}
-	return false
+	return isLocalStorageLabel(trimmed)
 }
 
 func sameEpisodeGroupPtr(a, b *string) bool {
@@ -1112,15 +1076,7 @@ func (s *Server) validateSingleSubscribeSavePath(rawSavePath, targetStorage stri
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", http.StatusBadRequest, "保存路径包含非法字符"
 	}
-	if cloudPath, isCloud := isCloudStorageSavePath(trimmed, targetStorage); isCloud {
-		if cloudPath == "" || !strings.HasPrefix(cloudPath, "/") {
-			return "", http.StatusBadRequest, "保存路径必须为以 / 开头的绝对路径"
-		}
-		if domain.HasDotDotSegment(cloudPath) {
-			return "", http.StatusBadRequest, "非法保存路径：禁止包含 '..' 路径穿越"
-		}
-		return trimmed, 0, ""
-	}
+	_ = targetStorage
 	if domain.HasDotDotSegment(trimmed) {
 		return "", http.StatusBadRequest, "非法保存路径：禁止包含 '..' 路径穿越"
 	}
@@ -2842,7 +2798,7 @@ func (s *Server) handleSubscribeRecomputeProgress(w http.ResponseWriter, r *http
 			}
 			queryFn := s.deps.DB.QueryVerifiedTransferPresence
 			if basePresence.LiveQueried {
-				// 媒体服务器实时在线时仅补充经磁盘物理实证的本地整理记录，避免已删云盘文件被旧整理历史复活
+				// 媒体服务器实时在线时仅补充经磁盘物理实证的本地整理记录，避免已删文件被旧整理历史复活
 				queryFn = s.deps.DB.QueryVerifiedLocalTransferPresence
 			}
 			tfPres, qerr := queryFn(ctx, target.Type, target.TMDBID)

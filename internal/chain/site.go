@@ -39,14 +39,14 @@ type SiteRSSUpdateRepository interface {
 
 // SiteChain 编排站点认证、CookieCloud 安全增量同步、24 解析器数据刷新与健康熔断。
 type SiteChain struct {
-	registry      *indexer.BundleRegistry
-	auth          *indexer.SiteAuthManager
-	sentinel      *indexer.SiteHealthSentinel
-	userdata      *indexer.UserDataEngine
-	spiders       *indexer.SpiderRegistry
-	repo          SiteRepository
-	events        domain.EventPublisher
-	msgStateStore SiteMessageStateStore
+	registry        *indexer.BundleRegistry
+	auth            *indexer.SiteAuthManager
+	sentinel        *indexer.SiteHealthSentinel
+	userdata        *indexer.UserDataEngine
+	spiders         *indexer.SpiderRegistry
+	repo            SiteRepository
+	events          domain.EventPublisher
+	msgStateStore   SiteMessageStateStore
 	proxyURLFn      func(context.Context) string
 	httpClient      *http.Client
 	logger          *slog.Logger

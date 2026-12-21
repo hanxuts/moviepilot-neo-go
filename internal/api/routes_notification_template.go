@@ -334,13 +334,13 @@ func (s *Server) handleTestNotificationTemplate(w http.ResponseWriter, r *http.R
 	var errMsgs []string
 	for _, target := range targets {
 		msg := domain.NotificationMessage{
-			Channel:      target.driverName,
-			MType:        notify.NotificationCategoryForTemplate(tplType),
-			Title:        rendered.Title,
-			Text:         rendered.Text,
-			Image:        imgURL,
-			Link:         linkURL,
-			ParseMode:    rendered.ParseMode,
+			Channel:          target.driverName,
+			MType:            notify.NotificationCategoryForTemplate(tplType),
+			Title:            rendered.Title,
+			Text:             rendered.Text,
+			Image:            imgURL,
+			Link:             linkURL,
+			ParseMode:        rendered.ParseMode,
 			RichHTML:         richHTMLToSend,
 			RichMarkdown:     richMDToSend,
 			ForcePlain:       forcePlain,
@@ -599,8 +599,8 @@ func (s *Server) loadCachedMediaImagePool(ctx context.Context) []cachedMediaImag
 	}
 
 	queries := []struct {
-		sql         string
-		hasTwoImgs  bool
+		sql        string
+		hasTwoImgs bool
 	}{
 		{`SELECT COALESCE(type,''), COALESCE(backdrop,''), COALESCE(poster,'') FROM subscribe WHERE COALESCE(backdrop,'') != '' OR COALESCE(poster,'') != '' ORDER BY id DESC LIMIT 120`, true},
 		{`SELECT COALESCE(type,''), COALESCE(backdrop,''), COALESCE(poster,'') FROM subscribehistory WHERE COALESCE(backdrop,'') != '' OR COALESCE(poster,'') != '' ORDER BY id DESC LIMIT 120`, true},

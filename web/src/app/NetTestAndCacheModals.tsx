@@ -377,8 +377,6 @@ const DEFAULT_CACHE_SCOPES = [
   { id: 'recognize', label: '识别与海报缓存', desc: '清理 NeoLex / TMDB / 豆瓣 媒体识别、聚合详情与海报缓存' },
   { id: 'calendar', label: '日历与剧集组分季缓存', desc: '清理剧集播出日历、单季与剧集组分季缓存' },
   { id: 'site_icon', label: '站点图标缓存', desc: '清理站点 Favicon 代理缓存' },
-  { id: 'mediaproxy', label: 'Neo-Warp 302 与边缘缓存', desc: '清理 302 直链签名与边缘分块内存缓存' },
-  { id: 'cloud115', label: '115 上传哈希缓存', desc: '仅清理可重建的秒传哈希缓存，保留进行中的断点续传记录' },
 ] as const
 
 function formatCacheBytes(bytes?: number): string {

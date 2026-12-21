@@ -500,7 +500,7 @@ func (t *TorrentContext) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// FileItem 表示工作流处理的文件条目（本地或云端存储）。
+// FileItem 表示工作流处理的本地文件条目。
 type FileItem struct {
 	Storage   string `json:"storage,omitempty"`
 	Type      string `json:"type,omitempty"` // file | dir
@@ -509,17 +509,15 @@ type FileItem struct {
 	Basename  string `json:"basename,omitempty"`
 	Extension string `json:"extension,omitempty"`
 	Size      int64  `json:"size,omitempty"`
-	FileID    string `json:"fileid,omitempty"`
-	PickCode  string `json:"pickcode,omitempty"`
 }
 
 // DownloadTask 表示工作流上下文中流转的下载任务项。
 type DownloadTask struct {
-	DownloadID string `json:"download_id,omitempty"`
-	Downloader string `json:"downloader,omitempty"`
-	Path       string `json:"path,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Completed  bool   `json:"completed,omitempty"`
+	DownloadID string  `json:"download_id,omitempty"`
+	Downloader string  `json:"downloader,omitempty"`
+	Path       string  `json:"path,omitempty"`
+	Title      string  `json:"title,omitempty"`
+	Completed  bool    `json:"completed,omitempty"`
 	Progress   float64 `json:"progress,omitempty"`
 }
 

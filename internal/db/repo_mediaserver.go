@@ -402,24 +402,23 @@ func (d *DB) QueryVerifiedTransferPresence(
 	mtype domain.MediaType,
 	tmdbID int,
 ) (MediaServerPresenceResult, error) {
-	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID, true)
+	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID)
 }
 
 // QueryVerifiedLocalTransferPresence 仅查询本地目标磁盘文件仍物理存在的成功整理记录（排除衍生变体），
-// 用于实时媒体服务器在线时的辅助对齐，避免已删除的云盘文件被旧整理历史复活。
+// 用于实时媒体服务器在线时的辅助对齐，避免已删除的文件被旧整理历史复活。
 func (d *DB) QueryVerifiedLocalTransferPresence(
 	ctx context.Context,
 	mtype domain.MediaType,
 	tmdbID int,
 ) (MediaServerPresenceResult, error) {
-	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID, false)
+	return d.queryVerifiedTransferPresence(ctx, mtype, tmdbID)
 }
 
 func (d *DB) queryVerifiedTransferPresence(
 	ctx context.Context,
 	mtype domain.MediaType,
 	tmdbID int,
-	includeCloud bool,
 ) (MediaServerPresenceResult, error) {
 	out := MediaServerPresenceResult{SeasonEpisodes: make(map[int][]int)}
 	if d == nil || tmdbID <= 0 {
@@ -457,19 +456,14 @@ func (d *DB) queryVerifiedTransferPresence(
 	for _, r := range scanned {
 		stor := strings.ToLower(strings.TrimSpace(r.destStorage))
 		isLocal := stor == "" || stor == "local" || stor == "本地"
-		if isLocal {
-			cleanDest := strings.TrimSpace(r.destPath)
-			if cleanDest == "" {
-				continue
-			}
-			// 实时媒体服在线（!includeCloud）时跳过本地 .strm 占位文件，避免已从云盘/Emby 删片的孤立 .strm 复活旧进度
-			if !includeCloud && strings.HasSuffix(strings.ToLower(cleanDest), ".strm") {
-				continue
-			}
-			if _, statErr := os.Stat(cleanDest); statErr != nil {
-				continue
-			}
-		} else if !includeCloud {
+		if !isLocal {
+			continue
+		}
+		cleanDest := strings.TrimSpace(r.destPath)
+		if cleanDest == "" {
+			continue
+		}
+		if _, statErr := os.Stat(cleanDest); statErr != nil {
 			continue
 		}
 		if mtype == domain.MediaTypeMovie {

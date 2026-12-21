@@ -738,8 +738,6 @@ func decodeCompatFileItems(raw json.RawMessage) []FileItem {
 			Basename:  decodeFlexString(obj["basename"]),
 			Extension: decodeFlexString(obj["extension"]),
 			Size:      sz,
-			FileID:    decodeFlexString(obj["fileid"]),
-			PickCode:  decodeFlexString(obj["pickcode"]),
 		})
 	}
 	return out

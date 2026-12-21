@@ -59,27 +59,27 @@ type AuthSiteSpec struct {
 
 // SiteDefinition 描述单个站点的完整声明式索引定义。
 type SiteDefinition struct {
-	ID           string                 `json:"id"`
-	Name         string                 `json:"name"`
-	Domain       string                 `json:"domain"`
-	URL          string                 `json:"url"`
-	Public       bool                   `json:"public"`
-	Parser       string                 `json:"parser,omitempty"`
-	Schema       string                 `json:"schema,omitempty"`
-	Language     string                 `json:"language,omitempty"`
-	Encoding     string                 `json:"encoding,omitempty"`
-	Template     string                 `json:"template,omitempty"`
-	APIURL       string                 `json:"api_url,omitempty"`
-	RSSSearchURL string                 `json:"rss_search_url,omitempty"`
-	AliasOf      string                 `json:"alias_of,omitempty"`
-	ResultNum    int                    `json:"result_num,omitempty"`
-	Search       *SearchConfig          `json:"search,omitempty"`
-	Batch        *BatchConfig           `json:"batch,omitempty"`
-	Browse       *BrowseConfig          `json:"browse,omitempty"`
-	Category     *CategoryConfig        `json:"category,omitempty"`
-	Torrents     *TorrentsConfig        `json:"torrents,omitempty"`
-	Subtitles    any                    `json:"subtitles,omitempty"`
-	Extra        map[string]any         `json:"extra,omitempty"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Domain       string          `json:"domain"`
+	URL          string          `json:"url"`
+	Public       bool            `json:"public"`
+	Parser       string          `json:"parser,omitempty"`
+	Schema       string          `json:"schema,omitempty"`
+	Language     string          `json:"language,omitempty"`
+	Encoding     string          `json:"encoding,omitempty"`
+	Template     string          `json:"template,omitempty"`
+	APIURL       string          `json:"api_url,omitempty"`
+	RSSSearchURL string          `json:"rss_search_url,omitempty"`
+	AliasOf      string          `json:"alias_of,omitempty"`
+	ResultNum    int             `json:"result_num,omitempty"`
+	Search       *SearchConfig   `json:"search,omitempty"`
+	Batch        *BatchConfig    `json:"batch,omitempty"`
+	Browse       *BrowseConfig   `json:"browse,omitempty"`
+	Category     *CategoryConfig `json:"category,omitempty"`
+	Torrents     *TorrentsConfig `json:"torrents,omitempty"`
+	Subtitles    any             `json:"subtitles,omitempty"`
+	Extra        map[string]any  `json:"extra,omitempty"`
 }
 
 // SearchPath 描述站点搜索路径与请求方法。
@@ -97,18 +97,18 @@ type BatchConfig struct {
 
 // SearchConfig 描述声明式站点搜索 URL 与查询参数模板。
 type SearchConfig struct {
-	Paths       []SearchPath   `json:"paths,omitempty"`
-	Params      map[string]any `json:"params,omitempty"`
-	Batch       *BatchConfig   `json:"batch,omitempty"`
-	IMDBFormat  string         `json:"imdbid_format,omitempty"`
+	Paths      []SearchPath   `json:"paths,omitempty"`
+	Params     map[string]any `json:"params,omitempty"`
+	Batch      *BatchConfig   `json:"batch,omitempty"`
+	IMDBFormat string         `json:"imdbid_format,omitempty"`
 }
 
 // BrowseConfig 描述无关键字浏览模式配置。
 type BrowseConfig struct {
-	Path   string                  `json:"path,omitempty"`
-	Start  int                     `json:"start,omitempty"`
-	List   *ListSelectorConfig     `json:"list,omitempty"`
-	Fields map[string]FieldConfig  `json:"fields,omitempty"`
+	Path   string                 `json:"path,omitempty"`
+	Start  int                    `json:"start,omitempty"`
+	List   *ListSelectorConfig    `json:"list,omitempty"`
+	Fields map[string]FieldConfig `json:"fields,omitempty"`
 }
 
 // CategoryEntry 描述站点单个分类 ID 映射。
@@ -232,9 +232,9 @@ type ResolvedSite struct {
 const hotOverlayStatInterval = 2 * time.Second
 
 type catalogLookupIndex struct {
-	byDomain    map[string]SiteDefinition
-	byURLHost   map[string][]string
-	groupHosts  map[string][]string
+	byDomain   map[string]SiteDefinition
+	byURLHost  map[string][]string
+	groupHosts map[string][]string
 }
 
 // BundleRegistry 管理内嵌站点包与 <CONFIG_DIR>/sites/neo.sites.json 校验热更新。

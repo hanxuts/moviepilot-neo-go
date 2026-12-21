@@ -21,8 +21,8 @@ type batch3CountingDownloader struct {
 	taggedHashes  map[string][]string
 }
 
-func (d *batch3CountingDownloader) Name() string                      { return "counting-dl" }
-func (d *batch3CountingDownloader) Type() string                      { return downloader.TypeQBittorrent }
+func (d *batch3CountingDownloader) Name() string                         { return "counting-dl" }
+func (d *batch3CountingDownloader) Type() string                         { return downloader.TypeQBittorrent }
 func (d *batch3CountingDownloader) Ping(context.Context) (string, error) { return "v5.3.0", nil }
 func (d *batch3CountingDownloader) ListTorrents(_ context.Context, filter downloader.ListFilter) ([]downloader.TorrentItem, error) {
 	d.listCalls.Add(1)

@@ -112,10 +112,10 @@ func isAnyVideoExt(ext string) bool {
 	return IsSupportedLocalVideoExt(low) || extraMediaVideoExts[low]
 }
 
-// isPrimaryMediaExt 判断扩展名是否属于媒体库主文件（本地视频或 .strm）。
+// isPrimaryMediaExt 判断扩展名是否属于媒体库主文件（本地视频）。
 func isPrimaryMediaExt(ext string) bool {
 	low := strings.ToLower(strings.TrimSpace(ext))
-	return low == ".strm" || isAnyVideoExt(low)
+	return isAnyVideoExt(low)
 }
 
 // isSystemJunkFileName 判断文件名是否属于常见操作系统隐藏垃圾文件。
@@ -131,7 +131,7 @@ func isSystemJunkFileName(name string) bool {
 	}
 }
 
-// FindSiblingMediaSidecars 扫描与单个主媒体文件（本地视频或 .strm）同目录、严格同 stem 的伴生文件。
+// FindSiblingMediaSidecars 扫描与单个主媒体文件（本地视频）同目录、严格同 stem 的伴生文件。
 // 始终包含点分隔的字幕与外挂音轨（支持任意多语言/双语后缀如 .zh-cn.ass、.chs&eng.srt 及 .mka）；
 // 当 includeScrapeAssets 为 true 时，额外包含刮削与探测伴生文件（.nfo、-thumb.*、-poster.*、-fanart.*、
 // -backdrop.*、-clearlogo.*、-landscape.*、-disc.*、-banner.*、-mediainfo.json、-*.bif、.tbn 等）。
@@ -141,7 +141,7 @@ func FindSiblingMediaSidecars(primaryPath string, includeScrapeAssets bool) []st
 }
 
 // FindSiblingScrapeAssets 仅扫描同目录、严格同 stem 的刮削与探测伴生文件（不含外挂字幕与音轨）。
-// 适用于 Emby auto_strm 等要求保护外挂字幕但清理单集刮削残留的场景。
+// 适用于要求保护外挂字幕但清理单集刮削残留的场景。
 func FindSiblingScrapeAssets(primaryPath string) []string {
 	return findSiblingMediaSidecarsWithExtra(primaryPath, false, true)
 }
@@ -177,7 +177,7 @@ func findSiblingMediaSidecarsWithExtra(
 		return nil
 	}
 
-	// 收集同目录其他存活主文件（视频 / .strm）的 stem，防止当前 stem 是更长主文件名的前缀时误删对方伴生
+	// 收集同目录其他存活主文件的 stem，防止当前 stem 是更长主文件名的前缀时误删对方伴生
 	var otherPrimaryStems []string
 	seenOther := make(map[string]struct{}, 4)
 	addOtherStem := func(st string) {
@@ -324,7 +324,7 @@ func matchesSidecarForStem(fileName, stem string, includeSubtitles, includeScrap
 }
 
 // isOrphanLibraryAssetFile 判断文件名是否属于媒体库零存活正片时可清理的孤立元数据/系统垃圾白名单。
-// 注意：不包含外挂字幕（.ass/.srt 等），以避免误伤 auto_strm 保护字幕或用户独立字幕文件。
+// 注意：不包含外挂字幕（.ass/.srt 等），以避免误伤用户独立字幕文件。
 func isOrphanLibraryAssetFile(name string) bool {
 	if isSystemJunkFileName(name) {
 		return true
@@ -371,8 +371,8 @@ func sanitizeAllowedCleanupRoots(roots []string) []string {
 	return out
 }
 
-// defaultProtectedLibraryTypeDirs 与 PR #185（internal/strm/writer.go、routes_transfer_download.go）保持一致，
-// 定义媒体库/STRM 根下严禁在空目录回收时被连带删除的共享一级类型目录名。
+// defaultProtectedLibraryTypeDirs 与 routes_transfer_download.go 保持一致，
+// 定义媒体库根下严禁在空目录回收时被连带删除的共享一级类型目录名。
 var defaultProtectedLibraryTypeDirs = []string{
 	"电影",
 	"电视剧",
@@ -423,16 +423,16 @@ func isSeasonDirSegment(seg string) bool {
 		low == "specials" || low == "sps"
 }
 
-// collectEffectiveLocalCleanupRoots 汇总默认本地库根、投影根与非云盘自定义 DestRoot 作为受控本地清理根集合。
-func collectEffectiveLocalCleanupRoots(defaultLocalRoot, projLocalRoot, destStorage, destRoot string) []string {
+// collectEffectiveLocalCleanupRoots 汇总默认本地库根、投影根与自定义 DestRoot 作为受控本地清理根集合。
+func collectEffectiveLocalCleanupRoots(defaultLocalRoot, projLocalRoot, _ string, destRoot string) []string {
 	candidates := []string{defaultLocalRoot, projLocalRoot}
-	if !isCloudStorageName(destStorage) && strings.TrimSpace(destRoot) != "" {
+	if strings.TrimSpace(destRoot) != "" {
 		candidates = append(candidates, destRoot)
 	}
 	return sanitizeAllowedCleanupRoots(candidates)
 }
 
-// expandProtectedLibraryCleanupRoots 在基础媒体库/STRM 根目录之上，补充受保护的一级类型目录、
+// expandProtectedLibraryCleanupRoots 在基础媒体库根目录之上，补充受保护的一级类型目录、
 // 标准二级分类目录与来自媒体元数据/路径结构的自定义二级分类目录边界，防止洗版替旧或空目录回收误删共享分类目录。
 func expandProtectedLibraryCleanupRoots(baseRoots []string, targetPaths []string, extraCategories []string) []string {
 	cleanBase := sanitizeAllowedCleanupRoots(baseRoots)
@@ -571,7 +571,7 @@ func isStrictlyUnderAnyCleanupRoot(dir string, allowedRoots []string) (string, b
 // CleanupOrphanLibraryParents 在媒体库侧删除正片/原盘后，沿父目录链向上安全回收孤立刮削元数据与空目录。
 // Fail-Closed 安全边界：
 // 1. 严格校验每一层目录位于 allowedRoots 真子目录内，绝不触碰根目录本身、敏感路径或符号链接；
-// 2. 递归扫描整棵子树：只要仍存在任意 1 个正片视频、.strm 或 BDMV/VIDEO_TS 原盘，立即终止并保留共享元数据；
+// 2. 递归扫描整棵子树：只要仍存在任意 1 个正片视频或 BDMV/VIDEO_TS 原盘，立即终止并保留共享元数据；
 // 3. 仅当整棵子树零存活正片且全部剩余文件均命中孤立元数据/系统垃圾白名单时，才逐个清理并回收空目录；
 // 4. 遇到任意不在白名单内的未知文件（如 .zip/.pdf/.flac），立即 Fail-Closed 停止不删。
 // 返回从深到浅已成功移除的目录列表。
@@ -699,9 +699,6 @@ func isHarmlessSourceFile(relSlash, baseName string) (bool, bool) {
 		return true, false
 	}
 	ext := strings.ToLower(filepath.Ext(baseName))
-	if ext == ".strm" {
-		return false, false
-	}
 	if isAnyVideoExt(ext) {
 		// 仅允许被权威规则明确判定为噪音的视频（Sample/Trailer/Menu/NCOP/NCED/DVD 菜单 VOB），正片与原盘流绝不放行
 		return IsIgnorableTorrentRemnantFile(relSlash), false

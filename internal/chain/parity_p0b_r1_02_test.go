@@ -157,7 +157,6 @@ func TestParityP0B_R1_02_SingleVersionActiveSearchUsesSubscribeAndBestVersionSce
 		Recognizer:  rec,
 		Filter:      fEng,
 		Dispatcher:  disp,
-		StrmStore:   database,
 	})
 
 	subID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
@@ -222,77 +221,5 @@ func TestParityP0B_R1_02_SingleVersionActiveSearchUsesSubscribeAndBestVersionSce
 	}
 	if roundB.SelectedCount != 1 || len(disp.calls) != 1 {
 		t.Fatalf("Case B CustomWords 重解析后应命中 Sub_1080P 并选中 1 条，实际 selected=%d cands=%+v", roundB.SelectedCount, roundB.Candidates)
-	}
-
-	// 6. Case C：单版本洗版订阅（BestVersion=true）主动搜索 + 本地 MediaInfo 基线同走 best_version 场景
-	//    本地已有 1080p（落在 Best_1080P，TierIndex=1），搜索返回 2160p REMUX（落在 Best_4K_REMUX，TierIndex=0）
-	//    与 2160p WEB-DL（search 场景放行但 best_version 场景无此档位应淘汰）
-	currentXML = `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel>
-  <item>
-    <title>Nova.Chronicle.S01E01.2160p.WEB-DL.H265-GRP</title>
-    <guid>urn:mock:best-webdl</guid>
-    <link>https://mock.example.com/dl/best-webdl.torrent</link>
-    <enclosure url="magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd" length="6000000000" type="application/x-bittorrent"/>
-  </item>
-  <item>
-    <title>Nova.Chronicle.S01E01.2160p.BluRay.REMUX.HEVC-GRP</title>
-    <guid>urn:mock:best-remux</guid>
-    <description>简繁中字</description>
-    <link>https://mock.example.com/dl/best-remux.torrent</link>
-    <enclosure url="magnet:?xt=urn:btih:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" length="18000000000" type="application/x-bittorrent"/>
-  </item>
-</channel></rss>`
-
-	relE1 := "TV/Nova Chronicle (2026)/Season 01/Nova Chronicle - S01E01 - 1080p.mkv"
-	if err := database.UpsertStrmMediaInfo(ctx, &domain.StrmMediaInfo{
-		StorageSlug:  "local",
-		MediaKey:     relE1,
-		MediaRelPath: relE1,
-		ProbeStatus:  "ready",
-		FileSize:     1500000000,
-		Streams: []domain.MediaStream{
-			{Type: "video", Width: 1920, Height: 1080, Codec: "hevc"},
-		},
-	}); err != nil {
-		t.Fatalf("写入本地 MediaInfo 基线失败: %v", err)
-	}
-
-	disp.calls = nil
-	subBestID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
-		Name:              "Nova Chronicle",
-		Year:              "2026",
-		Type:              domain.MediaTypeTV,
-		TMDBID:            701003,
-		Season:            1,
-		TotalEpisode:      1,
-		StartEpisode:      1,
-		Sites:             []int64{101},
-		BestVersion:       true,
-		CompletedEpisodes: []int{1},
-		ExistingRelPaths:  map[int]string{1: relE1},
-		SkipLibraryCheck:  true,
-	}, false, false)
-	if err != nil {
-		t.Fatalf("AddSubscribe(BestVersion) 失败: %v", err)
-	}
-
-	roundC, err := sc.ExecuteSubscribeSearch(ctx, subBestID, "force", nil)
-	if err != nil {
-		t.Fatalf("Case C 洗版主动搜索失败: %v", err)
-	}
-	if roundC.SelectedCount != 1 || len(disp.calls) != 1 || !strings.Contains(disp.calls[0].Title, "REMUX") {
-		t.Fatalf("Case C 应按 best_version 场景拦截 2160p WEB-DL 并选中 2160p REMUX 洗版升级，实际 selected=%d dispatched=%v cands=%+v",
-			roundC.SelectedCount, disp.calls, roundC.Candidates)
-	}
-	var remuxRec *CandidateDecisionRecord
-	for i := range roundC.Candidates {
-		if strings.Contains(roundC.Candidates[i].Title, "REMUX") {
-			remuxRec = &roundC.Candidates[i]
-			break
-		}
-	}
-	if remuxRec == nil || remuxRec.TierName != "Best_4K_REMUX" || remuxRec.ExistingScore <= 0 {
-		t.Fatalf("Case C 洗版决策账单应走 Best_4K_REMUX 且读取真实本地 1080p 基线分，实际=%+v", remuxRec)
 	}
 }

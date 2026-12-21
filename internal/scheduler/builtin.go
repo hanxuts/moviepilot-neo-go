@@ -7,22 +7,20 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
 
-// 14 项内置核心定时任务唯一 ID 常量。
+// 12 项内置核心定时任务唯一 ID 常量。
 const (
-	JobCookieCloud          = "cookiecloud"
-	JobNewSubscribeSearch   = "new_subscribe_search"
-	JobSubscribeTMDB        = "subscribe_tmdb"
-	JobWordsSync            = "words_sync"
-	JobSubscribeSearch      = "subscribe_search"
-	JobSubscribeRefresh     = "subscribe_refresh"
-	JobTransfer             = "transfer"
-	JobDirectoryMonitor     = "directory_monitor"
-	JobDataCleanup          = "data_cleanup"
-	JobUserAuth             = "user_auth"
-	JobSiteDataRefresh      = "sitedata_refresh"
-	JobSiteMessageCheck     = "site_message_check"
-	JobStrmAuditAndLifeSync = "strm_audit_and_life_event"
-	JobCloud115OfflineSync  = "cloud115_offline_sync"
+	JobCookieCloud        = "cookiecloud"
+	JobNewSubscribeSearch = "new_subscribe_search"
+	JobSubscribeTMDB      = "subscribe_tmdb"
+	JobWordsSync          = "words_sync"
+	JobSubscribeSearch    = "subscribe_search"
+	JobSubscribeRefresh   = "subscribe_refresh"
+	JobTransfer           = "transfer"
+	JobDirectoryMonitor   = "directory_monitor"
+	JobDataCleanup        = "data_cleanup"
+	JobUserAuth           = "user_auth"
+	JobSiteDataRefresh    = "sitedata_refresh"
+	JobSiteMessageCheck   = "site_message_check"
 )
 
 // BuiltinJobSpec 描述一项内置核心定时任务的默认规格。
@@ -38,7 +36,7 @@ type BuiltinJobSpec struct {
 	CoalesceTriggers bool
 }
 
-// BuiltinJobSpecs 返回全部 14 项内置核心定时任务的默认定义列表。
+// BuiltinJobSpecs 返回全部 12 项内置核心定时任务的默认定义列表。
 func BuiltinJobSpecs() []BuiltinJobSpec {
 	return []BuiltinJobSpec{
 		{
@@ -129,22 +127,6 @@ func BuiltinJobSpecs() []BuiltinJobSpec {
 			LogScope:        domain.ScopeSearch,
 			DefaultInterval: 30 * time.Minute,
 			InitialDelay:    3 * time.Minute,
-		},
-		{
-			ID:              JobStrmAuditAndLifeSync,
-			Name:            "STRM审计与云盘增量同步",
-			Provider:        "[系统]",
-			LogScope:        domain.ScopeCloud115,
-			DefaultInterval: 15 * time.Minute,
-			DefaultTimeout:  6 * time.Hour,
-		},
-		{
-			ID:               JobCloud115OfflineSync,
-			Name:             "115 离线进度与整理巡检",
-			Provider:         "[系统]",
-			LogScope:         domain.ScopeCloud115,
-			DefaultInterval:  2 * time.Minute,
-			CoalesceTriggers: true,
 		},
 	}
 }

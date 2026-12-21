@@ -119,7 +119,7 @@ func TestWorkflowTransferGateway_RecursivelyExpandsLocalDirAndBlocksUnexpandedCl
 		Type:    "dir",
 		Path:    "/MediaVault/电视剧/日番/JOJO的奇妙冒险 (2012) {tmdbid=45790}",
 	})
-	if err == nil || !strings.Contains(err.Error(), "已阻止按单文件整理") {
-		t.Fatalf("云端目录无法展开时必须阻断，实际 err=%v", err)
+	if err == nil {
+		t.Fatalf("不支持的存储目录无法展开时必须阻断，实际 err=nil")
 	}
 }

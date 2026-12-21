@@ -96,13 +96,13 @@ func (d *stubDownloaderDriver) Reannounce(_ context.Context, _ []string) error {
 
 // offlineMetadataGateway 供测试阻断外网请求并可控返回媒体元数据。
 type offlineMetadataGateway struct {
-	mu                  sync.Mutex
-	byTitle             map[string]*domain.MediaInfo
-	byTMDB              map[int]*domain.MediaInfo
-	failDetailOnceTMDB  map[int]int
+	mu                   sync.Mutex
+	byTitle              map[string]*domain.MediaInfo
+	byTMDB               map[int]*domain.MediaInfo
+	failDetailOnceTMDB   map[int]int
 	failDetailAlwaysTMDB map[int]bool
-	detailCalls         int
-	recogCalls          int
+	detailCalls          int
+	recogCalls           int
 }
 
 func (g *offlineMetadataGateway) SearchMedia(_ context.Context, _ string, _ domain.MediaType, _ int) ([]domain.MediaInfo, error) {
@@ -1909,8 +1909,8 @@ func TestResolveDirectoryRuleForSourceLongestPrefixWins(t *testing.T) {
 	})
 
 	subRule := resolveDirectoryRuleForSource(ctx, database, "/Users/nest/Downloads/MoviePIlot/Raw/e2e_sub/Hair.Love.2019.mkv", "/fallback")
-	if subRule.DestStorage != "u115" || subRule.DestRoot != "/media/Test/sub_e2e" || subRule.Mode != chain.TransferModeLocalUpload115 {
-		t.Fatalf("子目录应按最长前缀优先命中 E2E-Sub-115，实际=%+v", subRule)
+	if subRule.DestStorage != "local" || subRule.DestRoot != "/media/Test/sub_e2e" || subRule.Mode != chain.TransferModeLocalCopy {
+		t.Fatalf("子目录应按最长前缀优先命中本地目标规则，实际=%+v", subRule)
 	}
 
 	parentRule := resolveDirectoryRuleForSource(ctx, database, "/Users/nest/Downloads/MoviePIlot/Raw/Other/Movie.mkv", "/fallback")
@@ -2180,5 +2180,3 @@ func TestParseMediaServerPathMappingsEdgeCases(t *testing.T) {
 		t.Fatalf("=> / -> 映射解析异常: got=%+v", gotStr)
 	}
 }
-
-

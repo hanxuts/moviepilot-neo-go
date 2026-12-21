@@ -622,7 +622,7 @@ func (m *SiteAuthManager) ReverifyWithOptions(ctx context.Context, opts Reverify
 					if l := m.getLogger(); l != nil {
 						l.DebugContext(ctx, fmt.Sprintf("站点认证宽限恢复处于退避期[%s]，暂缓后台实网复验", site),
 							"site", site, "diag_code", string(diag), "auth_level", curLevel,
-							"in_grace_mode", true, "retry_after_sec", int64((graceBackoff-sinceAttempt).Seconds()))
+							"in_grace_mode", true, "retry_after_sec", int64((graceBackoff - sinceAttempt).Seconds()))
 					}
 					return AuthResult{
 						Success:    true,

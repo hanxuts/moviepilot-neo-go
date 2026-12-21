@@ -341,7 +341,7 @@ type EpisodeLeaseKey struct {
 	Variant     string // "" 表示正片；"Pure"/"Plus"/"Special" 等表示衍生内容
 }
 
-// InFlightEpisodeLease 表示某集在下载器或 115 离线中的在途占坑租约。
+// InFlightEpisodeLease 表示某集在下载器中的在途占坑租约。
 type InFlightEpisodeLease struct {
 	Key             EpisodeLeaseKey `json:"key"`
 	TMDBID          int             `json:"tmdb_id,omitempty"`
@@ -447,7 +447,7 @@ type SubscribeRepository interface {
 	IsDownloadBlacklisted(ctx context.Context, fingerprint string, now time.Time) (bool, error)
 }
 
-// SubscribeDownloadDispatcher 抽象推送下载（qB/TR/rTorrent/115离线）与取消在途任务接口。
+// SubscribeDownloadDispatcher 抽象推送下载（qB/TR/rTorrent）与取消在途任务接口。
 type SubscribeDownloadDispatcher interface {
 	DispatchDownload(ctx context.Context, sub *SubscribeRecord, tor domain.TorrentInfo, versionID string) (downloadHash string, err error)
 	CancelDownload(ctx context.Context, downloader, downloadHash string, deleteFiles bool) error
@@ -489,7 +489,7 @@ func IsFreshLibraryCheck(ctx context.Context) bool {
 }
 
 // SubscribeTransferPresenceFetcher 供手动重算进度在无锁态补充校验整理历史存在状态。
-// 当 basePresence.LiveQueried 为 true 时，调用方仅应补充磁盘物理存在的本地文件，避免已删云盘记录被历史复活。
+// 当 basePresence.LiveQueried 为 true 时，调用方仅应补充磁盘物理存在的本地文件，避免已删记录被历史复活。
 type SubscribeTransferPresenceFetcher func(ctx context.Context, sub *SubscribeRecord, basePresence LibraryPresence) (LibraryPresence, bool)
 
 // SubscribeChainDeps 汇总订阅闭环全部注入依赖。
@@ -501,7 +501,6 @@ type SubscribeChainDeps struct {
 	LibraryChecker         LibraryChecker
 	Recognizer             domain.MediaRecognizer
 	Filter                 domain.TorrentFilter
-	StrmStore              domain.StrmMetaStore
 	PluginHooks            domain.PluginHookInvoker
 	EpisodeRemapHook       domain.EpisodeRemapHookInvoker
 	MediaCorrectionHooks   domain.MediaCorrectionHookInvoker
@@ -1051,16 +1050,8 @@ func (c *SubscribeChain) BindEvents(bus domain.EventBus) func() {
 	handleIngest := func(ctx context.Context, ev domain.Event) {
 		switch p := ev.Payload.(type) {
 		case TransferCompleteEventPayload:
-			// TransferChain 对云盘整理会连续发布 EventTransferComplete 与 EventCloudUploaded（同载荷），
-			// 跳过 EventCloudUploaded 上的重复结构体载荷，避免每次上云执行两遍 HandleIngestEvent。
-			if ev.Type == domain.EventCloudUploaded {
-				return
-			}
 			_ = c.HandleIngestEvent(ctx, p)
 		case *TransferCompleteEventPayload:
-			if ev.Type == domain.EventCloudUploaded {
-				return
-			}
 			if p != nil {
 				_ = c.HandleIngestEvent(ctx, *p)
 			}
@@ -1075,14 +1066,7 @@ func (c *SubscribeChain) BindEvents(bus domain.EventBus) func() {
 			_ = c.HandleIngestEvent(ctx, payload)
 		}
 	}
-	for _, evType := range []domain.EventType{
-		domain.EventTransferComplete,
-		domain.EventCloudUploaded,
-		domain.EventCloudLifeEvent,
-		domain.EventStrmUpdated,
-	} {
-		unsubs = append(unsubs, bus.Subscribe(evType, handleIngest))
-	}
+	unsubs = append(unsubs, bus.Subscribe(domain.EventTransferComplete, handleIngest))
 	unsubs = append(unsubs, bus.Subscribe(domain.EventTransferFailed, func(ctx context.Context, ev domain.Event) {
 		switch p := ev.Payload.(type) {
 		case TransferFailedEventPayload:
@@ -1185,7 +1169,7 @@ func decodeIngestMapPayload(m map[string]any) (TransferCompleteEventPayload, err
 			if ok {
 				normalized[k] = f
 			}
-		case "cloud_uploaded", "skipped":
+		case "skipped":
 			b, ok, err := coerceIngestBool(k, v)
 			if err != nil {
 				return TransferCompleteEventPayload{}, err
@@ -1217,7 +1201,7 @@ func decodeIngestMapPayload(m map[string]any) (TransferCompleteEventPayload, err
 			if ok && strings.TrimSpace(s) != "" {
 				normalized[k] = string(domain.NormalizeMediaType(s))
 			}
-		case "title", "category", "version_id", "content_variant", "download_hash", "media_rel_path", "cloud_path", "strm_path", "resource_term", "image":
+		case "title", "category", "version_id", "content_variant", "download_hash", "media_rel_path", "resource_term", "image":
 			s, ok, err := coerceIngestString(k, v)
 			if err != nil {
 				return TransferCompleteEventPayload{}, err
@@ -1523,7 +1507,7 @@ func (c *SubscribeChain) BuildSubscribeFormPreset(ctx context.Context, media *do
 
 func stripStoragePrefixForChainCheck(raw string) string {
 	s := strings.TrimSpace(raw)
-	for _, pref := range []string{"local:", "u115:", "115:", "u139:", "139:"} {
+	for _, pref := range []string{"local:"} {
 		if len(s) >= len(pref) && strings.EqualFold(s[:len(pref)], pref) {
 			return strings.TrimSpace(s[len(pref):])
 		}
@@ -2923,8 +2907,7 @@ func RandomScheduleSearchDelay(minDelay, maxDelay time.Duration) time.Duration {
 	return minDelay + time.Duration(rand.Int64N(int64(span)+1))
 }
 
-// EvaluateExistingMediaBaseline 升级 1：读取 strm_mediainfo_cache + 外挂字幕检测，
-// 依据真实已入库文件流特征计算 ExistingRealEncodedPriority 与 ExistingRealScore，告别盲人洗版。
+// EvaluateExistingMediaBaseline 返回订阅已记录的洗版优先级基线。
 func (c *SubscribeChain) EvaluateExistingMediaBaseline(
 	ctx context.Context,
 	sub *SubscribeRecord,
@@ -2934,7 +2917,7 @@ func (c *SubscribeChain) EvaluateExistingMediaBaseline(
 	return c.EvaluateExistingMediaBaselineForVersion(ctx, sub, "", profileName, episode)
 }
 
-// EvaluateExistingMediaBaselineForVersion 支持多版本独立路径与独立优先级基线的真实 MediaInfo 评估。
+// EvaluateExistingMediaBaselineForVersion 支持多版本独立优先级基线评估。
 func (c *SubscribeChain) EvaluateExistingMediaBaselineForVersion(
 	ctx context.Context,
 	sub *SubscribeRecord,
@@ -2949,8 +2932,7 @@ func (c *SubscribeChain) EvaluateExistingMediaBaselineForVersion(
 	return enc, 0, false
 }
 
-// evaluateExistingMediaBaselineDetailForVersion 返回完整真实决策（含组合 TierCount 与 TierIndex），
-// 供洗版比较与封顶归档判定精准校验跨规则组档位空间。
+// evaluateExistingMediaBaselineDetailForVersion 返回已记录的洗版优先级基线。
 func (c *SubscribeChain) evaluateExistingMediaBaselineDetailForVersion(
 	ctx context.Context,
 	sub *SubscribeRecord,
@@ -2963,7 +2945,6 @@ func (c *SubscribeChain) evaluateExistingMediaBaselineDetailForVersion(
 	}
 	epKey := strconv.Itoa(episode)
 	fallback := 0
-	relPath := ""
 
 	useVersionScoped := versionID != "" && len(sub.VersionRules) > 0
 	if useVersionScoped && sub.VersionProgress != nil {
@@ -2976,9 +2957,6 @@ func (c *SubscribeChain) evaluateExistingMediaBaselineDetailForVersion(
 			if fallback == 0 && (episode == 0 || len(vp.EpisodePriority) == 0) {
 				fallback = vp.CurrentPriority
 			}
-			if vp.ExistingRelPaths != nil {
-				relPath = strings.TrimSpace(vp.ExistingRelPaths[episode])
-			}
 		}
 	} else {
 		if sub.EpisodePriority != nil {
@@ -2989,60 +2967,8 @@ func (c *SubscribeChain) evaluateExistingMediaBaselineDetailForVersion(
 		if fallback == 0 && (episode == 0 || len(sub.EpisodePriority) == 0) {
 			fallback = sub.CurrentPriority
 		}
-		if sub.ExistingRelPaths != nil {
-			relPath = strings.TrimSpace(sub.ExistingRelPaths[episode])
-		}
 	}
-
-	if c.deps.StrmStore == nil || c.deps.Filter == nil || relPath == "" {
-		return fallback, nil, false
-	}
-
-	mi, err := c.deps.StrmStore.GetStrmMediaInfoByRelPath(ctx, relPath)
-	if err != nil || mi == nil || mi.ProbeStatus != "ready" {
-		return fallback, nil, false
-	}
-
-	// 将真实 MediaInfo 流 + 外挂字幕状态转换为标准 ParsedMedia，直接交给同一套 L1-L3 引擎精准打分
-	realParsed := synthesizeParsedFromRealMediaInfo(mi, relPath)
-	if c.deps.SubChecker != nil {
-		hasCN, hasEff := c.deps.SubChecker(ctx, relPath)
-		if hasCN {
-			realParsed.SubtitleTags = appendUniqueStr(realParsed.SubtitleTags, "中字")
-			realParsed.Negated.NoChineseSub = false
-		}
-		if hasEff {
-			realParsed.SubtitleTags = appendUniqueStr(realParsed.SubtitleTags, "特效字幕")
-			realParsed.Negated.NoEffectSub = false
-		}
-	}
-
-	syntheticTor := &domain.TorrentInfo{
-		Title:                relPath,
-		Description:          buildSyntheticMediaInfoDescription(realParsed),
-		Size:                 mi.FileSize,
-		Seeders:              9999,
-		DownloadVolumeFactor: 0,
-		HitAndRun:            false,
-	}
-	effSub, useBestScene := resolveEffectiveScopeForVersion(sub, versionID)
-	dec, err := c.evaluateSubFilter(ctx, sub, effSub, profileName, useBestScene, realParsed, syntheticTor)
-	if err != nil {
-		if c.deps.Logger != nil {
-			c.deps.Logger.WarnContext(ctx, "洗版本地基线过滤规则组评估失败（已跳过基线评分）",
-				"sub_id", sub.ID,
-				"sub_name", sub.Name,
-				"version_id", versionID,
-				"profile", profileName,
-				"error", err.Error(),
-			)
-		}
-		return fallback, nil, false
-	}
-	if dec == nil || !dec.Passed {
-		return fallback, nil, false
-	}
-	return dec.EncodedPriority, dec, true
+	return fallback, nil, false
 }
 
 func resolveEffectiveScopeForVersion(sub *SubscribeRecord, versionID string) (*SubscribeRecord, bool) {
@@ -3141,109 +3067,6 @@ func (c *SubscribeChain) evaluateSubFilter(
 		}, parsed, tor)
 	}
 	return c.deps.Filter.Evaluate(ctx, profileName, parsed, tor)
-}
-
-func synthesizeParsedFromRealMediaInfo(mi *domain.StrmMediaInfo, relPath string) *domain.ParsedMedia {
-	pm := &domain.ParsedMedia{
-		IsFile:       true,
-		OrgString:    relPath,
-		DynamicRange: mi.VideoRange,
-		DVProfile:    mi.DVProfile,
-		ResourceType: "WEB-DL",
-	}
-	if strings.Contains(strings.ToUpper(relPath), "REMUX") {
-		pm.ResourceType = "REMUX"
-	} else if strings.Contains(strings.ToUpper(relPath), "BLURAY") || strings.Contains(strings.ToUpper(relPath), "BDRIP") {
-		pm.ResourceType = "BluRay"
-	}
-
-	hasChineseSub := false
-	hasEffectSub := false
-	for _, s := range mi.Streams {
-		switch strings.ToLower(s.Type) {
-		case "video":
-			switch {
-			case s.Height >= 2000 || s.Width >= 3800:
-				pm.ResourcePix = "2160p"
-			case s.Height >= 1000 || s.Width >= 1900:
-				pm.ResourcePix = "1080p"
-			case s.Height >= 700:
-				pm.ResourcePix = "720p"
-			}
-			if pm.VideoEncode == "" && s.Codec != "" {
-				pm.VideoEncode = strings.ToUpper(s.Codec)
-			}
-			if s.DVProfile > 0 && pm.DVProfile == "" {
-				pm.DVProfile = fmt.Sprintf("DVP%d", s.DVProfile)
-				pm.DynamicRange = "DoVi"
-				pm.ResourceEffect = "DV"
-			} else if s.VideoRange != "" && pm.DynamicRange == "" {
-				pm.DynamicRange = s.VideoRange
-				pm.ResourceEffect = s.VideoRange
-			}
-		case "audio":
-			lang := strings.ToLower(s.Language + " " + s.Title + " " + s.DisplayTitle)
-			if strings.Contains(lang, "chi") || strings.Contains(lang, "zho") || strings.Contains(lang, "cmn") || strings.Contains(lang, "国语") || strings.Contains(lang, "mandarin") {
-				pm.AudioTags = appendUniqueStr(pm.AudioTags, "国语")
-			}
-			if strings.Contains(lang, "yue") || strings.Contains(lang, "cantonese") || strings.Contains(lang, "粤语") {
-				pm.AudioTags = appendUniqueStr(pm.AudioTags, "粤语")
-			}
-			if strings.Contains(strings.ToLower(s.Codec+" "+s.Title+" "+s.Profile), "atmos") {
-				pm.AudioTags = appendUniqueStr(pm.AudioTags, "Atmos")
-			}
-			if pm.AudioEncode == "" && s.Codec != "" {
-				pm.AudioEncode = strings.ToUpper(s.Codec)
-			}
-		case "subtitle":
-			lang := strings.ToLower(s.Language + " " + s.Title + " " + s.DisplayTitle)
-			if strings.Contains(lang, "chi") || strings.Contains(lang, "zho") || strings.Contains(lang, "chs") || strings.Contains(lang, "cht") || strings.Contains(lang, "中") {
-				hasChineseSub = true
-				pm.SubtitleTags = appendUniqueStr(pm.SubtitleTags, "中字")
-			}
-			if strings.EqualFold(s.Codec, "ass") || strings.EqualFold(s.Codec, "ssa") || strings.Contains(lang, "特效") {
-				hasEffectSub = true
-				pm.SubtitleTags = appendUniqueStr(pm.SubtitleTags, "特效字幕")
-			}
-		}
-	}
-	if !hasChineseSub {
-		pm.Negated.NoChineseSub = true
-	}
-	if !hasEffectSub {
-		pm.Negated.NoEffectSub = true
-	}
-	return pm
-}
-
-// buildSyntheticMediaInfoDescription 将 ffprobe/外挂字幕合成的真实流特征拼接为标准描述，
-// 确保 L2/L3 引擎与 ClassifyDVProfile 精准识别真实杜比视界 Profile、HDR、音轨与中字/特效字幕特征。
-func buildSyntheticMediaInfoDescription(pm *domain.ParsedMedia) string {
-	if pm == nil {
-		return ""
-	}
-	var parts []string
-	if pm.ResourcePix != "" {
-		parts = append(parts, pm.ResourcePix)
-	}
-	if pm.ResourceType != "" {
-		parts = append(parts, pm.ResourceType)
-	}
-	switch strings.ToUpper(strings.TrimSpace(pm.DVProfile)) {
-	case "DVP8", "8":
-		parts = append(parts, "DV P8 HDR10")
-	case "DVP7", "7":
-		parts = append(parts, "DV P7")
-	case "DVP5", "5":
-		parts = append(parts, "DV P5")
-	default:
-		if pm.DynamicRange != "" {
-			parts = append(parts, pm.DynamicRange)
-		}
-	}
-	parts = append(parts, pm.AudioTags...)
-	parts = append(parts, pm.SubtitleTags...)
-	return strings.Join(parts, " ")
 }
 
 // effectiveVersionPlan 描述单个版本（或单版本模式下的默认版本）在本轮搜索中的生效参数与运行态视图。
@@ -6568,7 +6391,7 @@ func (c *SubscribeChain) expandTotalEpisodeForRSS(ctx context.Context, subID int
 	_ = c.rebaseAndSaveStateOnlyLocked(ctx, sub, initSnap)
 }
 
-// HandleIngestEvent 升级 4 + 升级 3：全通道入库自动回消（本地整理 / 115 离线秒移 / 115 分享转存 / LifeEvent）
+// HandleIngestEvent 升级 4 + 升级 3：本地整理入库自动回消。
 // 支持多版本单版本隔离回消、真实 MediaInfo 重算优先级、完结转洗版待机 (State='H') 以及达到顶档自动归档。
 func (c *SubscribeChain) HandleIngestEvent(ctx context.Context, payload TransferCompleteEventPayload) error {
 	if c.deps.Repo == nil {
@@ -7247,10 +7070,6 @@ func isTransientCancellationFailure(ctx context.Context, reason string) bool {
 		"rate limit",
 		"too many requests",
 		"http 429",
-		"cloudguard",
-		"风控冷却",
-		"触发限流",
-		"访问上限",
 		"获取路径锁失败",
 	} {
 		if strings.Contains(low, marker) {

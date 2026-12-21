@@ -69,9 +69,9 @@ var (
 	reFileMovieTagGrp  = regexp.MustCompile(`(?i)(?:[\s.]*` + dirTrailingTagCore + `)+`)
 	reFileTrailingQual = regexp.MustCompile(`(?i)((?:\s+-\s+(?:\[[^\]]+\]|(?:2160|1080|720|480|4320|1440)[pi]|[248]K)[^\n]*)|(?:\s+\[[^\]]+\](?:-(?:Part|CD|Disc|Disk|DVD)\s*\d+)?)|(?:-(?:Part|CD|Disc|Disk|DVD)\s*\d+))$`)
 
-	reJinjaReplaceCall  = regexp.MustCompile(`\|replace\(\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]\s*\)`)
-	rePongoReplacePair  = regexp.MustCompile(`\|replace:\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]`)
-	reJinjaZfillCall    = regexp.MustCompile(`\(\s*([A-Za-z0-9_]+)\s*\|\s*string\s*\)\.zfill\((\d+)\)`)
+	reJinjaReplaceCall = regexp.MustCompile(`\|replace\(\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]\s*\)`)
+	rePongoReplacePair = regexp.MustCompile(`\|replace:\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]`)
+	reJinjaZfillCall   = regexp.MustCompile(`\(\s*([A-Za-z0-9_]+)\s*\|\s*string\s*\)\.zfill\((\d+)\)`)
 )
 
 type denyAllLoader struct{}

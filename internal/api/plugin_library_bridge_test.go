@@ -235,48 +235,35 @@ func TestPluginLibraryAggregationPagination60PlusWorksAndNoPathLeak(t *testing.T
 	}
 }
 
-func TestPluginLibraryTargetsMultiSeasonVersionsAndStorageTypes(t *testing.T) {
+func TestPluginLibraryTargetsLocalOnly(t *testing.T) {
 	ctx := context.Background()
 	_, database, libAdapter, dirAdapter := openPluginLibraryTestEnv(t, nil)
 
 	localRoot := filepath.Join(t.TempDir(), "local_tv")
-	strmRoot := filepath.Join(t.TempDir(), "strm_tv")
 	localFile := filepath.Join(localRoot, "DemoShow (2024)", "Season 01", "DemoShow.S01E01.1080p.mkv")
-	strmFile := filepath.Join(strmRoot, "DemoShow (2024)", "Season 01", "DemoShow.S01E02.strm")
-	if err := os.MkdirAll(filepath.Dir(localFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(strmFile), 0o755); err != nil {
-		t.Fatal(err)
+	cloudFile := filepath.Join(localRoot, "DemoShow (2024)", "Season 02", "DemoShow.S02E01.mkv")
+	for _, f := range []string{localFile, cloudFile} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(localFile, []byte("LOCAL-MKV-PAYLOAD"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(strmFile, []byte("http://example.invalid/stream/s01e02"), 0o644); err != nil {
+	if err := os.WriteFile(cloudFile, []byte("LOCAL-S02-PAYLOAD"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := database.SetConfig(ctx, "Directories", []map[string]any{
 		{"name": "本地剧集", "storage": "local", "library_storage": "local", "library_path": localRoot, "media_type": "电视剧", "enabled": true},
-		{"name": "云盘剧集", "storage": "u115", "library_storage": "u115", "library_path": "/cloud/tv", "strm_dir": strmRoot, "media_type": "电视剧", "enabled": true},
+		{"name": "旧云盘目录", "storage": "u115", "library_storage": "u115", "library_path": "/cloud/tv", "media_type": "电视剧", "enabled": true},
 	}); err != nil {
 		t.Fatalf("写入 Directories 失败: %v", err)
 	}
 
-	// 同集多版本：S01E01 本地 1080p + S01E01 云盘 2160p
 	insertTransferHistoryRow(t, database, localFile, "local", "电视剧", "多季测试剧", "2024", 99881, "S01", "E01", "/show.jpg", "2026-12-10 10:00:00", 1111, "")
-	tidCloud1 := insertTransferHistoryRow(t, database, "/cloud/tv/DemoShow (2024)/Season 01/DemoShow.S01E01.2160p.mkv", "u115", "电视剧", "多季测试剧", "2024", 99881, "S01", "E01", "/show.jpg", "2026-12-10 11:00:00", 4444, "")
-	if _, err := database.Exec(ctx, `
-		INSERT INTO strm_record (strm_path, media_rel_path, storage_slug, remote_file_id, pick_code, cloud_path, file_size, source, transfer_id, cloud_uploaded)
-		VALUES (?, ?, 'u115', 'fid_s01e01_4k', 'pc_safe_s01e01', ?, 4444, 'organize', ?, 1)
-	`, filepath.Join(strmRoot, "DemoShow (2024)", "Season 01", "DemoShow.S01E01.2160p.strm"), "DemoShow (2024)/Season 01/DemoShow.S01E01.2160p.mkv", "/cloud/tv/DemoShow (2024)/Season 01/DemoShow.S01E01.2160p.mkv", tidCloud1); err != nil {
-		t.Fatalf("写入 strm_record 失败: %v", err)
-	}
-
-	// S01E02 本地 STRM 目标
-	insertTransferHistoryRow(t, database, strmFile, "local", "电视剧", "多季测试剧", "2024", 99881, "S01", "E02", "/show.jpg", "2026-12-10 12:00:00", 64, "pc_safe_s01e02")
-	// S02E01 云盘目标（故意模拟带污染字样 pick_code 被清洗掉）
-	insertTransferHistoryRow(t, database, "/cloud/tv/DemoShow (2024)/Season 02/DemoShow.S02E01.mkv", "u115", "电视剧", "多季测试剧", "2024", 99881, "S02", "E01", "/show.jpg", "2026-12-11 09:00:00", 3333, "https://evil.example/direct?cookie=secret")
+	insertTransferHistoryRow(t, database, filepath.Join(localRoot, "DemoShow (2024)", "Season 02", "DemoShow.S02E01.mkv"), "local", "电视剧", "多季测试剧", "2024", 99881, "S02", "E01", "/show.jpg", "2026-12-10 11:00:00", 2222, "")
+	insertTransferHistoryRow(t, database, "/cloud/tv/DemoShow (2024)/Season 01/DemoShow.S01E01.2160p.mkv", "u115", "电视剧", "多季测试剧", "2024", 99881, "S01", "E01", "/show.jpg", "2026-12-10 12:00:00", 3333, "")
 
 	allowedDirs, err := dirAdapter.ListDirectories(ctx)
 	if err != nil {
@@ -289,84 +276,39 @@ func TestPluginLibraryTargetsMultiSeasonVersionsAndStorageTypes(t *testing.T) {
 		t.Fatalf("剧集聚合结果异常: %+v err=%v", mediaPage, err)
 	}
 	work := mediaPage.Items[0]
-	if work.MediaID != "tmdb:tv:99881" || work.FileCount != 4 || work.SeasonCount != 2 || len(work.Seasons) != 2 || work.Seasons[0] != 1 || work.Seasons[1] != 2 {
+	if work.MediaID != "tmdb:tv:99881" || work.FileCount != 2 || work.SeasonCount != 2 || len(work.Seasons) != 2 || work.Seasons[0] != 1 || work.Seasons[1] != 2 {
 		t.Fatalf("多季聚合统计异常: %+v", work)
 	}
 
-	// 查询第 1 季目标：应含 S01E01 本地版、S01E01 云盘版与 S01E02 STRM 版共 3 项
+	for _, tc := range []struct {
+		season int
+		want   string
+	}{
+		{1, filepath.ToSlash(localFile)},
+		{2, filepath.ToSlash(filepath.Join(localRoot, "DemoShow (2024)", "Season 02", "DemoShow.S02E01.mkv"))},
+	} {
+		s := tc.season
+		page, err := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{
+			MediaID:  work.MediaID,
+			Season:   &s,
+			Page:     1,
+			PageSize: 100,
+		})
+		if err != nil || page.Total != 1 || len(page.Items) != 1 {
+			t.Fatalf("季 %d targets 异常: %+v err=%v", tc.season, page, err)
+		}
+		item := page.Items[0]
+		if item.Storage != "local" || item.Path != tc.want || item.FileID == "" {
+			t.Fatalf("季 %d target 字段异常: %+v", tc.season, item)
+		}
+	}
+
 	s1 := 1
-	s1Page, err := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{
-		MediaID:  work.MediaID,
-		Season:   &s1,
-		Page:     1,
-		PageSize: 100,
-	})
-	if err != nil || s1Page.Total != 3 || len(s1Page.Items) != 3 {
-		t.Fatalf("第 1 季 targets 异常: %+v err=%v", s1Page, err)
-	}
-
-	var sawLocal, sawCloud, sawStrm bool
-	for _, item := range s1Page.Items {
-		if item.FileID == "" {
-			t.Fatalf("目标缺少 FileID: %+v", item)
-		}
-		if item.Storage == "local" && !item.IsSTRM && item.Path == filepath.ToSlash(localFile) {
-			sawLocal = true
-		}
-		if item.Storage == "u115" && !item.IsSTRM && item.PickCode == "pc_safe_s01e01" {
-			sawCloud = true
-		}
-		if item.Storage == "local" && item.IsSTRM && item.Path == filepath.ToSlash(strmFile) {
-			sawStrm = true
-		}
-	}
-	if !sawLocal || !sawCloud || !sawStrm {
-		t.Fatalf("未同时包含本地/云盘/STRM 目标: local=%v cloud=%v strm=%v items=%+v", sawLocal, sawCloud, sawStrm, s1Page.Items)
-	}
-
-	// 查询第 2 季目标：验证污染的 URL/cookie 形态 pick_code 被彻底过滤为空
-	s2 := 2
-	s2Page, err := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{
-		MediaID: work.MediaID,
-		Season:  &s2,
-	})
-	if err != nil || s2Page.Total != 1 || len(s2Page.Items) != 1 {
-		t.Fatalf("第 2 季 targets 异常: %+v err=%v", s2Page, err)
-	}
-	if s2Page.Items[0].PickCode != "" {
-		t.Fatalf("绝不能在 PickCode 中泄露直链或 Cookie: %q", s2Page.Items[0].PickCode)
-	}
-
-	// 分页一致性（每页 2 项）
-	p1, err := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{MediaID: work.MediaID, Page: 1, PageSize: 2})
-	if err != nil || len(p1.Items) != 2 || !p1.HasMore {
-		t.Fatalf("targets 第 1 页异常: %+v err=%v", p1, err)
-	}
-	p2, err := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{MediaID: work.MediaID, Page: 2, PageSize: 2})
-	if err != nil || len(p2.Items) != 2 || p2.HasMore {
-		t.Fatalf("targets 第 2 页异常: %+v err=%v", p2, err)
-	}
-	if p1.Items[0].FileID == p2.Items[0].FileID || p1.Items[1].FileID == p2.Items[0].FileID {
-		t.Fatalf("targets 翻页出现重复项: p1=%+v p2=%+v", p1.Items, p2.Items)
-	}
-
-	// 验证返回的本地目标可直接透传给既有存储读取网关读取真实文件内容
-	storageAdapter := &pluginStorageAdapter{db: database}
-	var localTarget pluginsdk.LibraryTargetItem
-	for _, it := range s1Page.Items {
-		if it.Storage == "local" && !it.IsSTRM {
-			localTarget = it
-			break
-		}
-	}
-	readRes, err := storageAdapter.OpenRead(ctx, pluginhost.StorageReadRequest{
-		Storage:  localTarget.Storage,
-		Path:     localTarget.Path,
-		PickCode: localTarget.PickCode,
-		Mode:     "stream",
-	})
+	s1Page, _ := libAdapter.ListLibraryTargets(ctx, rctx, pluginsdk.LibraryTargetQuery{MediaID: work.MediaID, Season: &s1, Page: 1, PageSize: 100})
+	storageAdapter := &pluginStorageAdapter{}
+	readRes, err := storageAdapter.OpenRead(ctx, pluginhost.StorageReadRequest{Path: s1Page.Items[0].Path})
 	if err != nil || readRes == nil || readRes.Stream == nil {
-		t.Fatalf("使用 targets 字段调用 OpenRead 失败: res=%+v err=%v", readRes, err)
+		t.Fatalf("使用 target 路径调用 OpenRead 失败: res=%+v err=%v", readRes, err)
 	}
 	defer readRes.Stream.Close()
 	gotBytes, err := io.ReadAll(readRes.Stream)
@@ -607,12 +549,6 @@ func TestPluginArtworkResolveAndSandboxSignedProxySecurity(t *testing.T) {
 		name string
 		url  string
 	}{"过期签名", "/api/v1/plugin/artwork?token=" + url.QueryEscape(expiredRawTok)})
-
-	storageStreamTok, _, _ := SignPluginStorageStreamToken(srv.pluginArtworkSecret(), "u115", "pc1", "/a.mkv", "a.mkv", time.Minute)
-	badCases = append(badCases, struct {
-		name string
-		url  string
-	}{"跨用途存储流令牌", "/api/v1/plugin/artwork?token=" + url.QueryEscape(storageStreamTok)})
 
 	for _, tc := range badCases {
 		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
