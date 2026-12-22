@@ -7,6 +7,8 @@ import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { stripHtmlToPlainText } from '@/lib/plainText'
 import type { MediaItem, SubscribeItem } from '@/lib/api/types'
 import { resolveMediaExternalIds } from '@/features/discover/mediaHref'
+import { useAuthStore } from '@/stores/authStore'
+import { extractSubscribeApprovalPending, showSubscribeApprovalNotice } from './SubscribeApprovalNotice'
 
 /**
  * 持久化于 `/api/v1/user/config/SubscribeOpenEditAfterAdd` 的用户偏好键：
@@ -64,8 +66,12 @@ export function clearLocalOpenEditAfterAdd(): void {
   }
 }
 
-/** 读取「添加订阅后自动弹出编辑详情」用户偏好（默认 true）。 */
+/**
+ * 读取「添加订阅后自动弹出编辑详情」用户偏好（超级管理员默认 true；
+ * 普通非超管成员统一跳过编辑弹窗，直接按系统默认规则一键提交订阅）。
+ */
 export function useOpenEditAfterAddSubscribe() {
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
   const query = useQuery({
     queryKey: SUBSCRIBE_OPEN_EDIT_QUERY_KEY,
     queryFn: async () => {
@@ -82,9 +88,19 @@ export function useOpenEditAfterAddSubscribe() {
         return null
       }
     },
+    enabled: isSuperuser,
     staleTime: 5 * 60_000,
     retry: false,
   })
+
+  // 普通成员强制不弹编辑详情窗，直接按默认参数提交
+  if (!isSuperuser) {
+    return {
+      openEditAfterAdd: false,
+      isLoading: false,
+      rawValue: false,
+    }
+  }
 
   // 服务端明确返回 boolean 时以服务端为准；加载前或未配置时回退本地缓存或默认 true
   const openEditAfterAdd =
@@ -205,10 +221,20 @@ export function useQuickMovieSubscribe() {
       setSubmitting(true)
       const displayTitle = (media.title || media.original_title || '影片').trim()
       try {
-        const res = await api.post<{ success?: boolean; message?: string; data?: { id?: number } }>(
+        const res = await api.post<{ success?: boolean; message?: string; data?: Record<string, unknown> }>(
           'subscribe/',
           buildQuickMovieSubscribePayload(media),
         )
+        const pendingApproval = extractSubscribeApprovalPending(res, {
+          title: displayTitle,
+          year: media.year ? String(media.year).trim() : undefined,
+          mediaType: '电影',
+        })
+        if (pendingApproval) {
+          showSubscribeApprovalNotice(pendingApproval)
+          void invalidateSubscribeQueries(queryClient)
+          return true
+        }
         assertApiSuccess(res, '添加订阅失败')
         toast.success(`已添加订阅：${displayTitle}`)
         void invalidateSubscribeQueries(queryClient)

@@ -9,6 +9,7 @@ import { stripHtmlToPlainText } from '@/lib/plainText'
 import type { MediaItem, SubscribeItem } from '@/lib/api/types'
 import { SearchSiteDialog, loadStoredSearchSelection } from '@/features/search/SearchSiteDialog'
 import { SubscribeFormDialog } from '@/features/subscribe/SubscribeFormDialog'
+import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 import { MediaSourceBadge, normalizeMediaSource } from './MediaSourceBadge'
 import { SubscribeSeasonDialog } from './SubscribeSeasonDialog'
@@ -344,6 +345,7 @@ export function MediaCard({
 }: MediaCardProps) {
   const HeadingTag = headingLevel
   const navigate = useNavigate()
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
   const theme = useUIStore(s => s.theme)
   const [imgFailed, setImgFailed] = useState(false)
   const [imgLoaded, setImgLoaded] = useState(false)
@@ -735,22 +737,24 @@ export function MediaCard({
               </div>
             )}
 
-            {/* 底部 2 列等宽 28px 实底哑光操作按钮 */}
-            <div className="pointer-events-auto grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={handleSearchClick}
-                aria-label={`搜索 ${title}`}
-                className={cn(
-                  'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 mp-text-ui font-medium whitespace-nowrap border transition-colors cursor-pointer',
-                  isLightFallback
-                    ? 'bg-[var(--bg-elevated)]/90 hover:bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--fg-primary)]'
-                    : 'bg-[var(--media-pill-bg)] hover:bg-[var(--media-pill-hover-bg)] border-white/14 text-[var(--media-stage-fg)]',
-                )}
-              >
-                <Search className="h-3 w-3 shrink-0 opacity-90" />
-                <span>搜索</span>
-              </button>
+            {/* 底部操作按钮：普通成员无站内搜索权限，仅展示订阅/已订阅按钮并占满底栏 */}
+            <div className={cn('pointer-events-auto grid gap-1.5', isSuperuser ? 'grid-cols-2' : 'grid-cols-1')}>
+              {isSuperuser && (
+                <button
+                  type="button"
+                  onClick={handleSearchClick}
+                  aria-label={`搜索 ${title}`}
+                  className={cn(
+                    'mp-touch-target h-[28px] px-2 rounded-[6px] inline-flex items-center justify-center gap-1 mp-text-ui font-medium whitespace-nowrap border transition-colors cursor-pointer',
+                    isLightFallback
+                      ? 'bg-[var(--bg-elevated)]/90 hover:bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--fg-primary)]'
+                      : 'bg-[var(--media-pill-bg)] hover:bg-[var(--media-pill-hover-bg)] border-white/14 text-[var(--media-stage-fg)]',
+                  )}
+                >
+                  <Search className="h-3 w-3 shrink-0 opacity-90" />
+                  <span>搜索</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -779,8 +783,8 @@ export function MediaCard({
         )}
       </div>
 
-      {/* 选站搜索弹窗（仅打开时挂载渲染，避免列表页产生多余查询） */}
-      {siteDialogOpen && (
+      {/* 选站搜索弹窗（仅管理员打开时挂载渲染，避免列表页与普通成员产生多余查询） */}
+      {isSuperuser && siteDialogOpen && (
         <SearchSiteDialog
           open={siteDialogOpen}
           onOpenChange={setSiteDialogOpen}

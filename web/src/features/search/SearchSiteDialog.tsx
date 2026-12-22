@@ -25,6 +25,7 @@ import {
 } from '@/design-system'
 import { ApiError, api } from '@/lib/api/client'
 import type { SiteItem } from '@/lib/api/types'
+import { useAuthStore } from '@/stores/authStore'
 
 import {
   LEGACY_RULE_NONE_TOKEN,
@@ -79,6 +80,7 @@ export function SearchSiteDialog({
   confirmLabel = '开始搜索',
   onConfirm,
 }: SearchSiteDialogProps) {
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
   const [activeTab, setActiveTab] = useState<'sites' | 'rules'>('sites')
   const [selectedSiteIds, setSelectedSiteIds] = useState<number[]>([])
   const [userTouchedSites, setUserTouchedSites] = useState(false)
@@ -92,7 +94,7 @@ export function SearchSiteDialog({
       const list = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []
       return list.filter(s => s && s.is_active !== false)
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -109,7 +111,7 @@ export function SearchSiteDialog({
         throw err
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
     retry: false,
   })
@@ -124,7 +126,7 @@ export function SearchSiteDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 

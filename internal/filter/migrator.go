@@ -274,6 +274,26 @@ func applyNegIDToL1(id string, customMap map[string]LegacyCustomRule, l1 *domain
 		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "REMUX")
 	case "WEBDL", "WEB-DL":
 		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "WEBDL")
+	case "BDRIP", "BRRIP":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "BDRIP")
+	case "WEBRIP":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "WEBRIP")
+	case "HDTV":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "HDTV")
+	case "DVD":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "DVD")
+	case "DVDRIP":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "DVDRIP")
+	case "HDDVD":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "HDDVD")
+	case "TVRIP":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "TVRIP")
+	case "HDRIP":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "HDRIP")
+	case "CAM", "TS", "TC", "SCR":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, strings.ToUpper(id))
+	case "ENCODE":
+		l1.BlockedSources = appendUniqueStr(l1.BlockedSources, "ENCODE")
 	case "4K", "2160P":
 		l1.BlockedResolutions = appendUniqueStr(l1.BlockedResolutions, "4K")
 	case "1080P":
@@ -341,14 +361,36 @@ func assignIDToL2Tier(id string, customMap map[string]LegacyCustomRule, tier *do
 		tier.Sources = appendUniqueStr(tier.Sources, "BLURAY")
 	case "REMUX":
 		tier.Sources = appendUniqueStr(tier.Sources, "REMUX")
-	case "WEBDL":
+	case "WEBDL", "WEB-DL":
 		tier.Sources = appendUniqueStr(tier.Sources, "WEBDL")
-	case "H265":
+	case "PUREWEBDL", "PURE_WEBDL":
+		tier.Sources = appendUniqueStr(tier.Sources, "PUREWEBDL")
+	case "BDRIP", "BRRIP":
+		tier.Sources = appendUniqueStr(tier.Sources, "BDRIP")
+	case "WEBRIP":
+		tier.Sources = appendUniqueStr(tier.Sources, "WEBRIP")
+	case "HDTV":
+		tier.Sources = appendUniqueStr(tier.Sources, "HDTV")
+	case "DVD":
+		tier.Sources = appendUniqueStr(tier.Sources, "DVD")
+	case "DVDRIP":
+		tier.Sources = appendUniqueStr(tier.Sources, "DVDRIP")
+	case "HDDVD":
+		tier.Sources = appendUniqueStr(tier.Sources, "HDDVD")
+	case "TVRIP":
+		tier.Sources = appendUniqueStr(tier.Sources, "TVRIP")
+	case "HDRIP":
+		tier.Sources = appendUniqueStr(tier.Sources, "HDRIP")
+	case "H265", "HEVC":
 		tier.VideoCodecs = appendUniqueStr(tier.VideoCodecs, "H265")
-	case "H264":
+	case "H264", "AVC":
 		tier.VideoCodecs = appendUniqueStr(tier.VideoCodecs, "H264")
-	case "DVP8", "DVP7", "DVP5", "DOLBY", "HDR", "SDR":
+	case "AV1", "VP9":
+		tier.VideoCodecs = appendUniqueStr(tier.VideoCodecs, strings.ToUpper(id))
+	case "DVP8", "DVP7", "DVP5", "DOLBY", "HDR", "SDR", "HDR10+", "HLG", "HDRVIVID", "EDR":
 		tier.Dynamic = appendUniqueStr(tier.Dynamic, strings.ToUpper(id))
+	case "HDR10P", "HDR10PLUS":
+		tier.Dynamic = appendUniqueStr(tier.Dynamic, "HDR10+")
 	default:
 		if cr, ok := customMap[strings.ToUpper(id)]; ok && strings.TrimSpace(cr.Include) != "" && tier.MatchRegex == "" {
 			tier.MatchRegex = strings.TrimSpace(cr.Include)

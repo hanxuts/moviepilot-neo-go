@@ -125,6 +125,9 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	caps.TransferHistory = &pluginTransferHistoryAdapter{
 		db: deps.DB,
 	}
+	caps.DownloadContext = &pluginDownloadContextAdapter{
+		db: deps.DB,
+	}
 	caps.Sites = &pluginSiteAdapter{
 		db:               deps.DB,
 		siteRegistry:     deps.SiteRegistry,
@@ -678,6 +681,227 @@ func (a *pluginMetadataAdapter) GetTMDB(ctx context.Context, mediaType string, t
 	return buildTMDBMetadataResponse(mtype, detail.Media), nil
 }
 
+const (
+	maxTMDBTVEpisodesSeasons     = 50
+	tmdbTVEpisodesFetchConcLimit = 4
+)
+
+var _ pluginhost.TMDBEpisodesGateway = (*pluginMetadataAdapter)(nil)
+
+func isTMDBNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "tmdb http 404") || strings.Contains(low, "not found")
+}
+
+func isTMDBUnavailableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "凭证未配置") || strings.Contains(low, "未初始化") || strings.Contains(low, "api key")
+}
+
+func convertSeasonCalendarToSDK(sc *metadata.SeasonAirCalendar) pluginsdk.TMDBSeasonEpisodes {
+	eps := make([]pluginsdk.TMDBEpisodeItem, 0, len(sc.Episodes))
+	for _, ep := range sc.Episodes {
+		eps = append(eps, pluginsdk.TMDBEpisodeItem{
+			ID:            ep.TMDBID,
+			SeasonNumber:  ep.Season,
+			EpisodeNumber: ep.Episode,
+			Name:          ep.Name,
+			Overview:      ep.Overview,
+			AirDate:       ep.AirDate,
+			Runtime:       ep.Runtime,
+			StillPath:     ep.StillPath,
+			VoteAverage:   ep.VoteAverage,
+		})
+	}
+	sort.SliceStable(eps, func(i, j int) bool {
+		if eps[i].SeasonNumber != eps[j].SeasonNumber {
+			return eps[i].SeasonNumber < eps[j].SeasonNumber
+		}
+		return eps[i].EpisodeNumber < eps[j].EpisodeNumber
+	})
+	return pluginsdk.TMDBSeasonEpisodes{
+		SeasonNumber: sc.Season,
+		Name:         sc.Name,
+		Overview:     sc.Overview,
+		AirDate:      sc.AirDate,
+		PosterPath:   sc.PosterPath,
+		EpisodeCount: len(eps),
+		Episodes:     eps,
+	}
+}
+
+func (a *pluginMetadataAdapter) GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int, language string) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+	if a.tmdb == nil {
+		return nil, fmt.Errorf("%w: TMDB 元数据客户端未初始化", pluginhost.ErrMetadataUnavailable)
+	}
+	if tmdbID <= 0 {
+		return nil, errors.New("TMDB ID 必须为正整数")
+	}
+	lang := strings.TrimSpace(language)
+
+	// 1. 单季查询：直接复用宿主 TMDB 单季日历缓存与 singleflight（支持 season=0 特别篇）
+	if season != nil {
+		targetSeason := *season
+		sc, err := a.tmdb.GetSeasonCalendarWithLanguage(ctx, tmdbID, targetSeason, lang)
+		if err != nil {
+			if isTMDBUnavailableErr(err) {
+				return nil, fmt.Errorf("%w: %v", pluginhost.ErrMetadataUnavailable, err)
+			}
+			if isTMDBNotFoundErr(err) {
+				return nil, fmt.Errorf("%w: TMDB tv/%d season %d 不存在", pluginhost.ErrMetadataNotFound, tmdbID, targetSeason)
+			}
+			return nil, err
+		}
+		if sc == nil {
+			return nil, fmt.Errorf("%w: TMDB tv/%d season %d 无数据", pluginhost.ErrMetadataNotFound, tmdbID, targetSeason)
+		}
+		sdkSeason := convertSeasonCalendarToSDK(sc)
+		sCopy := targetSeason
+		return &pluginsdk.TMDBTVEpisodesResponse{
+			TMDBID:       tmdbID,
+			Season:       &sCopy,
+			TotalSeasons: 1,
+			Seasons:      []pluginsdk.TMDBSeasonEpisodes{sdkSeason},
+			Episodes:     append([]pluginsdk.TMDBEpisodeItem(nil), sdkSeason.Episodes...),
+		}, nil
+	}
+
+	// 2. 全剧查询：先经由宿主轻量详情缓存拿到剧名与季号列表，再做季数上限 + 有界并发 + 单季错误隔离拉取
+	detail, err := a.tmdb.GetDetailLite(ctx, domain.MediaTypeTV, tmdbID, 0, "")
+	if err != nil {
+		if isTMDBUnavailableErr(err) {
+			return nil, fmt.Errorf("%w: %v", pluginhost.ErrMetadataUnavailable, err)
+		}
+		if isTMDBNotFoundErr(err) {
+			return nil, fmt.Errorf("%w: TMDB tv/%d 不存在", pluginhost.ErrMetadataNotFound, tmdbID)
+		}
+		return nil, err
+	}
+	if detail == nil {
+		return nil, fmt.Errorf("%w: 未找到 TMDB tv/%d", pluginhost.ErrMetadataNotFound, tmdbID)
+	}
+
+	seasonSet := make(map[int]struct{})
+	for sn := range detail.Media.Seasons {
+		if sn >= 0 {
+			seasonSet[sn] = struct{}{}
+		}
+	}
+	if len(seasonSet) == 0 && detail.Media.NumberOfSeasons > 0 {
+		for sn := 1; sn <= detail.Media.NumberOfSeasons; sn++ {
+			seasonSet[sn] = struct{}{}
+		}
+	}
+	seasonNums := make([]int, 0, len(seasonSet))
+	for sn := range seasonSet {
+		seasonNums = append(seasonNums, sn)
+	}
+	sort.Ints(seasonNums)
+
+	totalSeasons := len(seasonNums)
+	truncated := false
+	if len(seasonNums) > maxTMDBTVEpisodesSeasons {
+		seasonNums = seasonNums[:maxTMDBTVEpisodesSeasons]
+		truncated = true
+	}
+
+	resp := &pluginsdk.TMDBTVEpisodesResponse{
+		TMDBID:       tmdbID,
+		Name:         strings.TrimSpace(detail.Media.Title),
+		OriginalName: strings.TrimSpace(detail.Media.OriginalTitle),
+		TotalSeasons: totalSeasons,
+		Truncated:    truncated,
+		Seasons:      make([]pluginsdk.TMDBSeasonEpisodes, 0, len(seasonNums)),
+		Episodes:     make([]pluginsdk.TMDBEpisodeItem, 0),
+	}
+	if len(seasonNums) == 0 {
+		return resp, nil
+	}
+
+	type seasonFetchResult struct {
+		seasonNum int
+		season    *pluginsdk.TMDBSeasonEpisodes
+		err       error
+	}
+	results := make([]seasonFetchResult, len(seasonNums))
+	sem := make(chan struct{}, tmdbTVEpisodesFetchConcLimit)
+	var wg sync.WaitGroup
+	for idx, sn := range seasonNums {
+		wg.Add(1)
+		go func(i, sNum int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[i] = seasonFetchResult{seasonNum: sNum, err: ctx.Err()}
+				return
+			}
+			sc, serr := a.tmdb.GetSeasonCalendarWithLanguage(ctx, tmdbID, sNum, lang)
+			if serr != nil {
+				results[i] = seasonFetchResult{seasonNum: sNum, err: serr}
+				return
+			}
+			if sc == nil {
+				return
+			}
+			converted := convertSeasonCalendarToSDK(sc)
+			results[i] = seasonFetchResult{seasonNum: sNum, season: &converted}
+		}(idx, sn)
+	}
+	wg.Wait()
+
+	partialErrs := make(map[string]string)
+	notFoundCount := 0
+	errCount := 0
+	var firstErr error
+	for _, r := range results {
+		if r.err != nil {
+			errCount++
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			if isTMDBNotFoundErr(r.err) {
+				notFoundCount++
+			}
+			partialErrs[strconv.Itoa(r.seasonNum)] = r.err.Error()
+			continue
+		}
+		if r.season != nil {
+			resp.Seasons = append(resp.Seasons, *r.season)
+			resp.Episodes = append(resp.Episodes, r.season.Episodes...)
+		}
+	}
+	if len(resp.Seasons) == 0 && errCount > 0 {
+		if notFoundCount == errCount {
+			return nil, fmt.Errorf("%w: TMDB tv/%d 无可用分季数据", pluginhost.ErrMetadataNotFound, tmdbID)
+		}
+		if isTMDBUnavailableErr(firstErr) {
+			return nil, fmt.Errorf("%w: %v", pluginhost.ErrMetadataUnavailable, firstErr)
+		}
+		return nil, firstErr
+	}
+	if len(partialErrs) > 0 {
+		resp.PartialErrors = partialErrs
+	}
+	sort.SliceStable(resp.Seasons, func(i, j int) bool {
+		return resp.Seasons[i].SeasonNumber < resp.Seasons[j].SeasonNumber
+	})
+	sort.SliceStable(resp.Episodes, func(i, j int) bool {
+		if resp.Episodes[i].SeasonNumber != resp.Episodes[j].SeasonNumber {
+			return resp.Episodes[i].SeasonNumber < resp.Episodes[j].SeasonNumber
+		}
+		return resp.Episodes[i].EpisodeNumber < resp.Episodes[j].EpisodeNumber
+	})
+	return resp, nil
+}
+
 func (a *pluginMetadataAdapter) MatchTMDB(ctx context.Context, req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
 	if a.tmdb == nil {
 		return nil, errors.New("TMDB 元数据客户端未初始化")
@@ -1229,6 +1453,40 @@ func (a *pluginMetadataAdapter) FetchRSS(ctx context.Context, req pluginsdk.RSSF
 }
 
 // ==================== 5. TransferHistory 游标分页查询适配器（零改表只读 SQL） ====================
+
+type pluginDownloadContextAdapter struct {
+	db *db.DB
+}
+
+var _ pluginhost.DownloadContextGateway = (*pluginDownloadContextAdapter)(nil)
+
+func (a *pluginDownloadContextAdapter) GetDownloadContext(ctx context.Context, hash string) (*pluginsdk.DownloadContextResponse, error) {
+	if a.db == nil {
+		return nil, pluginhost.ErrDownloadContextUnavailable
+	}
+	row, found, err := a.db.GetDownloadHistoryByHash(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if !found || row == nil {
+		return nil, pluginhost.ErrDownloadContextNotFound
+	}
+	dateStr := strings.TrimSpace(row.Date)
+	// 严格白名单映射：绝不返回 path、downloader、torrent_site、username、channel、image、poster 或任何下载链接/凭据。
+	return &pluginsdk.DownloadContextResponse{
+		DownloadHash:       strings.TrimSpace(row.DownloadHash),
+		Title:              strings.TrimSpace(row.Title),
+		Year:               strings.TrimSpace(row.Year),
+		Type:               strings.TrimSpace(row.Type),
+		TMDBID:             row.TMDBID,
+		Seasons:            strings.TrimSpace(row.Seasons),
+		Episodes:           strings.TrimSpace(row.Episodes),
+		TorrentName:        pluginhost.SanitizeDownloadContextText(row.TorrentName),
+		TorrentDescription: pluginhost.SanitizeDownloadContextText(row.TorrentDescription),
+		Date:               dateStr,
+		CreatedAt:          dateStr,
+	}, nil
+}
 
 type pluginTransferHistoryAdapter struct {
 	db *db.DB

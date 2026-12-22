@@ -732,74 +732,139 @@ type tslmExportEntity struct {
 }
 
 type tslmExportRow struct {
-	Title      string             `json:"title"`
-	Subtitle   string             `json:"subtitle,omitempty"`
-	Dialect    string             `json:"dialect"`
-	Confidence float64            `json:"confidence"`
-	Entities   []tslmExportEntity `json:"entities"`
+	TID               int64              `json:"tid,omitempty"`
+	Title             string             `json:"title"`
+	Subtitle          string             `json:"subtitle,omitempty"`
+	SiteTags          string             `json:"site_tags,omitempty"`
+	Origin            string             `json:"origin,omitempty"`
+	Dialect           string             `json:"dialect"`
+	Confidence        float64            `json:"confidence"`
+	TitleConfidence   float64            `json:"title_confidence"`
+	EpisodeConfidence float64            `json:"episode_confidence"`
+	AmbiguityFlags    []string           `json:"ambiguity_flags,omitempty"`
+	ParsedTitle       string             `json:"parsed_title,omitempty"`
+	ParsedCNName      string             `json:"parsed_cn_name,omitempty"`
+	ParsedENName      string             `json:"parsed_en_name,omitempty"`
+	ParsedYear        string             `json:"parsed_year,omitempty"`
+	ParsedSeason      *int               `json:"parsed_season,omitempty"`
+	ParsedEpisode     *int               `json:"parsed_episode,omitempty"`
+	ParsedEndEpisode  *int               `json:"parsed_end_episode,omitempty"`
+	Entities          []tslmExportEntity `json:"entities"`
+}
+
+type rawExportInput struct {
+	TID      int64
+	Title    string
+	Subtitle string
+	SiteTags string
+	Origin   string
 }
 
 func runExportTSLM(args []string) {
 	fs := flag.NewFlagSet("export-tslm", flag.ExitOnError)
 	corpusDir := fs.String("corpus-dir", "testdata/corpus", "语料目录")
-	outPath := fs.String("out", "", "导出 JSONL 文件路径（留空输出到 stdout）")
-	limit := fs.Int("limit", 5000, "最大导出条数")
-	minConf := fs.Float64("min-confidence", 0.85, "最低置信度门槛")
+	inPath := fs.String("in", "", "自定义输入 JSONL(.gz) 文件路径（指定后仅处理该文件）")
+	originName := fs.String("origin", "", "写入导出行的来源标识")
+	outPath := fs.String("out", "", "导出 JSONL(.gz) 文件路径（留空输出到 stdout）")
+	limit := fs.Int("limit", 0, "最大导出条数（0 表示不限）")
+	minConf := fs.Float64("min-confidence", 0.0, "最低置信度门槛（默认 0.0 导出全量供下游分层分流）")
 	_ = fs.Parse(args)
 
 	var writer io.Writer = os.Stdout
+	var closer func()
 	if *outPath != "" {
 		f, err := os.Create(*outPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "创建导出文件失败: %v\n", err)
 			os.Exit(1)
 		}
-		defer f.Close()
-		bw := bufio.NewWriter(f)
-		defer bw.Flush()
-		writer = bw
+		if strings.HasSuffix(*outPath, ".gz") {
+			gz := gzip.NewWriter(f)
+			bw := bufio.NewWriterSize(gz, 256*1024)
+			writer = bw
+			closer = func() {
+				_ = bw.Flush()
+				_ = gz.Close()
+				_ = f.Close()
+			}
+		} else {
+			bw := bufio.NewWriterSize(f, 256*1024)
+			writer = bw
+			closer = func() {
+				_ = bw.Flush()
+				_ = f.Close()
+			}
+		}
+		defer closer()
 	}
 
-	sources := []string{
-		filepath.Join(*corpusDir, "bt_and_edge_samples.jsonl"),
-		filepath.Join(*corpusDir, "site_rss_samples.jsonl"),
-		filepath.Join(*corpusDir, "bt_pt_10k.jsonl.gz"),
+	var sources []string
+	if strings.TrimSpace(*inPath) != "" {
+		sources = []string{strings.TrimSpace(*inPath)}
+	} else {
+		sources = []string{
+			filepath.Join(*corpusDir, "bt_and_edge_samples.jsonl"),
+			filepath.Join(*corpusDir, "site_rss_samples.jsonl"),
+			filepath.Join(*corpusDir, "bt_pt_10k.jsonl.gz"),
+		}
 	}
 
 	exported := 0
 	for _, src := range sources {
-		if exported >= *limit {
+		if *limit > 0 && exported >= *limit {
 			break
 		}
-		rows := readRawCorpusInputs(src, *limit-exported)
+		remain := 0
+		if *limit > 0 {
+			remain = *limit - exported
+		}
+		orig := strings.TrimSpace(*originName)
+		if orig == "" {
+			orig = filepath.Base(src)
+		}
+		rows := readRawExportInputs(src, remain, orig)
 		for _, r := range rows {
 			pm := metainfo.ParseTitle(r.Title, r.Subtitle)
-			if pm.OverallConfidence < *minConf || pm.Title == "" {
+			if pm.OverallConfidence < *minConf {
 				continue
 			}
 			ents := buildTSLMRuneEntities(r.Title, r.Subtitle, pm)
-			if len(ents) == 0 {
-				continue
+			flags := make([]string, 0, len(pm.AmbiguityFlags))
+			for _, fl := range pm.AmbiguityFlags {
+				flags = append(flags, string(fl))
 			}
 			line, _ := json.Marshal(tslmExportRow{
-				Title:      r.Title,
-				Subtitle:   r.Subtitle,
-				Dialect:    string(pm.Dialect),
-				Confidence: pm.OverallConfidence,
-				Entities:   ents,
+				TID:               r.TID,
+				Title:             r.Title,
+				Subtitle:          r.Subtitle,
+				SiteTags:          r.SiteTags,
+				Origin:            r.Origin,
+				Dialect:           string(pm.Dialect),
+				Confidence:        pm.OverallConfidence,
+				TitleConfidence:   pm.TitleConfidence,
+				EpisodeConfidence: pm.EpisodeConfidence,
+				AmbiguityFlags:    flags,
+				ParsedTitle:       pm.Title,
+				ParsedCNName:      pm.CNName,
+				ParsedENName:      pm.ENName,
+				ParsedYear:        pm.Year,
+				ParsedSeason:      pm.BeginSeason,
+				ParsedEpisode:     pm.BeginEpisode,
+				ParsedEndEpisode:  pm.EndEpisode,
+				Entities:          ents,
 			})
 			_, _ = writer.Write(line)
 			_, _ = writer.Write([]byte("\n"))
 			exported++
-			if exported >= *limit {
+			if *limit > 0 && exported >= *limit {
 				break
 			}
 		}
 	}
-	fmt.Fprintf(os.Stderr, "已导出 %d 条带精确 []rune 偏移的 TSLM 训练集样本\n", exported)
+	fmt.Fprintf(os.Stderr, "已导出 %d 条带精确 []rune 偏移的 TSLM 样本\n", exported)
 }
 
-func readRawCorpusInputs(path string, maxCount int) []domain.RecognizeInput {
+func readRawExportInputs(path string, maxCount int, origin string) []rawExportInput {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -814,55 +879,323 @@ func readRawCorpusInputs(path string, maxCount int) []domain.RecognizeInput {
 		defer gz.Close()
 		r = gz
 	}
-	var out []domain.RecognizeInput
+	var out []rawExportInput
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
-	for sc.Scan() && len(out) < maxCount {
+	for sc.Scan() {
+		if maxCount > 0 && len(out) >= maxCount {
+			break
+		}
 		var rec struct {
+			TID      int64  `json:"tid"`
 			Title    string `json:"title"`
+			Name     string `json:"name"`
+			Path     string `json:"path"`
 			Subtitle string `json:"subtitle"`
+			SiteTags string `json:"site_tags"`
 		}
-		if json.Unmarshal(sc.Bytes(), &rec) == nil && rec.Title != "" {
-			out = append(out, domain.RecognizeInput{Title: rec.Title, Subtitle: rec.Subtitle})
+		if json.Unmarshal(sc.Bytes(), &rec) != nil {
+			continue
 		}
+		title := rec.Title
+		if title == "" {
+			title = rec.Name
+		}
+		if title == "" {
+			title = rec.Path
+		}
+		if strings.TrimSpace(title) == "" {
+			continue
+		}
+		out = append(out, rawExportInput{
+			TID:      rec.TID,
+			Title:    title,
+			Subtitle: rec.Subtitle,
+			SiteTags: rec.SiteTags,
+			Origin:   origin,
+		})
 	}
 	return out
 }
 
+func readRawCorpusInputs(path string, maxCount int) []domain.RecognizeInput {
+	raws := readRawExportInputs(path, maxCount, "")
+	out := make([]domain.RecognizeInput, 0, len(raws))
+	for _, r := range raws {
+		out = append(out, domain.RecognizeInput{Title: r.Title, Subtitle: r.Subtitle})
+	}
+	return out
+}
+
+var (
+	reSeasonSubCN  = regexp.MustCompile(`第\s*[0-9一二三四五六七八九十百零两]+\s*[季期部]`)
+	reEpisodeSubCN = regexp.MustCompile(`(?:全\s*\d{1,4}\s*[集话話期]|第\s*\d{1,4}(?:\s*[-~—]\s*\d{1,4})?\s*[集话話期]|EP?\s*\d{1,4}(?:\s*[-~]\s*EP?\d{1,4})?)`)
+	reSeasonTitle  = regexp.MustCompile(`(?i)\bS\d{1,2}(?:-\s*S?\d{1,2})?\b`)
+	reEpisodeTitle = regexp.MustCompile(`(?i)(?:S\d{1,2})?(E\d{1,4}(?:\s*[-~]\s*E?\d{1,4})?|\bEP\d{1,4}(?:\s*[-~]\s*\d{1,4})?)\b`)
+	reEditionFlag  = regexp.MustCompile(`(?i)\b(DIY|REPACK|PROPER|HYBRID|EXTENDED|UNCUT|UNRATED|REMASTERED|HQ)\b`)
+)
+
+func tokenKindToTSLMLabel(k domain.TokenKind) string {
+	switch k {
+	case domain.TokenYear:
+		return "YEAR"
+	case domain.TokenSeason:
+		return "SEASON"
+	case domain.TokenEpisode:
+		return "EPISODE"
+	case domain.TokenResolution:
+		return "RESOLUTION"
+	case domain.TokenSource:
+		return "SOURCE"
+	case domain.TokenVideoCodec:
+		return "VIDEO_CODEC"
+	case domain.TokenAudioCodec:
+		return "AUDIO_CODEC"
+	case domain.TokenDynamic:
+		return "HDR_EFFECT"
+	case domain.TokenWebSource:
+		return "WEB_SOURCE"
+	case domain.TokenGroup:
+		return "RELEASE_GROUP"
+	case domain.TokenVariant:
+		return "CONTENT_VARIANT"
+	case domain.TokenSubtitleTag, domain.TokenAudioTag:
+		return "LANG_TAG"
+	default:
+		return ""
+	}
+}
+
+func isWordRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
 func buildTSLMRuneEntities(title, subtitle string, pm *domain.ParsedMedia) []tslmExportEntity {
-	var out []tslmExportEntity
-	addSubstr := func(srcName, full, label, val string) {
-		if val == "" || full == "" {
+	titleRunes := []rune(title)
+	subRunes := []rune(subtitle)
+	var rawOut []tslmExportEntity
+
+	addSpan := func(srcName string, runes []rune, label string, startR, endR int) {
+		if label == "" || startR < 0 || endR <= startR || endR > len(runes) {
 			return
 		}
-		idx := strings.Index(strings.ToLower(full), strings.ToLower(val))
-		if idx < 0 {
+		txt := string(runes[startR:endR])
+		trimmed := strings.TrimSpace(txt)
+		if trimmed == "" {
 			return
 		}
-		startR := utf8.RuneCountInString(full[:idx])
-		endR := startR + utf8.RuneCountInString(full[idx:idx+len(val)])
-		out = append(out, tslmExportEntity{
+		lDiff := utf8.RuneCountInString(txt) - utf8.RuneCountInString(strings.TrimLeft(txt, " \t\r\n"))
+		rDiff := utf8.RuneCountInString(txt) - utf8.RuneCountInString(strings.TrimRight(txt, " \t\r\n"))
+		startR += lDiff
+		endR -= rDiff
+		if endR <= startR {
+			return
+		}
+		rawOut = append(rawOut, tslmExportEntity{
 			Label:  label,
 			Start:  startR,
 			End:    endR,
-			Text:   string([]rune(full)[startR:endR]),
+			Text:   string(runes[startR:endR]),
 			Source: srcName,
 		})
 	}
-	addSubstr("title", title, "TITLE_CN", pm.CNName)
-	addSubstr("title", title, "TITLE_EN", pm.ENName)
-	addSubstr("title", title, "YEAR", pm.Year)
-	addSubstr("title", title, "RESOLUTION", pm.ResourcePix)
-	addSubstr("title", title, "SOURCE", pm.ResourceType)
-	addSubstr("title", title, "VIDEO_CODEC", pm.VideoEncode)
-	addSubstr("title", title, "AUDIO_CODEC", pm.AudioEncode)
-	addSubstr("title", title, "WEB_SOURCE", pm.WebSource)
-	addSubstr("title", title, "RELEASE_GROUP", pm.ResourceTeam)
-	if pm.ContentVariant != "" {
-		addSubstr("title", title, "CONTENT_VARIANT", string(pm.ContentVariant))
+
+	// 1. 优先消费 NeoLex v2 AST StaticTokens 的精确 []rune 偏移（仅在无 Overlay 偏移变化时直接复用）
+	if len(pm.SpanMaps) == 0 {
+		for _, tok := range pm.Tokens {
+			lbl := tokenKindToTSLMLabel(tok.Kind)
+			if lbl == "" {
+				continue
+			}
+			src := tok.Source
+			if src == "" {
+				src = "title"
+			}
+			if src == "title" {
+				if tok.StartRune >= 0 && tok.EndRune <= len(titleRunes) &&
+					strings.EqualFold(string(titleRunes[tok.StartRune:tok.EndRune]), tok.Raw) {
+					addSpan("title", titleRunes, lbl, tok.StartRune, tok.EndRune)
+				}
+			} else if src == "subtitle" {
+				if tok.StartRune >= 0 && tok.EndRune <= len(subRunes) &&
+					strings.EqualFold(string(subRunes[tok.StartRune:tok.EndRune]), tok.Raw) {
+					addSpan("subtitle", subRunes, lbl, tok.StartRune, tok.EndRune)
+				}
+			}
+		}
 	}
-	if subtitle != "" && pm.CNName != "" {
-		addSubstr("subtitle", subtitle, "TITLE_CN", pm.CNName)
+
+	// 2. 边界安全的子串匹配辅助（对纯 ASCII/数字值强制左右非字母数字边界，防止 "10" 误匹配 "1080p"）
+	findBoundarySpan := func(srcName, full string, runes []rune, label, val string, fromEnd bool) {
+		val = strings.TrimSpace(val)
+		if val == "" || full == "" {
+			return
+		}
+		lowerFull := strings.ToLower(full)
+		lowerVal := strings.ToLower(val)
+		valRunes := []rune(lowerVal)
+		asciiWord := true
+		for _, vr := range valRunes {
+			if !isWordRune(vr) {
+				asciiWord = false
+				break
+			}
+		}
+		searchStart := 0
+		bestStart, bestEnd := -1, -1
+		for searchStart < len(lowerFull) {
+			rel := strings.Index(lowerFull[searchStart:], lowerVal)
+			if rel < 0 {
+				break
+			}
+			byteIdx := searchStart + rel
+			sR := utf8.RuneCountInString(full[:byteIdx])
+			eR := sR + len(valRunes)
+			if eR <= len(runes) {
+				okLeft := !asciiWord || sR == 0 || !isWordRune(runes[sR-1])
+				okRight := !asciiWord || eR == len(runes) || !isWordRune(runes[eR])
+				if okLeft && okRight {
+					bestStart, bestEnd = sR, eR
+					if !fromEnd {
+						break
+					}
+				}
+			}
+			searchStart = byteIdx + len(lowerVal)
+		}
+		if bestStart >= 0 {
+			addSpan(srcName, runes, label, bestStart, bestEnd)
+		}
+	}
+
+	// 3. 补全片名与主标题核心实体（支持将英文名中的空格同时兼容点号/下划线匹配）
+	findTitleSpan := func(srcName, full string, runes []rune, label, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" || full == "" {
+			return
+		}
+		findBoundarySpan(srcName, full, runes, label, val, false)
+		// 兼容 0day 点分隔片名（如 parsed ENName="The Mentalist" 对应原文 "The.Mentalist"）
+		if strings.Contains(val, " ") {
+			patParts := strings.Fields(val)
+			escaped := make([]string, len(patParts))
+			for i, pt := range patParts {
+				escaped[i] = regexp.QuoteMeta(pt)
+			}
+			if re, err := regexp.Compile(`(?i)` + strings.Join(escaped, `[\s._]+`)); err == nil {
+				if loc := re.FindStringIndex(full); loc != nil {
+					sR := utf8.RuneCountInString(full[:loc[0]])
+					eR := sR + utf8.RuneCountInString(full[loc[0]:loc[1]])
+					addSpan(srcName, runes, label, sR, eR)
+				}
+			}
+		}
+	}
+
+	findTitleSpan("title", title, titleRunes, "TITLE_CN", pm.CNName)
+	findTitleSpan("title", title, titleRunes, "TITLE_EN", pm.ENName)
+	findTitleSpan("title", title, titleRunes, "TITLE_JP", pm.JPName)
+	findBoundarySpan("title", title, titleRunes, "YEAR", pm.Year, false)
+	findBoundarySpan("title", title, titleRunes, "RESOLUTION", pm.ResourcePix, false)
+	findBoundarySpan("title", title, titleRunes, "SOURCE", pm.ResourceType, false)
+	findBoundarySpan("title", title, titleRunes, "VIDEO_CODEC", pm.VideoEncode, false)
+	findBoundarySpan("title", title, titleRunes, "AUDIO_CODEC", pm.AudioEncode, false)
+	findBoundarySpan("title", title, titleRunes, "HDR_EFFECT", pm.ResourceEffect, false)
+	findBoundarySpan("title", title, titleRunes, "WEB_SOURCE", pm.WebSource, false)
+	findBoundarySpan("title", title, titleRunes, "RELEASE_GROUP", pm.ReleaseGroupSource, true)
+	if pm.ReleaseGroupSource == "" {
+		findBoundarySpan("title", title, titleRunes, "RELEASE_GROUP", pm.ResourceTeam, true)
+	}
+	if pm.ContentVariant != "" {
+		findBoundarySpan("title", title, titleRunes, "CONTENT_VARIANT", string(pm.ContentVariant), false)
+	}
+	if pm.Edition != "" {
+		findBoundarySpan("title", title, titleRunes, "EDITION_FLAG", pm.Edition, false)
+	}
+	for _, loc := range reEditionFlag.FindAllStringIndex(title, -1) {
+		addSpan("title", titleRunes, "EDITION_FLAG", utf8.RuneCountInString(title[:loc[0]]), utf8.RuneCountInString(title[:loc[1]]))
+	}
+	// 主标题季集回补（当 AST 未切分出独立 SEASON/EPISODE token 时，如 S01E06）
+	if pm.BeginSeason != nil {
+		if loc := reSeasonTitle.FindStringIndex(title); loc != nil {
+			addSpan("title", titleRunes, "SEASON", utf8.RuneCountInString(title[:loc[0]]), utf8.RuneCountInString(title[:loc[1]]))
+		} else if m := regexp.MustCompile(`(?i)\b(S\d{1,2})(E\d{1,4}(?:[-~]E?\d{1,4})?)\b`).FindStringSubmatchIndex(title); len(m) >= 6 {
+			addSpan("title", titleRunes, "SEASON", utf8.RuneCountInString(title[:m[2]]), utf8.RuneCountInString(title[:m[3]]))
+			addSpan("title", titleRunes, "EPISODE", utf8.RuneCountInString(title[:m[4]]), utf8.RuneCountInString(title[:m[5]]))
+		}
+	}
+	if pm.BeginEpisode != nil {
+		if m := reEpisodeTitle.FindStringSubmatchIndex(title); len(m) >= 4 {
+			addSpan("title", titleRunes, "EPISODE", utf8.RuneCountInString(title[:m[2]]), utf8.RuneCountInString(title[:m[3]]))
+		}
+	}
+
+	// 4. 副标题关键实体标注（中文片名、季集、年份、中字/国语标签、平台）
+	if subtitle != "" {
+		subCN := pm.SubtitleCNName
+		if subCN == "" {
+			subCN = pm.CNName
+		}
+		findTitleSpan("subtitle", subtitle, subRunes, "TITLE_CN", subCN)
+		findTitleSpan("subtitle", subtitle, subRunes, "TITLE_JP", pm.JPName)
+		if pm.Year != "" {
+			findBoundarySpan("subtitle", subtitle, subRunes, "YEAR", pm.Year, false)
+		}
+		if loc := reSeasonSubCN.FindStringIndex(subtitle); loc != nil {
+			addSpan("subtitle", subRunes, "SEASON", utf8.RuneCountInString(subtitle[:loc[0]]), utf8.RuneCountInString(subtitle[:loc[1]]))
+		}
+		if loc := reEpisodeSubCN.FindStringIndex(subtitle); loc != nil {
+			addSpan("subtitle", subRunes, "EPISODE", utf8.RuneCountInString(subtitle[:loc[0]]), utf8.RuneCountInString(subtitle[:loc[1]]))
+		}
+		for _, tag := range pm.SubtitleTags {
+			findBoundarySpan("subtitle", subtitle, subRunes, "LANG_TAG", tag, false)
+		}
+		for _, tag := range pm.AudioTags {
+			findBoundarySpan("subtitle", subtitle, subRunes, "LANG_TAG", tag, false)
+		}
+	}
+
+	// 5. 同 source 去重与消解重叠（长 Span 优先，等长时片名与季集优先）
+	prio := map[string]int{
+		"TITLE_CN": 1, "TITLE_EN": 2, "TITLE_JP": 3, "TITLE_ALT": 4,
+		"YEAR": 5, "SEASON": 6, "EPISODE": 7, "RESOLUTION": 8,
+		"SOURCE": 9, "WEB_SOURCE": 10, "HDR_EFFECT": 11, "VIDEO_CODEC": 12,
+		"AUDIO_CODEC": 13, "RELEASE_GROUP": 14, "CONTENT_VARIANT": 15,
+		"EDITION_FLAG": 16, "LANG_TAG": 17,
+	}
+	var out []tslmExportEntity
+	for _, src := range []string{"title", "subtitle"} {
+		var grp []tslmExportEntity
+		for _, e := range rawOut {
+			if e.Source == src {
+				grp = append(grp, e)
+			}
+		}
+		sort.Slice(grp, func(i, j int) bool {
+			li, lj := grp[i].End-grp[i].Start, grp[j].End-grp[j].Start
+			if li != lj {
+				return li > lj
+			}
+			if prio[grp[i].Label] != prio[grp[j].Label] {
+				return prio[grp[i].Label] < prio[grp[j].Label]
+			}
+			return grp[i].Start < grp[j].Start
+		})
+		var kept []tslmExportEntity
+		for _, cand := range grp {
+			overlap := false
+			for _, k := range kept {
+				if !(cand.End <= k.Start || cand.Start >= k.End) {
+					overlap = true
+					break
+				}
+			}
+			if !overlap {
+				kept = append(kept, cand)
+			}
+		}
+		sort.Slice(kept, func(i, j int) bool { return kept[i].Start < kept[j].Start })
+		out = append(out, kept...)
 	}
 	return out
 }

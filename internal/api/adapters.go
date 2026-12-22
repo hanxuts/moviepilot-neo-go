@@ -252,9 +252,181 @@ func NewPluginCapabilities(
 		EmbyUsers:      &pluginEmbyUserAdapter{ms: ms, db: database},
 		LocalUsers:     &pluginLocalUserAdapter{db: database},
 		Subscribes:     &pluginSubscribeAdapter{db: database, chain: subChain, repo: subRepo},
-		Notify:         pluginhost.DomainNotifyAdapter{Sender: notifier},
+		Notify: pluginhost.DomainNotifyAdapter{
+			Sender:       notifier,
+			ApproverFunc: makeTGApproverChecker(database),
+		},
 		Events:         bus,
 		LogSink:        &pluginLogSinkAdapter{logs: logs},
+	}
+}
+
+func makeTGApproverChecker(database *db.DB) func(ctx context.Context, req pluginsdk.CheckTGApproverRequest) (bool, error) {
+	return func(ctx context.Context, req pluginsdk.CheckTGApproverRequest) (bool, error) {
+		uid := strings.TrimSpace(req.UserID)
+		uname := strings.TrimPrefix(strings.TrimSpace(req.Username), "@")
+		if uid == "" && uname == "" {
+			return false, nil
+		}
+		matchList := func(raw string) bool {
+			for _, tok := range strings.FieldsFunc(raw, func(r rune) bool {
+				return r == ',' || r == ';' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+			}) {
+				clean := strings.TrimPrefix(strings.TrimSpace(tok), "@")
+				if clean == "" {
+					continue
+				}
+				if uid != "" && clean == uid {
+					return true
+				}
+				if uname != "" && strings.EqualFold(clean, uname) {
+					return true
+				}
+			}
+			return false
+		}
+		// 1. 若插件显式配置了专属审批 chat/admin ID，直接匹配
+		if matchList(req.PluginChatID) {
+			return true, nil
+		}
+		if database == nil {
+			return false, nil
+		}
+		// 2. 读取 systemconfig.Notifications 中的全部已启用 Telegram 渠道管理员 / 主接收人
+		raw, ok, err := database.GetConfig(ctx, "Notifications")
+		if err != nil || !ok || raw == nil {
+			return false, nil
+		}
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return false, nil
+		}
+		var list []map[string]any
+		if err := json.Unmarshal(b, &list); err != nil {
+			return false, nil
+		}
+		var appendConfigVal func(dst *[]string, v any)
+		appendConfigVal = func(dst *[]string, v any) {
+			if v == nil {
+				return
+			}
+			switch x := v.(type) {
+			case string:
+				if s := strings.TrimSpace(x); s != "" {
+					*dst = append(*dst, s)
+				}
+			case json.Number:
+				if s := strings.TrimSpace(x.String()); s != "" {
+					*dst = append(*dst, s)
+				}
+			case float64:
+				if !math.IsNaN(x) && !math.IsInf(x, 0) {
+					if math.Trunc(x) == x {
+						*dst = append(*dst, strconv.FormatInt(int64(x), 10))
+					} else {
+						*dst = append(*dst, strconv.FormatFloat(x, 'f', -1, 64))
+					}
+				}
+			case int:
+				*dst = append(*dst, strconv.Itoa(x))
+			case int64:
+				*dst = append(*dst, strconv.FormatInt(x, 10))
+			case uint64:
+				*dst = append(*dst, strconv.FormatUint(x, 10))
+			case []string:
+				for _, item := range x {
+					appendConfigVal(dst, item)
+				}
+			case []any:
+				for _, item := range x {
+					appendConfigVal(dst, item)
+				}
+			default:
+				if s := strings.TrimSpace(fmt.Sprintf("%v", v)); s != "" && s != "<nil>" {
+					*dst = append(*dst, s)
+				}
+			}
+		}
+		extractConfigVals := func(cfgMap map[string]any, keys ...string) string {
+			var parts []string
+			for k, v := range cfgMap {
+				for _, target := range keys {
+					if strings.EqualFold(strings.TrimSpace(k), target) {
+						appendConfigVal(&parts, v)
+						break
+					}
+				}
+			}
+			return strings.Join(parts, ",")
+		}
+		extractPrivateChatVals := func(cfgMap map[string]any, keys ...string) string {
+			raw := extractConfigVals(cfgMap, keys...)
+			if raw == "" {
+				return ""
+			}
+			var privateIDs []string
+			for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+				return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t'
+			}) {
+				tok := strings.TrimSpace(part)
+				if tok == "" || strings.HasPrefix(tok, "-") {
+					// 群聊/频道负 ID 严禁回退作为审批人，避免未配置 TELEGRAM_ADMINS 时放宽边界
+					continue
+				}
+				privateIDs = append(privateIDs, tok)
+			}
+			return strings.Join(privateIDs, ",")
+		}
+		checkChannelCfg := func(cfgMap map[string]any) bool {
+			if cfgMap == nil {
+				return false
+			}
+			admins := extractConfigVals(cfgMap, "TELEGRAM_ADMINS", "TG_ADMINS", "admins", "admin_users", "admin")
+			if strings.TrimSpace(admins) != "" {
+				return matchList(admins)
+			}
+			// 未单独配置 admins 时，仅允许回退匹配非负单聊主 chat_id / userid；严禁回退 TELEGRAM_USERS 或群聊负 ID
+			chats := extractPrivateChatVals(cfgMap, "TELEGRAM_CHAT_ID", "TG_CHAT_ID", "chat_id", "userid")
+			return matchList(chats)
+		}
+
+		sourceFilter := strings.TrimSpace(req.Source)
+		matchedAnyChannel := false
+		for _, item := range list {
+			if enabled, exists := item["enabled"].(bool); exists && !enabled {
+				continue
+			}
+			tp, _ := item["type"].(string)
+			if !strings.EqualFold(strings.TrimSpace(tp), "telegram") {
+				continue
+			}
+			chName, _ := item["name"].(string)
+			if sourceFilter != "" && !strings.EqualFold(sourceFilter, "telegram") && !strings.EqualFold(strings.TrimSpace(chName), sourceFilter) {
+				continue
+			}
+			matchedAnyChannel = true
+			cfgMap, _ := item["config"].(map[string]any)
+			if checkChannelCfg(cfgMap) {
+				return true, nil
+			}
+		}
+		// 若带 sourceFilter 未命中具体渠道名，放宽到所有已启用 Telegram 渠道再试一次
+		if !matchedAnyChannel && sourceFilter != "" {
+			for _, item := range list {
+				if enabled, exists := item["enabled"].(bool); exists && !enabled {
+					continue
+				}
+				tp, _ := item["type"].(string)
+				if !strings.EqualFold(strings.TrimSpace(tp), "telegram") {
+					continue
+				}
+				cfgMap, _ := item["config"].(map[string]any)
+				if checkChannelCfg(cfgMap) {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
 	}
 }
 
@@ -611,7 +783,7 @@ func (a *pluginEmbyUserAdapter) resolveEmbyServer(ctx context.Context, server st
 func (a *pluginEmbyUserAdapter) doEmbyAdminJSON(ctx context.Context, cfg mediaserver.ServerConfig, method, apiPath string, payload any, out any) error {
 	base := strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
 	prefix := "/emby"
-	if strings.EqualFold(cfg.Type, "jellyfin") {
+	if strings.EqualFold(cfg.Type, "jellyfin") || strings.HasSuffix(strings.ToLower(base), "/emby") {
 		prefix = ""
 	}
 	endpoint := base + prefix + apiPath
@@ -642,12 +814,43 @@ func (a *pluginEmbyUserAdapter) doEmbyAdminJSON(ctx context.Context, cfg mediase
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		detail := extractEmbyAdminErrorDetail(rawErr)
+		if detail != "" {
+			return fmt.Errorf("Emby/Jellyfin 管理接口返回 HTTP %d：%s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("Emby/Jellyfin 管理接口返回 HTTP %d", resp.StatusCode)
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 	}
 	return nil
+}
+
+func extractEmbyAdminErrorDetail(raw []byte) string {
+	txt := strings.TrimSpace(string(raw))
+	if txt == "" {
+		return ""
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err == nil {
+		for _, k := range []string{"Message", "message", "Error", "error", "detail"} {
+			if s, ok := payload[k].(string); ok && strings.TrimSpace(s) != "" {
+				txt = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	low := strings.ToLower(txt)
+	if strings.Contains(low, "already exists") {
+		return "该用户名在 Emby/Jellyfin 中已存在"
+	}
+	txt = strings.ReplaceAll(txt, "\r", " ")
+	txt = strings.ReplaceAll(txt, "\n", " ")
+	if len(txt) > 160 {
+		txt = txt[:160] + "..."
+	}
+	return txt
 }
 
 func (a *pluginEmbyUserAdapter) CreateEmbyUser(ctx context.Context, req pluginsdk.CreateEmbyUserRequest) (*pluginsdk.CreateEmbyUserResponse, error) {
@@ -670,25 +873,53 @@ func (a *pluginEmbyUserAdapter) CreateEmbyUser(ctx context.Context, req pluginsd
 	if err := a.doEmbyAdminJSON(ctx, cfg, http.MethodPost, "/Users/New", createPayload, &created); err != nil {
 		return &pluginsdk.CreateEmbyUserResponse{Success: false, Message: err.Error()}, nil
 	}
+	displayName := strings.TrimSpace(created.Name)
+	if displayName == "" {
+		displayName = strings.TrimSpace(req.Name)
+	}
+	rollbackCreated := func(stage string, stageErr error) *pluginsdk.CreateEmbyUserResponse {
+		if created.ID != "" {
+			if delErr := a.doEmbyAdminJSON(ctx, cfg, http.MethodDelete, "/Users/"+url.PathEscape(created.ID), nil, nil); delErr != nil {
+				return &pluginsdk.CreateEmbyUserResponse{
+					Success: false,
+					Server:  svName,
+					User:    &pluginsdk.EmbyUserSummary{ID: created.ID, Name: displayName},
+					Message: fmt.Sprintf("用户 %s 已在 %s 创建，但%s失败：%v；自动回滚删除也失败：%v", displayName, svName, stage, stageErr, delErr),
+				}
+			}
+			return &pluginsdk.CreateEmbyUserResponse{
+				Success: false,
+				Server:  svName,
+				Message: fmt.Sprintf("用户 %s 在 %s %s失败：%v（已自动回滚删除新建账号）", displayName, svName, stage, stageErr),
+			}
+		}
+		return &pluginsdk.CreateEmbyUserResponse{
+			Success: false,
+			Server:  svName,
+			Message: fmt.Sprintf("用户 %s 在 %s %s失败：%v", displayName, svName, stage, stageErr),
+		}
+	}
 	if created.ID != "" && req.Password != "" {
-		_ = a.doEmbyAdminJSON(ctx, cfg, http.MethodPost, "/Users/"+url.PathEscape(created.ID)+"/Password", map[string]any{
+		if err := a.doEmbyAdminJSON(ctx, cfg, http.MethodPost, "/Users/"+url.PathEscape(created.ID)+"/Password", map[string]any{
 			"Id":            created.ID,
+			"CurrentPw":     "",
 			"NewPw":         req.Password,
 			"ResetPassword": false,
-		}, nil)
+		}, nil); err != nil {
+			return rollbackCreated("设置初始密码", err), nil
+		}
 	}
 	if created.ID != "" && len(req.PolicyUpdates) > 0 {
-		_ = a.doEmbyAdminJSON(ctx, cfg, http.MethodPost, "/Users/"+url.PathEscape(created.ID)+"/Policy", req.PolicyUpdates, nil)
-	}
-	if created.Name == "" {
-		created.Name = strings.TrimSpace(req.Name)
+		if err := a.doEmbyAdminJSON(ctx, cfg, http.MethodPost, "/Users/"+url.PathEscape(created.ID)+"/Policy", req.PolicyUpdates, nil); err != nil {
+			return rollbackCreated("应用权限策略", err), nil
+		}
 	}
 	return &pluginsdk.CreateEmbyUserResponse{
 		Success: true,
 		Server:  svName,
 		User: &pluginsdk.EmbyUserSummary{
 			ID:   created.ID,
-			Name: created.Name,
+			Name: displayName,
 		},
 		Message: "创建 Emby 用户成功",
 	}, nil
@@ -1018,7 +1249,15 @@ func (a *pluginSubscribeAdapter) AddSubscribe(ctx context.Context, req pluginsdk
 	id, err := sc.AddSubscribe(ctx, rec, req.SkipIntercept, false)
 	if err != nil {
 		if req.ExistOK && strings.Contains(err.Error(), "已存在") {
-			return &pluginsdk.AddSubscribeResponse{Success: true, Message: err.Error()}, nil
+			var existID int64
+			if dup, derr := sc.FindDuplicateSubscribeExcluding(ctx, rec, 0); derr == nil && dup != nil && dup.ID > 0 {
+				existID = dup.ID
+			}
+			return &pluginsdk.AddSubscribeResponse{
+				Success:     true,
+				SubscribeID: existID,
+				Message:     err.Error(),
+			}, nil
 		}
 		return &pluginsdk.AddSubscribeResponse{Success: false, Message: err.Error()}, nil
 	}

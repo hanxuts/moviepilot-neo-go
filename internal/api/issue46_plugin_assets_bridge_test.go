@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -236,5 +237,46 @@ ui:
 	env.handler.ServeHTTP(rrSpaceFollow, httptest.NewRequest(http.MethodGet, spaceLoc, nil))
 	if rrSpaceFollow.Code != http.StatusOK || !strings.Contains(rrSpaceFollow.Body.String(), "space ok") {
 		t.Fatalf("跟随带空格签名重定向失败: code=%d body=%q", rrSpaceFollow.Code, rrSpaceFollow.Body.String())
+	}
+
+	// 9. POST /api/v1/plugin/assets-sign：Bearer JWT 预签发免 Cookie、免 302 的直达签名 URL（彻底兼容 iOS Safari / WebKit ITP 与 PWA SW）
+	rrSignAnon := doReqG3(t, env.handler, http.MethodPost, "/api/v1/plugin/assets-sign", "", "", `{"plugin_id":"HyruleCommunity","path":"ui/panel.html"}`)
+	if rrSignAnon.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录调用 /assets-sign 必须返回 401，实际 %d", rrSignAnon.Code)
+	}
+	rrSignOK := doReqG3(t, env.handler, http.MethodPost, "/api/v1/plugin/assets-sign", env.adminJWT, "", `{"plugin_id":"HyruleCommunity","path":"/api/v1/plugin/assets/HyruleCommunity/ui/panel.html?v=1.0.0-abc"}`)
+	if rrSignOK.Code != http.StatusOK {
+		t.Fatalf("Bearer JWT 调用 /assets-sign 应返回 200，实际 %d body=%s", rrSignOK.Code, rrSignOK.Body.String())
+	}
+	var signResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rrSignOK.Body.Bytes(), &signResp); err != nil || !signResp.Success || !strings.HasPrefix(signResp.Data.URL, "/api/v1/plugin/assets-signed/") || !strings.HasSuffix(signResp.Data.URL, "/HyruleCommunity/ui/panel.html?v=1.0.0-abc") {
+		t.Fatalf("预签名返回异常: %s", rrSignOK.Body.String())
+	}
+	// 拿预签名 URL 无 Cookie 无 Authorization 直接 GET 一步 200（无 302 跳转）
+	rrDirect := httptest.NewRecorder()
+	env.handler.ServeHTTP(rrDirect, httptest.NewRequest(http.MethodGet, signResp.Data.URL, nil))
+	if rrDirect.Code != http.StatusOK || !strings.Contains(rrDirect.Body.String(), "ok") {
+		t.Fatalf("预签名 URL 直达应返回 200，实际 %d body=%q", rrDirect.Code, rrDirect.Body.String())
+	}
+	// 越界、跨插件、manifest.yaml 与远程 URL 必须全部拒绝
+	for _, bad := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"cross_plugin", `{"plugin_id":"HyruleCommunity","path":"/api/v1/plugin/assets/OtherPlugin/ui/panel.html"}`, http.StatusForbidden},
+		{"traversal", `{"plugin_id":"HyruleCommunity","path":"../OtherPlugin/ui/panel.html"}`, http.StatusForbidden},
+		{"manifest", `{"plugin_id":"HyruleCommunity","path":"manifest.yaml"}`, http.StatusForbidden},
+		{"remote_url", `{"plugin_id":"HyruleCommunity","path":"https://evil.example/a.html"}`, http.StatusBadRequest},
+	} {
+		rrBad := doReqG3(t, env.handler, http.MethodPost, "/api/v1/plugin/assets-sign", env.adminJWT, "", bad.body)
+		if rrBad.Code != bad.want {
+			t.Fatalf("异常用例 %s 期望 %d，实际 %d body=%s", bad.name, bad.want, rrBad.Code, rrBad.Body.String())
+		}
 	}
 }

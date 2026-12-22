@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -30,6 +32,8 @@ func (s *Server) registerPluginEcosystemRoutes() {
 
 	// 沙箱 iframe 静态资产签名路径前缀（仅校验绑定单插件的 HMAC 资产令牌，支持 opaque origin 子资源加载）
 	s.mux.HandleFunc("GET /api/v1/plugin/assets-signed/{token}/{id}/{rest...}", s.handlePluginSignedAsset)
+	// 沙箱 iframe 静态资产预签名端点（供已登录前端通过 Bearer JWT 预先换取免 Cookie、免 302 的直达签名 URL，彻底兼容 iOS Safari / WebKit ITP 与 PWA SW）
+	s.mux.HandleFunc("POST /api/v1/plugin/assets-sign", s.RequireUser(s.handlePluginAssetSign))
 	// 社区沙箱 iframe 官方零依赖 postMessage Bridge 客户端 SDK（公共只读脚本，同时兼容 /plugin-bridge.js 别名）
 	s.mux.HandleFunc("GET /api/v1/plugin/bridge.js", s.handlePluginBridgeJS)
 	s.mux.HandleFunc("GET /plugin-bridge.js", s.handlePluginBridgeJS)
@@ -76,6 +80,104 @@ func (s *Server) handlePluginSignedAsset(w http.ResponseWriter, r *http.Request)
 	}
 	// 实时二次校验 ui:esm 权限，确保管理员撤销授权后尚未过期的短时资产令牌立即失效（Fail-Closed 403）
 	s.deps.PluginManager.ServeAsset(w, r, id, rest)
+}
+
+func (s *Server) handlePluginAssetSign(w http.ResponseWriter, r *http.Request) {
+	if s.deps.PluginManager == nil {
+		writeDetailError(w, http.StatusServiceUnavailable, "插件宿主未启用")
+		return
+	}
+	var req struct {
+		PluginID string `json:"plugin_id"`
+		Path     string `json:"path"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeDetailError(w, http.StatusBadRequest, "签名请求参数无效")
+		return
+	}
+	pluginID := strings.TrimSpace(req.PluginID)
+	rawPath := strings.TrimSpace(req.Path)
+	if pluginID == "" || strings.Contains(pluginID, "/") || strings.Contains(pluginID, "\\") || strings.Contains(pluginID, "..") {
+		writeDetailError(w, http.StatusBadRequest, "plugin_id 无效")
+		return
+	}
+	if rawPath == "" {
+		writeDetailError(w, http.StatusBadRequest, "path 不能为空")
+		return
+	}
+	if strings.Contains(rawPath, "\\") || strings.HasPrefix(rawPath, "//") || strings.Contains(rawPath, "://") {
+		writeDetailError(w, http.StatusBadRequest, "仅允许签名本地插件资产路径")
+		return
+	}
+
+	// 拆分可选查询串（保留 ?v=... / ?reload=... 缓存版本参数）
+	pathPart := rawPath
+	queryPart := ""
+	if hashIdx := strings.IndexByte(pathPart, '#'); hashIdx >= 0 {
+		pathPart = pathPart[:hashIdx]
+	}
+	if qIdx := strings.IndexByte(pathPart, '?'); qIdx >= 0 {
+		queryPart = pathPart[qIdx+1:]
+		pathPart = pathPart[:qIdx]
+	}
+
+	// 支持传入完整 /api/v1/plugin/assets/{id}/{relPath} 或相对路径 ui/panel.html
+	relPath := pathPart
+	encodedPrefix := "/api/v1/plugin/assets/" + url.PathEscape(pluginID) + "/"
+	rawPrefix := "/api/v1/plugin/assets/" + pluginID + "/"
+	switch {
+	case strings.HasPrefix(relPath, encodedPrefix):
+		relPath = strings.TrimPrefix(relPath, encodedPrefix)
+	case strings.HasPrefix(relPath, rawPrefix):
+		relPath = strings.TrimPrefix(relPath, rawPrefix)
+	case strings.HasPrefix(relPath, "/"):
+		writeDetailError(w, http.StatusForbidden, "禁止跨插件或越界路径签名")
+		return
+	}
+
+	if unescaped, err := url.PathUnescape(relPath); err == nil {
+		relPath = unescaped
+	} else {
+		writeDetailError(w, http.StatusBadRequest, "资产路径编码无效")
+		return
+	}
+	if strings.Contains(relPath, "\\") || strings.Contains(relPath, "..") {
+		writeDetailError(w, http.StatusForbidden, "资产路径不允许包含路径穿越")
+		return
+	}
+	cleanRel := strings.TrimPrefix(path.Clean("/"+strings.TrimLeft(relPath, "/")), "/")
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") ||
+		cleanRel == "manifest.yaml" || cleanRel == "plugin.json" ||
+		cleanRel == "bin" || strings.HasPrefix(cleanRel, "bin/") {
+		writeDetailError(w, http.StatusForbidden, "不允许签名该资产路径")
+		return
+	}
+
+	token, err := s.deps.PluginManager.SignAssetToken(pluginID, 0)
+	if err != nil {
+		writeDetailError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	rawSegs := strings.Split(cleanRel, "/")
+	escapedSegs := make([]string, 0, len(rawSegs))
+	for _, seg := range rawSegs {
+		if seg != "" {
+			escapedSegs = append(escapedSegs, url.PathEscape(seg))
+		}
+	}
+	signedURL := "/api/v1/plugin/assets-signed/" + url.PathEscape(token) + "/" + url.PathEscape(pluginID) + "/" + strings.Join(escapedSegs, "/")
+	if queryPart != "" {
+		signedURL += "?" + queryPart
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"url":        signedURL,
+			"expires_at": time.Now().Add(pluginhost.DefaultAssetSignTTL).Unix(),
+		},
+	})
 }
 
 // ==================== A6：透明代理与短时签名 ====================

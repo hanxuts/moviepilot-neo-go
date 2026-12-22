@@ -159,7 +159,6 @@ export default function SitesPage() {
   const handleViewModeChange = (mode: SiteViewMode) => {
     setViewMode(mode)
     setSelectedIds(new Set())
-    if (mode === 'table') setSortMode(false)
     try {
       window.localStorage?.setItem(SITE_VIEW_STORAGE_KEY, mode)
     } catch {
@@ -217,7 +216,7 @@ export default function SitesPage() {
 
   const sites = useMemo(() => {
     if (optimisticOrder) return optimisticOrder
-    return [...(sitesQ.data || [])].sort((a, b) => (a.pri ?? 999) - (b.pri ?? 999))
+    return [...(sitesQ.data || [])].sort((a, b) => (a.pri ?? 999) - (b.pri ?? 999) || a.id - b.id)
   }, [sitesQ.data, optimisticOrder])
 
   const statMap = useMemo(() => {
@@ -479,10 +478,12 @@ export default function SitesPage() {
       const res = await api.post<unknown>('site/priorities', priorities)
       const fail = getApiFailureMessage(res, '保存优先级失败')
       if (fail) throw new Error(fail)
+      return ordered
     },
-    onSuccess: () => {
-      toast.success('站点优先级已保存')
+    onSuccess: ordered => {
+      qc.setQueryData<SiteItem[]>(['sites'], ordered)
       setOptimisticOrder(null)
+      toast.success('站点优先级已保存')
       void invalidateSiteQueries(qc)
     },
     onError: err => {
@@ -553,8 +554,23 @@ export default function SitesPage() {
     }
   }
 
+  const hasActiveFilter = statusFilter !== 'all' || typeFilter !== 'all' || Boolean(searchQuery.trim())
+  const canReorder = sortMode && sites.length > 1 && !hasActiveFilter
+  const reorderDisabledReason = '当前处于搜索或筛选状态，清空筛选后可拖拽或按钮调整优先级'
+
+  const resetFilters = () => {
+    setStatusFilter('all')
+    setTypeFilter('all')
+    setSearchQuery('')
+  }
+
+  const enterSortMode = () => {
+    if (hasActiveFilter) resetFilters()
+    setSortMode(true)
+  }
+
   const handleDropOnCard = (targetId: number) => {
-    if (draggedId === null || draggedId === targetId) {
+    if (!canReorder || draggedId === null || draggedId === targetId) {
       setDraggedId(null)
       setDragOverId(null)
       return
@@ -573,6 +589,7 @@ export default function SitesPage() {
   }
 
   const handleMoveCard = (siteId: number, direction: 'up' | 'down') => {
+    if (!canReorder) return
     const list = [...sites]
     const fromIdx = list.findIndex(s => s.id === siteId)
     if (fromIdx < 0) return
@@ -599,14 +616,12 @@ export default function SitesPage() {
   }
 
   const toggleQuickStatusFilter = (target: SiteStatusFilter) => {
-    setSortMode(false)
     setStatusFilter(prev => (prev === target ? 'all' : target))
   }
 
   const activeStatusLabel =
     SITE_STATUS_FILTER_OPTIONS.find(o => o.value === statusFilter)?.label || '全部状态'
 
-  const canDragSort = sortMode && viewMode === 'card' && statusFilter === 'all' && typeFilter === 'all' && !searchQuery.trim()
   useSearchShortcut(searchInputRef, activeTab === 'list' && sites.length > 0)
   const mobileActiveFilterCount = (statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0) + (sortMode ? 1 : 0)
   const selectedSites = useMemo(() => filteredSites.filter(s => selectedIds.has(s.id)), [filteredSites, selectedIds])
@@ -780,7 +795,6 @@ export default function SitesPage() {
                           key={opt.value}
                           onClick={() => {
                             setStatusFilter(opt.value)
-                            if (opt.value !== 'all') setSortMode(false)
                           }}
                           className="justify-between"
                         >
@@ -807,7 +821,6 @@ export default function SitesPage() {
                     value={typeFilter}
                     onValueChange={v => {
                       setTypeFilter(v)
-                      if (v !== 'all') setSortMode(false)
                     }}
                     options={[
                       { value: 'all', label: '全部' },
@@ -841,24 +854,31 @@ export default function SitesPage() {
                     ]}
                   />
 
-                  {viewMode === 'card' && (
-                    <Button
-                      size="sm"
-                      variant={sortMode ? 'tonal' : 'ghost'}
-                      onClick={() => {
-                        if (!sortMode && (statusFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim())) {
-                          setStatusFilter('all')
-                          setTypeFilter('all')
-                          setSearchQuery('')
-                        }
-                        setSortMode(v => !v)
-                      }}
-                      title="拖拽或点击按钮调整站点优先级"
-                    >
-                      <ArrowUpDown className="h-3.5 w-3.5" />
-                      {sortMode ? '完成排序' : '排序'}
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant={sortMode ? 'tonal' : 'secondary'}
+                    aria-pressed={sortMode}
+                    disabled={!sortMode && sites.length < 2}
+                    onClick={() => {
+                      if (!sortMode) {
+                        enterSortMode()
+                      } else {
+                        setSortMode(false)
+                      }
+                    }}
+                    title={
+                      !sortMode && sites.length < 2
+                        ? '至少需要 2 个站点才可调整优先级'
+                        : sortMode
+                          ? '退出优先级调序模式'
+                          : hasActiveFilter
+                            ? '当前处于搜索或筛选状态，点击将清空筛选并进入优先级调序'
+                            : '拖拽或点击按钮调整站点优先级（数值越小越优先）'
+                    }
+                  >
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                    {sortMode ? '完成调序' : '调整优先级'}
+                  </Button>
 
                   <Button
                     size="sm"
@@ -1017,13 +1037,43 @@ export default function SitesPage() {
             </div>
           )}
 
-          {/* 按需排序模式状态条（仅开启排序时出现） */}
+          {/* 按需调序模式状态条（区分可调序态与筛选暂停态，避免拖拽禁用时产生困惑） */}
           {sortMode && sites.length > 0 && (
-            <div className="mp-well px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-              <span className="text-[var(--fg-secondary)]">拖拽卡片或点击前移/后移按钮调整站点优先级，自动保存</span>
-              <Button size="xs" variant="tonal" onClick={() => setSortMode(false)}>
-                退出排序
-              </Button>
+            <div
+              role="status"
+              className={cn(
+                'px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs',
+                hasActiveFilter
+                  ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                  : 'mp-well text-[var(--fg-secondary)]',
+              )}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {hasActiveFilter ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                )}
+                <span>
+                  {hasActiveFilter
+                    ? '当前处于搜索或筛选状态，拖拽与快捷调序已暂停；清空筛选后可继续调整优先级'
+                    : savePrioritiesMut.isPending
+                      ? '正在保存站点优先级...'
+                      : viewMode === 'table'
+                        ? '拖动行或使用上移/下移按钮可调整优先级（数值越小越优先），自动保存'
+                        : '拖动卡片或使用上移/下移按钮可调整优先级（数值越小越优先），自动保存'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hasActiveFilter && (
+                  <Button size="xs" variant="secondary" onClick={resetFilters}>
+                    清空筛选
+                  </Button>
+                )}
+                <Button size="xs" variant="tonal" onClick={() => setSortMode(false)}>
+                  完成调序
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1056,11 +1106,7 @@ export default function SitesPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => {
-                        setStatusFilter('all')
-                        setTypeFilter('all')
-                        setSearchQuery('')
-                      }}
+                      onClick={resetFilters}
                     >
                       重置筛选
                     </Button>
@@ -1086,6 +1132,35 @@ export default function SitesPage() {
               testingId={testingId}
               syncingId={syncingId}
               resettingCircuitDomain={resettingCircuitDomain}
+              sortMode={sortMode}
+              reorderDisabled={!canReorder}
+              reorderDisabledReason={reorderDisabledReason}
+              draggedId={draggedId}
+              dragOverId={dragOverId}
+              onMoveUp={id => handleMoveCard(id, 'up')}
+              onMoveDown={id => handleMoveCard(id, 'down')}
+              onDragStart={(id, e) => {
+                if (!canReorder) return
+                setDraggedId(id)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragOver={(id, e) => {
+                if (!canReorder) return
+                e.preventDefault()
+                if (dragOverId !== id) setDragOverId(id)
+              }}
+              onDragLeave={id => {
+                if (dragOverId === id) setDragOverId(null)
+              }}
+              onDrop={(id, e) => {
+                if (!canReorder) return
+                e.preventDefault()
+                handleDropOnCard(id)
+              }}
+              onDragEnd={() => {
+                setDraggedId(null)
+                setDragOverId(null)
+              }}
               onToggleSelect={id =>
                 setSelectedIds(prev => {
                   const next = new Set(prev)
@@ -1113,11 +1188,14 @@ export default function SitesPage() {
                   site={site}
                   stat={statMap.get(site.domain)}
                   userData={userDataMap.get(site.domain)}
-                  sortMode={canDragSort}
+                  sortMode={sortMode}
+                  reorderDisabled={!canReorder}
+                  reorderDisabledReason={reorderDisabledReason}
                   canMoveUp={idx > 0}
                   canMoveDown={idx < filteredSites.length - 1}
                   onMoveUp={() => handleMoveCard(site.id, 'up')}
                   onMoveDown={() => handleMoveCard(site.id, 'down')}
+                  onEnterSortMode={sites.length > 1 ? enterSortMode : undefined}
                   isDragging={draggedId === site.id}
                   isDragOver={dragOverId === site.id && draggedId !== site.id}
                   testing={testingId === site.id}
@@ -1130,12 +1208,12 @@ export default function SitesPage() {
                   onDelete={() => setDeleteTarget(site)}
                   onResetCircuit={() => resetCircuitMut.mutate({ domain: site.domain, label: site.name })}
                   onDragStart={e => {
-                    if (!canDragSort) return
+                    if (!canReorder) return
                     setDraggedId(site.id)
                     e.dataTransfer.effectAllowed = 'move'
                   }}
                   onDragOver={e => {
-                    if (!canDragSort) return
+                    if (!canReorder) return
                     e.preventDefault()
                     if (dragOverId !== site.id) setDragOverId(site.id)
                   }}
@@ -1143,7 +1221,7 @@ export default function SitesPage() {
                     if (dragOverId === site.id) setDragOverId(null)
                   }}
                   onDrop={e => {
-                    if (!canDragSort) return
+                    if (!canReorder) return
                     e.preventDefault()
                     handleDropOnCard(site.id)
                   }}

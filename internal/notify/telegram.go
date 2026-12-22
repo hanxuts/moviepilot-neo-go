@@ -1167,6 +1167,33 @@ func (t *TelegramClient) Edit(ctx context.Context, msg domain.NotificationMessag
 		payload["reply_markup"] = map[string]any{"inline_keyboard": [][]any{}}
 	}
 	_, err = t.callAPI(ctx, "editMessageText", payload)
+	if err != nil && isNoTextToEditErr(err) {
+		// 原消息为带海报的 sendPhoto 媒体消息时，editMessageText 会报错，自动切换 editMessageCaption 原地更新图文并保留海报。
+		// 必须按 Telegram UTF-16 码元上限（1024）且保持 HTML 标签闭合截断，避免含 Emoji 时超长或劈裂标签。
+		captionHTML := formatSafeTelegramCaptionHTML(legacyHTML)
+		captionPayload := map[string]any{
+			"chat_id":      chatID,
+			"message_id":   msgID,
+			"caption":      captionHTML,
+			"parse_mode":   "HTML",
+			"reply_markup": payload["reply_markup"],
+		}
+		_, err = t.callAPI(ctx, "editMessageCaption", captionPayload)
+		if err != nil && isExtendedButtonRejectedErr(err) {
+			if plainKB := BuildInlineKeyboard(richButtons, false); plainKB != nil {
+				captionPayload["reply_markup"] = plainKB
+			} else {
+				captionPayload["reply_markup"] = map[string]any{"inline_keyboard": [][]any{}}
+			}
+			_, err = t.callAPI(ctx, "editMessageCaption", captionPayload)
+		}
+		if err != nil && isLegacyHTMLRejectedErr(err) {
+			delete(captionPayload, "parse_mode")
+			captionPayload["caption"] = truncateUTF16Safe(StripHTMLToPlainText(legacyHTML), 1020)
+			_, err = t.callAPI(ctx, "editMessageCaption", captionPayload)
+		}
+		return ignoreNotModifiedError(err)
+	}
 	if err != nil && isExtendedButtonRejectedErr(err) {
 		if plainKB := BuildInlineKeyboard(richButtons, false); plainKB != nil {
 			payload["reply_markup"] = plainKB
@@ -1181,6 +1208,51 @@ func (t *TelegramClient) Edit(ctx context.Context, msg domain.NotificationMessag
 		_, err = t.callAPI(ctx, "editMessageText", payload)
 	}
 	return ignoreNotModifiedError(err)
+}
+
+func formatSafeTelegramCaptionHTML(legacyHTML string) string {
+	segs := SplitRichHTMLBalancedWithFirstLimit(legacyHTML, TelegramLegacyCaptionMaxChars, TelegramLegacyMaxChars)
+	if len(segs) > 0 && strings.TrimSpace(segs[0]) != "" && telegramUTF16Len(segs[0]) <= 1024 {
+		return segs[0]
+	}
+	return truncateUTF16Safe(StripHTMLToPlainText(legacyHTML), 1020)
+}
+
+func truncateUTF16Safe(s string, maxUnits int) string {
+	if maxUnits <= 0 || s == "" {
+		return ""
+	}
+	if telegramUTF16Len(s) <= maxUnits {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	units := 0
+	for _, r := range s {
+		step := 1
+		if r > 0xFFFF {
+			step = 2
+		}
+		if units+step > maxUnits {
+			break
+		}
+		b.WriteRune(r)
+		units += step
+	}
+	return b.String()
+}
+
+func isNoTextToEditErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *HTTPStatusError
+	if errors.As(err, &se) {
+		low := strings.ToLower(se.Body)
+		return strings.Contains(low, "there is no text in the message to edit") ||
+			strings.Contains(low, "message_not_text")
+	}
+	return false
 }
 
 func ignoreNotModifiedError(err error) error {
@@ -1220,27 +1292,21 @@ func (t *TelegramClient) PollingEnabled() bool {
 }
 
 // IsAdminUser 判断发送方用户是否具备 Telegram 管理员命令权限：
+// - from 为空或 ID == 0 时严格 Fail-Closed 返回 false；
 // - 显式配置了 TELEGRAM_ADMINS 时，仅管理员列表内用户返回 true；
-// - 未配置管理员但配置了 TELEGRAM_USERS 时，仅命中 TELEGRAM_CHAT_ID 的拥有者返回 true；
-// - 单人自建（仅配置 TELEGRAM_CHAT_ID）时，已通过白名单校验的用户默认视为管理员。
+// - 未配置管理员时，仅允许命中非负单聊 TELEGRAM_CHAT_ID 的拥有者返回 true（群聊负 ID 与 TELEGRAM_USERS 绝不回退放行）。
 func (t *TelegramClient) IsAdminUser(from *TelegramUser) bool {
-	if t == nil {
+	if t == nil || from == nil || from.ID == 0 {
 		return false
 	}
-	userStr := ""
-	if from != nil && from.ID != 0 {
-		userStr = strconv.FormatInt(from.ID, 10)
-	}
+	userStr := strconv.FormatInt(from.ID, 10)
 	if len(t.adminUsers) > 0 {
-		return userStr != "" && t.adminUsers[userStr]
+		return t.adminUsers[userStr]
 	}
-	if len(t.allowedUsers) > 0 {
-		return userStr != "" && t.allowedChats[userStr]
-	}
-	if len(t.allowedChats) == 0 {
+	if len(t.allowedChats) == 0 || strings.HasPrefix(userStr, "-") {
 		return false
 	}
-	return userStr == "" || t.allowedChats[userStr]
+	return t.allowedChats[userStr]
 }
 
 // SetMyCommands 向 Telegram Bot API 注册机器人斜杠命令菜单。

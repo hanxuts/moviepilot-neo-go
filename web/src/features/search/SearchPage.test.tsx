@@ -198,13 +198,12 @@ describe('SearchPage 1:1 复刻：清爽页头、双接口精准搜索、8 维�
     expect(screen.getByText('中文字幕加分')).toBeInTheDocument()
     expect(screen.getByText('+45')).toBeInTheDocument()
 
-    // 页头主标题对齐侧栏为「搜索结果」，筛选条默认仅平铺核心 4 项并折叠次要维度
+    // 页头主标题对齐侧栏为「搜索结果」，桌面宽屏下常规筛选按钮直接平铺，不展示空壳「更多筛选」
     expect(screen.getByRole('heading', { level: 1, name: '搜索结果' })).toBeInTheDocument()
-    const moreFilterBtn = screen.getByRole('button', { name: /更多筛选/ })
-    expect(moreFilterBtn).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(moreFilterBtn)
-    expect(moreFilterBtn).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('button', { name: /全部筛选/ })).toBeInTheDocument()
+    for (const label of ['规则推荐', '仅 Free', '站点', '分辨率', '促销', '质量', '季集', '字幕', '制作组', '视频编码']) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: /更多筛选/ })).not.toBeInTheDocument()
 
     // 通过页头「更多」菜单切换到列表视图并验证渲染与持久化
     fireEvent.keyDown(screen.getByRole('button', { name: '更多搜索操作' }), { key: 'Enter' })

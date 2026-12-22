@@ -105,10 +105,12 @@ import { normalizeLogScopesResponse, type RawLogScopesPayload } from '@/features
 import { loadStoredSearchSelection } from '@/features/search/searchSelection'
 import { SITE_AUTH_SETTINGS_PATH } from '@/features/sites/SiteAuthRequiredNotice'
 import { invalidateSiteAuthQueries } from '@/features/sites/useSiteAuthStatus'
+import { SubscribeApprovalModal } from '@/features/subscribe/SubscribeApprovalNotice'
 import { ShortcutToolsMenu } from './ShortcutToolsMenu'
 import type { ActiveShortcutModal } from './ShortcutModals'
 import { SHORTCUT_TOOLS, type ShortcutTool, matchShortcutTools } from './shortcutTools'
 import { consumeLoginEntrance } from '@/features/auth/loginTransition'
+import { mergePluginNavigation, type NavGroup, type NavItem, type PluginNavEntry } from './pluginNavigation'
 
 const LazyLogModal = lazy(() =>
   import('@/features/logs/LogModal').then(m => ({ default: m.LogModal })),
@@ -123,18 +125,23 @@ const LazyShortcutModalsHost = lazy(() =>
   import('./ShortcutModals').then(m => ({ default: m.ShortcutModalsHost })),
 )
 
-interface NavItem {
-  to: string
-  label: string
-  icon: React.ComponentType<{ className?: string }>
-  exact?: boolean
-  matchPrefixes?: string[]
-}
+const ADMIN_ONLY_ROUTE_PREFIXES = [
+  '/resource',
+  '/search',
+  '/dashboard',
+  '/workflows',
+  '/downloads',
+  '/history',
+  '/files',
+  '/plugins',
+  '/sites',
+  '/settings',
+  '/logs',
+] as const
 
-interface NavGroup {
-  id: string
-  label?: string
-  items: NavItem[]
+function isAdminOnlyPathname(pathname: string): boolean {
+  if (pathname === '/') return true
+  return ADMIN_ONLY_ROUTE_PREFIXES.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
 }
 
 // 5 个分组严格按旧版 MoviePilot-Neo 顺序排列
@@ -142,8 +149,8 @@ const NAV_GROUPS: NavGroup[] = [
   {
     id: 'start',
     items: [
-      { to: '/', label: '仪表板', icon: Home, exact: true },
-      { to: '/resource', label: '搜索结果', icon: Search, matchPrefixes: ['/resource', '/search'] },
+      { to: '/', label: '仪表板', icon: Home, exact: true, adminOnly: true },
+      { to: '/resource', label: '搜索结果', icon: Search, matchPrefixes: ['/resource', '/search'], adminOnly: true },
     ],
   },
   {
@@ -161,26 +168,26 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/subscribe/movie', label: '电影', icon: Film },
       { to: '/subscribe/tv', label: '电视剧', icon: Tv },
-      { to: '/workflows', label: '工作流', icon: Workflow },
+      { to: '/workflows', label: '工作流', icon: Workflow, adminOnly: true },
     ],
   },
   {
     id: 'organize',
     label: '整理',
     items: [
-      { to: '/downloads', label: '下载管理', icon: Download },
-      { to: '/history', label: '整理历史', icon: Clapperboard },
-      { to: '/files', label: '文件管理', icon: FolderOpen },
+      { to: '/downloads', label: '下载管理', icon: Download, adminOnly: true },
+      { to: '/history', label: '整理历史', icon: Clapperboard, adminOnly: true },
+      { to: '/files', label: '文件管理', icon: FolderOpen, adminOnly: true },
     ],
   },
   {
     id: 'system',
     label: '系统',
     items: [
-      { to: '/plugins', label: '插件', icon: Puzzle },
-      { to: '/sites', label: '站点', icon: Globe },
-      { to: '/settings', label: '设定', icon: Settings },
-      { to: '/logs', label: '日志', icon: ScrollText },
+      { to: '/plugins', label: '插件', icon: Puzzle, adminOnly: true },
+      { to: '/sites', label: '站点', icon: Globe, adminOnly: true },
+      { to: '/settings', label: '设定', icon: Settings, adminOnly: true },
+      { to: '/logs', label: '日志', icon: ScrollText, adminOnly: true },
     ],
   },
 ]
@@ -192,7 +199,7 @@ const QUICK_JUMP_PAGES: NavItem[] = [
   { to: '/profile', label: '个人资料', icon: User },
 ]
 
-// 移动端底部主导航（PWA 订阅、搜索优先：订阅 | 搜索 | 仪表板 | 日历 | 更多）
+// 移动端底部主导航（超管：订阅 | 搜索 | 仪表板 | 日历 | 更多；普通成员：推荐 | 探索 | 订阅 | 日历 | 更多）
 const MOBILE_PRIMARY_TABS: NavItem[] = [
   { to: '/subscribe/tv', label: '订阅', icon: Tv, matchPrefixes: ['/subscribe'] },
   { to: '/resource', label: '搜索', icon: Search, matchPrefixes: ['/resource', '/search'] },
@@ -200,11 +207,18 @@ const MOBILE_PRIMARY_TABS: NavItem[] = [
   { to: '/calendar', label: '日历', icon: CalendarDays },
 ]
 
-// 移动端「更多」抽屉第一分组：原底栏下载/整理及文件与云盘
+const MOBILE_MEMBER_PRIMARY_TABS: NavItem[] = [
+  { to: '/recommend', label: '推荐', icon: Star },
+  { to: '/discover', label: '探索', icon: Compass },
+  { to: '/subscribe/tv', label: '订阅', icon: Tv, matchPrefixes: ['/subscribe'] },
+  { to: '/calendar', label: '日历', icon: CalendarDays },
+]
+
+// 移动端「更多」抽屉第一分组：原底栏下载/整理及文件与云盘（管理员专属）
 const MOBILE_MORE_TASK_ITEMS: Array<NavItem & { desc: string }> = [
-  { to: '/downloads', label: '下载管理', desc: '活跃任务与队列', icon: Download },
-  { to: '/history', label: '整理历史', desc: '入库记录与重试', icon: Clapperboard },
-  { to: '/files', label: '文件管理', desc: '本地与网盘', icon: FolderOpen },
+  { to: '/downloads', label: '下载管理', desc: '活跃任务与队列', icon: Download, adminOnly: true },
+  { to: '/history', label: '整理历史', desc: '入库记录与重试', icon: Clapperboard, adminOnly: true },
+  { to: '/files', label: '文件管理', desc: '本地与网盘', icon: FolderOpen, adminOnly: true },
 ]
 
 // 移动端「更多」抽屉第二分组：发现与订阅（剔除底部主导航已直达的订阅/搜索/仪表板/日历）
@@ -212,14 +226,14 @@ const MOBILE_MORE_MEDIA_ITEMS: Array<NavItem & { desc: string }> = [
   { to: '/recommend', label: '推荐', desc: '热门榜单', icon: Star },
   { to: '/discover', label: '探索', desc: '按条件找片', icon: Compass },
   { to: '/subscribe/movie', label: '电影订阅', desc: '电影追更管理', icon: Film },
-  { to: '/workflows', label: '工作流', desc: '自动化编排', icon: Workflow },
+  { to: '/workflows', label: '工作流', desc: '自动化编排', icon: Workflow, adminOnly: true },
 ]
 
 const MOBILE_MORE_SYSTEM_ITEMS: NavItem[] = [
-  { to: '/sites', label: '站点', icon: Globe },
-  { to: '/plugins', label: '插件', icon: Puzzle },
-  { to: '/settings', label: '设定', icon: Settings },
-  { to: '/logs', label: '日志', icon: ScrollText },
+  { to: '/sites', label: '站点', icon: Globe, adminOnly: true },
+  { to: '/plugins', label: '插件', icon: Puzzle, adminOnly: true },
+  { to: '/settings', label: '设定', icon: Settings, adminOnly: true },
+  { to: '/logs', label: '日志', icon: ScrollText, adminOnly: true },
 ]
 
 const RECENT_SEARCH_KEY = 'mp-neo-recent-searches'
@@ -626,9 +640,11 @@ function IconTooltip({
 function NavbarInlineSearch({
   onNavigate,
   onRunTool,
+  isSuperuser = true,
 }: {
   onNavigate?: () => void
   onRunTool: (tool: ShortcutTool) => void
+  isSuperuser?: boolean
 }) {
   const navigate = useNavigate()
   const wrapperRef = useRef<HTMLDivElement | null>(null)
@@ -718,13 +734,17 @@ function NavbarInlineSearch({
     if (!trimmedQuery) return []
     const lower = trimmedQuery.toLowerCase()
     return QUICK_JUMP_PAGES.filter(item => {
+      if (!isSuperuser && item.adminOnly) return false
       if (item.label.toLowerCase().includes(lower) || item.to.toLowerCase().includes(lower)) return true
       const aliases = NAV_ITEM_KEYWORDS[item.to] || []
       return aliases.some(alias => alias.toLowerCase().includes(lower))
     }).slice(0, 6)
-  }, [trimmedQuery])
+  }, [trimmedQuery, isSuperuser])
 
-  const matchedTools = useMemo(() => matchShortcutTools(trimmedQuery, 6), [trimmedQuery])
+  const matchedTools = useMemo(
+    () => (isSuperuser ? matchShortcutTools(trimmedQuery, 6) : []),
+    [trimmedQuery, isSuperuser],
+  )
 
   const closeOverlay = () => {
     setDropdownOpen(false)
@@ -835,8 +855,12 @@ function NavbarInlineSearch({
     { to: '/recommend', label: '推荐', icon: Star },
     { to: '/discover', label: '探索', icon: Compass },
     { to: '/subscribe/tv', label: '剧集订阅', icon: Tv },
-    { to: '/downloads', label: '下载管理', icon: Download },
-    { to: '/history', label: '整理历史', icon: Clapperboard },
+    ...(isSuperuser
+      ? [
+          { to: '/downloads', label: '下载管理', icon: Download },
+          { to: '/history', label: '整理历史', icon: Clapperboard },
+        ]
+      : []),
   ] as const
 
   // 构建有序键盘候选项列表，驱动 ArrowDown / ArrowUp / Enter 与 aria-activedescendant
@@ -846,10 +870,14 @@ function NavbarInlineSearch({
           id: `navbar-search-opt-media-${action.type}`,
           onSelect: () => goMediaBrowse(action.type),
         })),
-        {
-          id: 'navbar-search-opt-history',
-          onSelect: () => goHistorySearch(),
-        },
+        ...(isSuperuser
+          ? [
+              {
+                id: 'navbar-search-opt-history',
+                onSelect: () => goHistorySearch(),
+              },
+            ]
+          : []),
         ...matchedSubscribes.map(sub => ({
           id: `navbar-search-opt-sub-${sub.id}`,
           onSelect: () => goSubscribeItem(sub),
@@ -865,10 +893,14 @@ function NavbarInlineSearch({
             onRunTool(tool)
           },
         })),
-        {
-          id: 'navbar-search-opt-site-resource',
-          onSelect: () => goSiteResourceSearch(),
-        },
+        ...(isSuperuser
+          ? [
+              {
+                id: 'navbar-search-opt-site-resource',
+                onSelect: () => goSiteResourceSearch(),
+              },
+            ]
+          : []),
       ]
     : [
         ...recentSearches.map((term, idx) => ({
@@ -1161,8 +1193,8 @@ function NavbarInlineSearch({
                     )
                   })}
 
-                  {/* 整理历史（紧随媒体搜索动作，对齐旧版 SearchBarDialog.vue） */}
-                  {(() => {
+                  {/* 整理历史（紧随媒体搜索动作，对齐旧版 SearchBarDialog.vue；仅管理员可见） */}
+                  {isSuperuser && (() => {
                     const optId = 'navbar-search-opt-history'
                     const optIdx = optionIndexById.get(optId) ?? -1
                     const isHighlighted = activeOptionIndex === optIdx
@@ -1320,7 +1352,8 @@ function NavbarInlineSearch({
                   </div>
                 )}
 
-                {/* 4. 底部独立区块：站点资源（主触发与选站按钮平级，零 role="option" 嵌套 button） */}
+                {/* 4. 底部独立区块：站点资源（仅管理员可见，普通成员不暴露站点资源搜索页） */}
+                {isSuperuser && (
                 <div className="space-y-0.5 pt-2 border-t border-[var(--border-subtle)]">
                   <div className="px-2.5 pb-1 mp-text-ui font-semibold tracking-wide text-[var(--fg-muted)]">
                     站点资源
@@ -1373,6 +1406,7 @@ function NavbarInlineSearch({
                     )
                   })()}
                 </div>
+                )}
               </>
             ) : (
               <>
@@ -2355,7 +2389,13 @@ function SiteAuthQuickModal({
 /**
  * 桌面水平导航条（`navLayout === 'horizontal'` 时展示在 56px 顶栏下方，高 48px）。
  */
-function HorizontalNavBar({ containerTrackClass }: { containerTrackClass: string }) {
+function HorizontalNavBar({
+  containerTrackClass,
+  navGroups,
+}: {
+  containerTrackClass: string
+  navGroups: NavGroup[]
+}) {
   const location = useLocation()
   const navigate = useNavigate()
   const [openGroupId, setOpenGroupId] = useState<string | null>(null)
@@ -2379,7 +2419,7 @@ function HorizontalNavBar({ containerTrackClass }: { containerTrackClass: string
   return (
     <nav aria-label="主导航" className="hidden xl:block bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]">
       <div className={cn(containerTrackClass, 'h-[48px] flex items-center gap-1')}>
-        {NAV_GROUPS.map(group => {
+        {navGroups.map(group => {
           const groupActive = group.items.some(item => isNavItemActive(item, location.pathname))
           // 单组“开始”直接平铺两项，其余 4 组采用悬停/点击下拉菜单
           if (!group.label) {
@@ -2390,7 +2430,7 @@ function HorizontalNavBar({ containerTrackClass }: { containerTrackClass: string
                   const active = isNavItemActive(item, location.pathname)
                   return (
                     <NavLink
-                      key={item.to}
+                      key={item.key ?? item.to}
                       to={item.to}
                       end={item.exact}
                       className={cn(
@@ -2463,7 +2503,7 @@ function HorizontalNavBar({ containerTrackClass }: { containerTrackClass: string
                       const active = isNavItemActive(item, location.pathname)
                       return (
                         <button
-                          key={item.to}
+                          key={item.key ?? item.to}
                           type="button"
                           role="menuitem"
                           onClick={() => {
@@ -2534,6 +2574,43 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
   const isSuperuser = user ? Boolean(user.is_superuser) : true
   const userKey = user?.id != null ? `uid:${user.id}` : user?.name ? `user:${user.name}` : 'anon'
   const notificationQueryKey = useMemo(() => ['message', 'notification', userKey] as const, [userKey])
+
+  const canShowPlugins = isAuthenticated && isSuperuser
+  const pluginNavQ = useQuery({
+    queryKey: ['plugin', 'nav', userKey, isSuperuser],
+    queryFn: () => api.get<PluginNavEntry[] | null>('plugin/nav'),
+    enabled: canShowPlugins,
+    refetchInterval: 30_000,
+  })
+  const pluginEntries = canShowPlugins ? pluginNavQ.data : null
+  const mobilePluginGroups = useMemo(() => mergePluginNavigation([], pluginEntries), [pluginEntries])
+  const visibleBaseGroups = useMemo(
+    () =>
+      NAV_GROUPS.map(g => ({
+        ...g,
+        items: g.items.filter(item => {
+          if (!isSuperuser && item.adminOnly) return false
+          return true
+        }),
+      })).filter(g => g.items.length > 0),
+    [isSuperuser],
+  )
+  const visibleNavGroups = useMemo(
+    () => mergePluginNavigation(visibleBaseGroups, pluginEntries),
+    [visibleBaseGroups, pluginEntries],
+  )
+  const visibleMobileTaskItems = useMemo(
+    () => (isSuperuser ? MOBILE_MORE_TASK_ITEMS : []),
+    [isSuperuser],
+  )
+  const visibleMobileMediaItems = useMemo(
+    () => (isSuperuser ? MOBILE_MORE_MEDIA_ITEMS : MOBILE_MORE_MEDIA_ITEMS.filter(item => !item.adminOnly)),
+    [isSuperuser],
+  )
+  const visibleMobileSystemItems = useMemo(
+    () => (isSuperuser ? MOBILE_MORE_SYSTEM_ITEMS : []),
+    [isSuperuser],
+  )
 
   useEffect(() => {
     setExtraNotifications([])
@@ -2898,9 +2975,17 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
     return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />
   }
 
+  const homePath = isSuperuser ? '/' : '/recommend'
+  const mobilePrimaryTabs = isSuperuser ? MOBILE_PRIMARY_TABS : MOBILE_MEMBER_PRIMARY_TABS
+
+  // 普通成员访问管理员专属路由（含仪表板与搜索结果页）时直接重定向至 /recommend
+  if (isAuthenticated && !isSuperuser && isAdminOnlyPathname(location.pathname)) {
+    return <Navigate to="/recommend" replace />
+  }
+
   const renderSidebarNavItems = (collapsed: boolean, onSelectItem?: () => void, navLabel = '主导航') => (
     <nav aria-label={navLabel} className="flex-1 min-h-0 overflow-y-auto pt-1.5 pb-4">
-      {NAV_GROUPS.map((group, groupIdx) => (
+      {visibleNavGroups.map((group, groupIdx) => (
         <div key={group.id}>
           {group.label &&
             (collapsed ? (
@@ -2948,7 +3033,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                 </Link>
               )
               return (
-                <IconTooltip key={item.to} label={item.label} side="right" enabled={collapsed}>
+                <IconTooltip key={item.key ?? item.to} label={item.label} side="right" enabled={collapsed}>
                   {linkNode}
                 </IconTooltip>
               )
@@ -2987,7 +3072,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
         >
           {/* 顶部 56px 品牌区：居中 NeoLogoMark (28×28) + NEO */}
           <div className="h-[56px] shrink-0 flex items-center justify-center px-3">
-            <Link to="/" className="inline-flex items-center justify-center gap-[9px] text-[var(--fg-primary)]">
+            <Link to={homePath} className="inline-flex items-center justify-center gap-[9px] text-[var(--fg-primary)]">
               <NeoLogoMark
                 className={cn(
                   'shrink-0 transition-[width,height]',
@@ -3072,7 +3157,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           <aside className="relative z-10 flex flex-col w-[260px] max-w-[82vw] h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] [box-shadow:var(--overlay-shadow)] pt-[calc(var(--safe-top)+var(--pwa-top-buffer,0px))] pb-[var(--safe-bottom)] pl-[var(--safe-left)] mp-anim-drawer-left">
             <div className="h-[56px] shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-subtle)]">
               <Link
-                to="/"
+                to={homePath}
                 onClick={() => setOverlayNavOpen(false)}
                 className="inline-flex items-center gap-[9px] text-[var(--fg-primary)]"
               >
@@ -3130,7 +3215,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               {/* 水平导航模式时在顶栏最左展示品牌标志 */}
               {isHorizontalDesktop && (
                 <Link
-                  to="/"
+                  to={homePath}
                   className="hidden xl:inline-flex items-center gap-[9px] mr-3 text-[var(--fg-primary)] shrink-0"
                 >
                   <NeoLogoMark className="h-[28px] w-[28px]" />
@@ -3155,40 +3240,47 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               )}
 
               {/* 原生行内凹槽搜索栏（聚焦下拉卡，含 ⌘K 直达工具） */}
-              <NavbarInlineSearch onRunTool={runShortcutTool} />
+              <NavbarInlineSearch
+                onRunTool={runShortcutTool}
+                isSuperuser={isSuperuser}
+              />
             </div>
 
-            {/* 顶栏右侧动作区：桌面端展示工具/日志/隐私/通知/头像；< sm 移动端收敛为清爽的「通知 + 头像」 */}
+            {/* 顶栏右侧动作区：管理员展示工具/日志/隐私/通知/头像；普通成员隐藏管理专属的工具与日志入口 */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {/* 1. 「工具」下拉菜单（顶栏收敛为 5 个清晰入口：工具 / 日志 / 隐私 / 通知 / 头像；移动端收纳于「更多」抽屉） */}
-              <ShortcutToolsMenu onRunTool={runShortcutTool} className="hidden sm:inline-flex" />
+              {isSuperuser && (
+                <>
+                  {/* 1. 「工具」下拉菜单（移动端收纳于「更多」抽屉） */}
+                  <ShortcutToolsMenu onRunTool={runShortcutTool} className="hidden sm:inline-flex" />
 
-              {/* 快捷工具与系统状态图标组之间的 1px 竖向发丝分隔线 */}
-              <span
-                aria-hidden="true"
-                data-testid="navbar-tools-divider"
-                className="hidden sm:block h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0"
-              />
+                  {/* 快捷工具与系统状态图标组之间的 1px 竖向发丝分隔线 */}
+                  <span
+                    aria-hidden="true"
+                    data-testid="navbar-tools-divider"
+                    className="hidden sm:block h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0"
+                  />
 
-              {/* 2. 实时日志弹窗（桌面/平板外显，移动端收纳于「更多」抽屉） */}
-              <IconTooltip label="实时日志">
-                <button
-                  type="button"
-                  onClick={() => openLogModal({ scope: 'all' })}
-                  aria-label="打开实时日志弹窗"
-                  className="relative hidden sm:inline-flex h-10 w-10 sm:h-[34px] sm:w-[34px] rounded-[8px] items-center justify-center text-[var(--fg-secondary)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
-                >
-                  <ScrollText className="h-[18px] w-[18px]" />
-                  {errorCount1h > 0 && (
-                    <span
-                      title={`${errorCount1h} 条未读日志错误`}
-                      className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--status-err-solid)] ring-2 ring-[var(--bg-surface)] text-white mp-text-ui leading-none font-semibold tabular-nums flex items-center justify-center"
+                  {/* 2. 实时日志弹窗（桌面/平板外显，移动端收纳于「更多」抽屉） */}
+                  <IconTooltip label="实时日志">
+                    <button
+                      type="button"
+                      onClick={() => openLogModal({ scope: 'all' })}
+                      aria-label="打开实时日志弹窗"
+                      className="relative hidden sm:inline-flex h-10 w-10 sm:h-[34px] sm:w-[34px] rounded-[8px] items-center justify-center text-[var(--fg-secondary)] hover:bg-[var(--tile-hover-bg)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
                     >
-                      {errorCount1h > 99 ? '99+' : errorCount1h}
-                    </span>
-                  )}
-                </button>
-              </IconTooltip>
+                      <ScrollText className="h-[18px] w-[18px]" />
+                      {errorCount1h > 0 && (
+                        <span
+                          title={`${errorCount1h} 条未读日志错误`}
+                          className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--status-err-solid)] ring-2 ring-[var(--bg-surface)] text-white mp-text-ui leading-none font-semibold tabular-nums flex items-center justify-center"
+                        >
+                          {errorCount1h > 99 ? '99+' : errorCount1h}
+                        </span>
+                      )}
+                    </button>
+                  </IconTooltip>
+                </>
+              )}
 
               {/* 3. 全局隐私高斯模糊开关（桌面/平板外显，移动端收纳于「更多」抽屉） */}
               <IconTooltip label={privacyMode ? '关闭隐私模式' : '开启隐私模式'}>
@@ -3292,10 +3384,12 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                     <User className="h-4 w-4 text-[var(--fg-muted)]" />
                     个人资料
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => setSiteAuthOpen(true)}>
-                    <KeyRound className="h-4 w-4 text-[var(--fg-muted)]" />
-                    站点认证
-                  </DropdownMenuItem>
+                  {isSuperuser && (
+                    <DropdownMenuItem onSelect={() => setSiteAuthOpen(true)}>
+                      <KeyRound className="h-4 w-4 text-[var(--fg-muted)]" />
+                      站点认证
+                    </DropdownMenuItem>
+                  )}
 
                   <DropdownMenuSeparator />
 
@@ -3344,13 +3438,17 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
 
                   <DropdownMenuSeparator />
 
-                  {/* 分组 3：系统维护（重启与退出同归最后一组） */}
-                  <div className="px-2 pt-1 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">系统维护</div>
-                  <DropdownMenuItem onSelect={() => navigate('/settings')}>
-                    <Settings className="h-4 w-4 text-[var(--fg-muted)]" />
-                    设定
-                  </DropdownMenuItem>
-                  {showSetupWizardEntry && (
+                  {/* 分组 3：系统维护（重启与退出同归最后一组；管理项仅超管可见） */}
+                  <div className="px-2 pt-1 pb-0.5 mp-text-ui font-medium text-[var(--fg-muted)]">
+                    {isSuperuser ? '系统维护' : '其他'}
+                  </div>
+                  {isSuperuser && (
+                    <DropdownMenuItem onSelect={() => navigate('/settings')}>
+                      <Settings className="h-4 w-4 text-[var(--fg-muted)]" />
+                      设定
+                    </DropdownMenuItem>
+                  )}
+                  {isSuperuser && showSetupWizardEntry && (
                     <DropdownMenuItem onSelect={() => navigate('/setup')}>
                       <Wand2 className="h-4 w-4 text-[var(--accent-text)]" />
                       初始化向导
@@ -3360,10 +3458,12 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                     <Info className="h-4 w-4 text-[var(--fg-muted)]" />
                     关于
                   </DropdownMenuItem>
-                  <DropdownMenuItem danger onSelect={() => setRestartConfirmOpen(true)}>
-                    <Power className="h-4 w-4" />
-                    重启系统
-                  </DropdownMenuItem>
+                  {isSuperuser && (
+                    <DropdownMenuItem danger onSelect={() => setRestartConfirmOpen(true)}>
+                      <Power className="h-4 w-4" />
+                      重启系统
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem danger onSelect={handleLogout}>
                     <LogOut className="h-4 w-4" />
                     退出登录
@@ -3374,7 +3474,9 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           </div>
 
           {/* 水平导航模式第二行：48px 横向分组菜单条 */}
-          {isHorizontalDesktop && <HorizontalNavBar containerTrackClass={containerTrackClass} />}
+          {isHorizontalDesktop && (
+            <HorizontalNavBar containerTrackClass={containerTrackClass} navGroups={visibleNavGroups} />
+          )}
 
           {/* 第二行动态 HeaderTab Portal 挂载槽：无内容时完全隐藏，移动端与平板窄宽支持优雅折行不裁切 */}
           <div
@@ -3421,7 +3523,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           )}
         >
         <div className="max-w-[640px] mx-auto px-2 py-1.5 grid grid-cols-5 gap-1">
-          {MOBILE_PRIMARY_TABS.map(tab => {
+          {mobilePrimaryTabs.map(tab => {
             const Icon = tab.icon
             const active = isNavItemActive(tab, location.pathname)
             return (
@@ -3519,11 +3621,12 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
             </Link>
           </div>
 
-          {/* 2. 第一分组：下载与整理（展示活跃任务计数徽标） */}
+          {/* 2. 第一分组：下载与整理（管理员专属，普通成员不渲染） */}
+          {visibleMobileTaskItems.length > 0 && (
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">下载与整理</div>
             <div className="grid grid-cols-2 gap-2">
-              {MOBILE_MORE_TASK_ITEMS.map(item => {
+              {visibleMobileTaskItems.map(item => {
                 const Icon = item.icon
                 const active = isNavItemActive(item, location.pathname)
                 const badgeCount = item.to === '/downloads' ? activeDownloadCount : 0
@@ -3570,12 +3673,13 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               })}
             </div>
           </div>
+          )}
 
           {/* 3. 第二分组：发现与订阅（2 列带说明卡片，触控宽敞） */}
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">发现与订阅</div>
             <div className="grid grid-cols-2 gap-2">
-              {MOBILE_MORE_MEDIA_ITEMS.map(item => {
+              {visibleMobileMediaItems.map(item => {
                 const Icon = item.icon
                 const active = isNavItemActive(item, location.pathname)
                 return (
@@ -3615,11 +3719,12 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
             </div>
           </div>
 
-          {/* 3. 系统与运维（分组原生列表风格，一目了然） */}
+          {/* 3. 系统与运维（管理员专属） */}
+          {visibleMobileSystemItems.length > 0 && (
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">系统与运维</div>
             <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-              {MOBILE_MORE_SYSTEM_ITEMS.map(item => {
+              {visibleMobileSystemItems.map(item => {
                 const Icon = item.icon
                 const active = isNavItemActive(item, location.pathname)
                 return (
@@ -3651,8 +3756,35 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               })}
             </div>
           </div>
+          )}
 
-          {/* 4. 快捷工具（2 列宽胶囊，完整显示名称不截断） */}
+          {mobilePluginGroups.map(group => (
+            <div key={group.id}>
+              <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">{group.label} · 插件</div>
+              <div className="grid grid-cols-2 gap-2">
+                {group.items.map(item => {
+                  const Icon = item.icon
+                  return (
+                    <Link
+                      key={item.key}
+                      to={item.to}
+                      onClick={() => setMobileMoreOpen(false)}
+                      className={cn(
+                        'mp-tile min-h-[44px] px-3 py-2.5 flex items-center gap-2 text-sm text-[var(--fg-primary)]',
+                        isNavItemActive(item, location.pathname) && 'is-selected',
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0 text-[var(--fg-secondary)]" />
+                      <span className="truncate">{item.label}</span>
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+
+          {/* 4. 快捷工具（管理员专属） */}
+          {isSuperuser && (
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">快捷工具</div>
             <div className="grid grid-cols-2 gap-2">
@@ -3675,6 +3807,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
               })}
             </div>
           </div>
+          )}
         </div>
       </Drawer>
 
@@ -3742,6 +3875,9 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           <LazyLogModal />
         </Suspense>
       )}
+
+      {/* 普通成员订阅提交审核的醒目居中提示弹窗 */}
+      <SubscribeApprovalModal />
     </div>
     </TooltipProvider>
   )

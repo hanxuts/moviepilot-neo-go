@@ -4,6 +4,7 @@ import { ArrowLeft, Compass, Home } from 'lucide-react'
 import { Button, Skeleton } from '@/design-system'
 import { AppShell } from './AppShell'
 import { RouteErrorElement } from './RouteErrorBoundary'
+import { useAuthStore } from '@/stores/authStore'
 
 const LoginPage = lazy(() => import('@/features/auth/LoginPage'))
 
@@ -54,6 +55,9 @@ function PageFallback({ fullScreen = false }: { fullScreen?: boolean }) {
 export function NotFoundPage() {
   const location = useLocation()
   const navigate = useNavigate()
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
+  const homePath = isSuperuser ? '/' : '/recommend'
+  const homeLabel = isSuperuser ? '返回仪表板' : '返回推荐页'
 
   return (
     <div className="py-12 px-4 flex items-center justify-center mp-anim-page-in">
@@ -76,9 +80,9 @@ export function NotFoundPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button variant="primary" size="sm" onClick={() => navigate('/', { replace: true })}>
+          <Button variant="primary" size="sm" onClick={() => navigate(homePath, { replace: true })}>
             <Home className="h-3.5 w-3.5" aria-hidden="true" />
-            返回仪表板
+            {homeLabel}
           </Button>
           <Button variant="secondary" size="sm" onClick={() => navigate(-1)}>
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />

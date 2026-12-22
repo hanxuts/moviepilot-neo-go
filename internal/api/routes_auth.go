@@ -146,6 +146,19 @@ func (s *Server) handleLoginAccessToken(w http.ResponseWriter, r *http.Request) 
 			})
 			return
 		}
+		var deniedErr *auth.AccessDeniedError
+		if errors.As(err, &deniedErr) {
+			s.deps.Auth.RateLimiter.RecordFailure("login", clientIP, username)
+			if s.deps.Logs != nil {
+				s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "用户登录被准入策略拒绝",
+					"username", username,
+					"client_ip", clientIP,
+					"reason", deniedErr.Error(),
+				)
+			}
+			writeDetailError(w, http.StatusForbidden, deniedErr.Error())
+			return
+		}
 		s.deps.Auth.RateLimiter.RecordFailure("login", clientIP, username)
 		if s.deps.Logs != nil {
 			s.deps.Logs.Logger(domain.ScopeSystem).WarnContext(ctx, "用户登录认证失败",

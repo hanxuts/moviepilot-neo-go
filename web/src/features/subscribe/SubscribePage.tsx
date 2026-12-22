@@ -1623,10 +1623,12 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                   刷新订阅
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onSelect={() => setDefaultRuleOpen(true)}>
-                <ClipboardList className="h-3.5 w-3.5" />
-                默认订阅规则
-              </DropdownMenuItem>
+              {isAdmin && (
+                <DropdownMenuItem onSelect={() => setDefaultRuleOpen(true)}>
+                  <ClipboardList className="h-3.5 w-3.5" />
+                  默认订阅规则
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={() => setHistoryOpen(true)}>
                 <History className="h-3.5 w-3.5" />
                 订阅历史
@@ -2295,17 +2297,19 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
                         </div>
                       </div>
                     </div>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      className="text-[var(--status-err)] hover:bg-[var(--status-err-soft)] shrink-0"
-                      loading={deleteHistoryMut.isPending && deleteHistoryMut.variables === item.id}
-                      onClick={() => setPendingDeleteHistory(item)}
-                      aria-label={`删除订阅历史 ${item.name}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      删除
-                    </Button>
+                    {isAdmin && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="text-[var(--status-err)] hover:bg-[var(--status-err-soft)] shrink-0"
+                        loading={deleteHistoryMut.isPending && deleteHistoryMut.variables === item.id}
+                        onClick={() => setPendingDeleteHistory(item)}
+                        aria-label={`删除订阅历史 ${item.name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除
+                      </Button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2337,13 +2341,15 @@ export default function SubscribePage({ defaultMediaType }: SubscribePageProps =
         highlightVersionId={editHighlightVersionId}
       />
 
-      {/* 默认订阅规则模板配置弹窗 */}
-      <SubscribeFormDialog
-        open={defaultRuleOpen}
-        onOpenChange={setDefaultRuleOpen}
-        defaultConfigMode
-        defaultMediaType={defaultMediaType}
-      />
+      {/* 默认订阅规则模板配置弹窗（仅管理员挂载） */}
+      {isAdmin && (
+        <SubscribeFormDialog
+          open={defaultRuleOpen}
+          onOpenChange={setDefaultRuleOpen}
+          defaultConfigMode
+          defaultMediaType={defaultMediaType}
+        />
+      )}
 
       {/* 可视化多版本管理弹窗 */}
       <SubscribeVersionsDialog

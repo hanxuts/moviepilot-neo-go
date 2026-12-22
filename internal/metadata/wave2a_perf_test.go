@@ -797,7 +797,7 @@ func TestWave2A_LRUEvictionAndConcurrentStressNoRace(t *testing.T) {
 
 	// 2. 高并发读写淘汰压测（配合 go test -race 验证零数据竞态）
 	rc := newRecognizeCacheWithCap(8)
-	defer rc.lru.close()
+	defer rc.close()
 	var wg sync.WaitGroup
 	for g := 0; g < 24; g++ {
 		wg.Add(1)
@@ -824,8 +824,8 @@ func TestWave2A_LRUEvictionAndConcurrentStressNoRace(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
-	if rc.lru.len() > 8 {
-		t.Fatalf("并发淘汰后容量不得超出上限 8，实际=%d", rc.lru.len())
+	if rc.pos.len() > 8 {
+		t.Fatalf("并发淘汰后正缓存容量不得超出上限 8，实际=%d", rc.pos.len())
 	}
 }
 

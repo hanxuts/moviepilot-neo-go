@@ -575,10 +575,11 @@ func IsSensitiveBusinessKey(key string) bool {
 	if upper == "" {
 		return false
 	}
-	// 排除明确非凭据的命名字段，避免误脱敏（如 COOKIECLOUD_HOST 是服务地址而非 Cookie 凭据）
+	// 排除明确非凭据的命名字段，避免误脱敏（如 COOKIECLOUD_HOST 是服务地址，COOKIE_APP/COOKIE_TYPE/HAS_COOKIE 是终端元信息而非 Cookie 凭据）
 	switch upper {
 	case "MEDIA_KEY", "CONCURRENCY_KEY", "PRIMARY_KEY", "CACHE_KEY", "SORT_KEY",
 		"AUTH_LEVEL", "AUTH_MODE", "AUTH_SITE", "AUTH_TYPE", "AUTH_STATUS",
+		"COOKIE_APP", "COOKIE_TYPE", "HAS_COOKIE",
 		"COOKIECLOUD_HOST", "COOKIECLOUD_INTERVAL", "COOKIECLOUD_ENABLE_LOCAL",
 		"COOKIECLOUD_BLACKLIST", "COOKIECLOUD_ONLY_ON_INVALID":
 		return false

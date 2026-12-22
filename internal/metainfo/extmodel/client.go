@@ -200,7 +200,7 @@ func drainAndClose(body io.ReadCloser) {
 	if body == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 256<<10))
 	_ = body.Close()
 }
 
@@ -485,7 +485,9 @@ func (c *Client) getCache(key string) *Prediction {
 	defer c.cacheMu.Unlock()
 	if elem, ok := c.cacheMap[key]; ok {
 		c.cacheList.MoveToBack(elem)
-		p := *elem.Value.(cacheEntry).pred
+		cached := elem.Value.(cacheEntry).pred
+		p := *cached
+		p.Entities = append([]EntitySpan(nil), cached.Entities...)
 		p.FromCache = true
 		c.cacheHits.Add(1)
 		return &p
@@ -779,19 +781,33 @@ func (c *Client) callV2Batch(ctx context.Context, items []domain.RecognizeInput,
 	return preds, nil
 }
 
-// alignRuneSpans 严格按 []rune 码点偏移切片提取并校验实体文本，杜绝 UTF-8 字节与 Python/Unicode 码点错位。
+// alignRuneSpans 严格按 []rune 码点偏移切片提取并校验实体文本，杜绝 UTF-8 字节与 Python/Unicode 码点错位或前导空白静默篡改。
 func alignRuneSpans(title, subtitle string, spans []EntitySpan) []EntitySpan {
 	titleRunes := []rune(title)
 	subRunes := []rune(subtitle)
 	out := make([]EntitySpan, 0, len(spans))
 	for _, sp := range spans {
 		srcRunes := titleRunes
+		srcStr := title
 		if sp.Source == "subtitle" {
 			srcRunes = subRunes
+			srcStr = subtitle
 		}
 		if sp.Start >= 0 && sp.End > sp.Start && sp.End <= len(srcRunes) {
 			sliced := string(srcRunes[sp.Start:sp.End])
-			sp.Text = sliced
+			if sp.Text == "" || sliced == sp.Text {
+				sp.Text = sliced
+			} else if sp.Text != "" {
+				// 偏移与服务端原文不一致时（例如历史服务误 .strip()），尝试精确子串回退定位；无法定位则丢弃损坏 span
+				idx := strings.Index(srcStr, sp.Text)
+				if idx < 0 {
+					continue
+				}
+				startRune := len([]rune(srcStr[:idx]))
+				endRune := startRune + len([]rune(sp.Text))
+				sp.Start = startRune
+				sp.End = endRune
+			}
 		}
 		if sp.Text != "" {
 			out = append(out, sp)
@@ -987,10 +1003,7 @@ func (h *HybridRecognizer) applyExtModel(ctx context.Context, title, subtitle st
 		return base, nil
 
 	case ModeIngestAndFallback:
-		needFallback := isFile ||
-			base.OverallConfidence < h.client.cfg.ConfidenceThreshold ||
-			len(base.AmbiguityFlags) > 0
-		if !needFallback {
+		if !shouldFallbackToExtModel(title, subtitle, isFile, base, h.client.cfg.ConfidenceThreshold) {
 			return base, nil
 		}
 		if pred, perr := h.client.Predict(ctx, title, subtitle); perr == nil && pred != nil {
@@ -1039,7 +1052,7 @@ func (h *HybridRecognizer) ParseBatch(ctx context.Context, items []domain.Recogn
 		var needIdx []int
 		var needItems []domain.RecognizeInput
 		for i, pm := range bases {
-			if items[i].IsFile || pm.OverallConfidence < h.client.cfg.ConfidenceThreshold || len(pm.AmbiguityFlags) > 0 {
+			if shouldFallbackToExtModel(items[i].Title, items[i].Subtitle, items[i].IsFile, pm, h.client.cfg.ConfidenceThreshold) {
 				needIdx = append(needIdx, i)
 				needItems = append(needItems, items[i])
 			}
@@ -1090,6 +1103,116 @@ func (h *HybridRecognizer) recordShadowDiff(title, subtitle string, base *domain
 	h.client.diffMu.Unlock()
 }
 
+// shouldFallbackToExtModel 零正则线性判断 ModeIngestAndFallback 是否应将样本路由至外置 TSLM 兜底。
+// 兼顾两项目标：
+//  1. 90%+ 常规高置信 PT/BT 种子直接短路走 10µs NeoLex v2，纯 CPU NAS 空载几乎零开销；
+//  2. 精准捕获 NeoLex 过度自信但实际存在缺失/歧义的长尾难例（未知类型、粘连规格漏抽、
+//     数字歧义片名、长中文副标题缺失中文片名、非标动漫方括号漏抽季集）。
+func shouldFallbackToExtModel(title, subtitle string, _ bool, pm *domain.ParsedMedia, threshold float64) bool {
+	if pm == nil {
+		return true
+	}
+	if pm.ExplicitTMDBID != nil && pm.Title != "" {
+		return false
+	}
+	if pm.OverallConfidence < threshold || len(pm.AmbiguityFlags) > 0 {
+		return true
+	}
+	// 1. 缺核心片名
+	if pm.Title == "" && pm.CNName == "" && pm.ENName == "" {
+		return true
+	}
+	// 2. 纯数字/数字连字符歧义片名（如 1917、1883、24、9-1-1、22/7）
+	if isNumericAmbiguousTitle(pm.Title) || isNumericAmbiguousTitle(pm.ENName) || isNumericAmbiguousTitle(pm.CNName) {
+		return true
+	}
+	// 3. 片名或副标题片名异常超长疑似未切分干净（>=16 汉字 / 48 字节 或 EN >=56 字节）
+	if len(pm.ENName) >= 56 || len(pm.CNName) >= 48 || len(pm.SubtitleCNName) >= 48 {
+		return true
+	}
+	// 4. 方括号动漫/压制标题存在明显分辨率/片源词却未抽出，或双语斜杠动漫未抽出季集
+	if strings.IndexByte(title, '[') >= 0 {
+		if pm.ResourcePix == "" && containsAnyFold(title, "2160p", "1080p", "720p", "4k") {
+			return true
+		}
+		if pm.ResourceType == "" && containsAnyFold(title, "bdrip", "web-dl", "webrip", "bluray", "remux") {
+			return true
+		}
+		if pm.BeginEpisode == nil && pm.BeginSeason == nil && strings.Contains(title, " / ") {
+			return true
+		}
+	}
+	// 5. 未抽出任何季集但标题包含典型无括号番剧/剧集合集特征（如 "TV 01-24"、"01-12 Fin"、"+SP"、"+OVA"、"+OAD"）
+	if pm.BeginEpisode == nil && pm.BeginSeason == nil && hasMissedPackEpisodeHint(title) {
+		return true
+	}
+	return false
+}
+
+func hasMissedPackEpisodeHint(title string) bool {
+	if containsAnyFold(title, " tv ", " fin+", " fin ", "+sp", "+ova", "+oad") {
+		return true
+	}
+	// 零正则扫描独立两位集数区间（如 " 01-24 " / "[01-12]"），排除 4 位年份与常见声道/日期
+	n := len(title)
+	for i := 0; i+4 < n; i++ {
+		if title[i] < '0' || title[i] > '9' || title[i+1] < '0' || title[i+1] > '9' {
+			continue
+		}
+		if title[i+2] != '-' && title[i+2] != '~' {
+			continue
+		}
+		if title[i+3] < '0' || title[i+3] > '9' || title[i+4] < '0' || title[i+4] > '9' {
+			continue
+		}
+		leftBound := i == 0 || !(title[i-1] >= '0' && title[i-1] <= '9')
+		rightBound := i+5 == n || !(title[i+5] >= '0' && title[i+5] <= '9' || title[i+5] == '-')
+		if leftBound && rightBound && title[i] <= '3' {
+			return true
+		}
+	}
+	return false
+}
+
+func isNumericAmbiguousTitle(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 12 {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+			continue
+		}
+		if c == '-' || c == '/' || c == '.' || c == ' ' {
+			continue
+		}
+		return false
+	}
+	return hasDigit
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyFold(s string, subs ...string) bool {
+	low := strings.ToLower(s)
+	for _, sub := range subs {
+		if strings.Contains(low, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 func intPtrEqual(a, b *int) bool {
 	if a == nil && b == nil {
 		return true
@@ -1100,98 +1223,233 @@ func intPtrEqual(a, b *int) bool {
 	return *a == *b
 }
 
-// mergePredictionIntoMedia 将 TSLM 34 类实体映射回 domain.ParsedMedia。
-// preferModel=true 时模型高置信结果覆盖词法字段；false 时仅补全缺失/低置信字段。
+// mergePredictionIntoMedia 将 TSLM 实体映射回 domain.ParsedMedia。
+// 策略：
+// 1. 按 source=="title" 优先、同源按 start 升序稳定排序，防止副标题标签反噬覆写主标题参数；
+// 2. 单值字段在同一轮合并内遵循先到先得，防止碎片或次段无条件覆写首段正名；
+// 3. 同源多段 SEASON 聚合为 [min, max]（如 S01 + S03 -> S01-S03）；
+// 4. "全N集"/"共N集" 仅写入 TotalEpisode，绝不误判为单集 BeginEpisode=N；
+// 5. TITLE_ALT 在 ENName 为空时兜底写入；LANG_TAG 归入 SubtitleTags/AudioTags（去重）。
 func mergePredictionIntoMedia(pm *domain.ParsedMedia, pred *Prediction, preferModel bool) {
 	if pm == nil || pred == nil || len(pred.Entities) == 0 {
 		return
 	}
+	ordered := make([]EntitySpan, len(pred.Entities))
+	copy(ordered, pred.Entities)
+	for i := 1; i < len(ordered); i++ {
+		cur := ordered[i]
+		curRank := spanSourceRank(cur.Source)
+		j := i - 1
+		for j >= 0 {
+			prevRank := spanSourceRank(ordered[j].Source)
+			if prevRank < curRank || (prevRank == curRank && ordered[j].Start <= cur.Start) {
+				break
+			}
+			ordered[j+1] = ordered[j]
+			j--
+		}
+		ordered[j+1] = cur
+	}
+
 	applied := false
-	for _, ent := range pred.Entities {
+	origTitleLowConf := pm.TitleConfidence < 0.85 || len(pm.AmbiguityFlags) > 0
+	origNumAmbiguous := isNumericAmbiguousTitle(pm.Title) || isNumericAmbiguousTitle(pm.ENName)
+	highConfPred := pred.Confidence >= 0.88
+	isHighConfEnt := func(ent EntitySpan) bool {
+		return ent.Confidence >= 0.88 || (ent.Confidence <= 0 && highConfPred)
+	}
+	var (
+		hasTitleEN, hasTitleCN, hasTitleJP, hasTitleAlt bool
+		hasYear, hasSeason, hasEpisode, hasTotalEp      bool
+		hasPix, hasSource, hasHDR, hasVideo, hasAudio   bool
+		hasTeam, hasWeb, hasVariant, hasEdition         bool
+		seasonMin, seasonMax                            int
+		seasonSrc                                       string
+		altFallbackEN                                   string
+	)
+
+	setStr := func(dst *string, seen *bool, val string, allowOverwrite bool) {
+		if *seen {
+			return
+		}
+		if allowOverwrite || *dst == "" {
+			*dst = val
+			*seen = true
+			applied = true
+		}
+	}
+
+	for _, ent := range ordered {
 		val := strings.TrimSpace(ent.Text)
 		if val == "" {
 			continue
 		}
+		src := strings.ToLower(strings.TrimSpace(ent.Source))
+		if src == "" {
+			src = "title"
+		}
 		label := strings.ToUpper(strings.TrimSpace(ent.Label))
 		switch label {
 		case "TITLE", "TITLE_EN", "EN_TITLE", "EN_NAME":
-			if preferModel || pm.ENName == "" || pm.TitleConfidence < 0.85 {
+			allowCorrectEN := isHighConfEnt(ent) && (origNumAmbiguous || (len(pm.ENName) >= 56 && len(val) < len(pm.ENName)))
+			if !hasTitleEN && (preferModel || pm.ENName == "" || origTitleLowConf || allowCorrectEN) {
 				pm.ENName = val
-				if pm.CNName == "" {
+				hasTitleEN = true
+				if pm.CNName == "" || origNumAmbiguous {
 					pm.Title = val
 				}
 				applied = true
 			}
+		case "TITLE_ALT", "ALT_TITLE", "AKA":
+			if !hasTitleAlt && altFallbackEN == "" && src == "title" {
+				altFallbackEN = val
+				hasTitleAlt = true
+			}
 		case "TITLE_CN", "CN_TITLE", "CN_NAME":
-			if preferModel || pm.CNName == "" || pm.TitleConfidence < 0.85 {
+			allowCorrectCN := isHighConfEnt(ent) && len(pm.CNName) >= 48 && len(val) < len(pm.CNName)
+			if !hasTitleCN && (preferModel || pm.CNName == "" || origTitleLowConf || allowCorrectCN) {
 				pm.CNName = val
 				pm.Title = val
+				if len(pm.SubtitleCNName) >= 48 && len(val) < len(pm.SubtitleCNName) {
+					pm.SubtitleCNName = val
+				}
+				hasTitleCN = true
+				applied = true
+			} else if !hasTitleCN && isHighConfEnt(ent) && len(pm.SubtitleCNName) >= 48 && len(val) < len(pm.SubtitleCNName) {
+				pm.SubtitleCNName = val
 				applied = true
 			}
 		case "TITLE_JP", "JP_TITLE", "JP_NAME":
-			if preferModel || pm.JPName == "" {
-				pm.JPName = val
-				applied = true
-			}
+			setStr(&pm.JPName, &hasTitleJP, val, preferModel)
 		case "YEAR":
-			if preferModel || pm.Year == "" {
-				pm.Year = val
-				applied = true
+			if !hasYear {
+				if yr, ok := extractValidYear(val); ok && (preferModel || pm.Year == "" || (isHighConfEnt(ent) && (origNumAmbiguous || origTitleLowConf))) {
+					pm.Year = yr
+					hasYear = true
+					applied = true
+				}
 			}
 		case "SEASON":
-			if s, ok := extractFirstInt(val); ok && (preferModel || pm.BeginSeason == nil) {
-				pm.BeginSeason = &s
-				pm.TotalSeason = 1
-				pm.Type = domain.MediaTypeTV
-				applied = true
+			if s1, s2, ok := extractSeasonRange(val); ok {
+				if !hasSeason {
+					if preferModel || pm.BeginSeason == nil {
+						seasonMin, seasonMax = s1, s2
+						seasonSrc = src
+						hasSeason = true
+						pm.BeginSeason = &s1
+						if s2 > s1 {
+							e := s2
+							pm.EndSeason = &e
+							pm.TotalSeason = s2 - s1 + 1
+						} else {
+							pm.EndSeason = nil
+							pm.TotalSeason = 1
+						}
+						pm.Type = domain.MediaTypeTV
+						applied = true
+					}
+				} else if src == seasonSrc && s1 >= 0 && s2 >= s1 && s2-seasonMin <= 50 {
+					// 同源多段 SEASON 聚合为区间（例如 The.Bear.S01-S03 被拆成 S01 + S03）
+					if s1 < seasonMin {
+						seasonMin = s1
+					}
+					if s2 > seasonMax {
+						seasonMax = s2
+					}
+					lo, hi := seasonMin, seasonMax
+					pm.BeginSeason = &lo
+					if hi > lo {
+						pm.EndSeason = &hi
+						pm.TotalSeason = hi - lo + 1
+					}
+					applied = true
+				}
 			}
 		case "EPISODE":
-			if e, ok := extractFirstInt(val); ok && (preferModel || pm.BeginEpisode == nil) {
-				pm.BeginEpisode = &e
-				pm.TotalEpisode = 1
-				pm.Type = domain.MediaTypeTV
-				applied = true
+			if total, isTotal := extractTotalEpisode(val); isTotal {
+				if !hasTotalEp && (preferModel || pm.TotalEpisode <= 1) {
+					pm.TotalEpisode = total
+					hasTotalEp = true
+					pm.Type = domain.MediaTypeTV
+					applied = true
+				}
+				continue
+			}
+			if !hasEpisode {
+				if e1, e2, ok := extractIntRange(val); ok && (preferModel || pm.BeginEpisode == nil) {
+					pm.BeginEpisode = &e1
+					hasEpisode = true
+					if e2 > e1 {
+						pm.EndEpisode = &e2
+						pm.TotalEpisode = e2 - e1 + 1
+					} else {
+						pm.EndEpisode = nil
+						if !hasTotalEp && pm.TotalEpisode <= 1 {
+							pm.TotalEpisode = 1
+						}
+					}
+					pm.Type = domain.MediaTypeTV
+					applied = true
+				}
 			}
 		case "RESOLUTION", "PIX":
-			if preferModel || pm.ResourcePix == "" {
-				pm.ResourcePix = strings.ToLower(val)
-				applied = true
-			}
+			setStr(&pm.ResourcePix, &hasPix, strings.ToLower(val), preferModel)
 		case "SOURCE", "RESOURCE_TYPE":
-			if preferModel || pm.ResourceType == "" {
-				pm.ResourceType = val
-				applied = true
-			}
+			setStr(&pm.ResourceType, &hasSource, val, preferModel)
+		case "HDR_EFFECT", "HDR", "EFFECT":
+			setStr(&pm.ResourceEffect, &hasHDR, val, preferModel)
 		case "VIDEO_CODEC":
-			if preferModel || pm.VideoEncode == "" {
-				pm.VideoEncode = val
-				applied = true
-			}
+			setStr(&pm.VideoEncode, &hasVideo, val, preferModel)
 		case "AUDIO_CODEC":
-			if preferModel || pm.AudioEncode == "" {
-				pm.AudioEncode = val
-				applied = true
-			}
+			setStr(&pm.AudioEncode, &hasAudio, val, preferModel)
 		case "RELEASE_GROUP", "TEAM":
-			if preferModel || pm.ResourceTeam == "" {
+			if !hasTeam && (preferModel || pm.ResourceTeam == "") {
 				pm.ResourceTeam = val
+				hasTeam = true
 				if pm.ReleaseGroupSource == "" {
 					pm.ReleaseGroupSource = val
 				}
 				applied = true
 			}
 		case "WEB_SOURCE", "PLATFORM":
-			if preferModel || pm.WebSource == "" {
-				pm.WebSource = val
-				applied = true
-			}
+			setStr(&pm.WebSource, &hasWeb, val, preferModel)
 		case "VARIANT", "CONTENT_VARIANT":
-			if preferModel || pm.ContentVariant == "" {
+			if !hasVariant && (preferModel || pm.ContentVariant == "") {
 				pm.ContentVariant = domain.ContentVariant(val)
+				hasVariant = true
 				applied = true
 			}
+		case "EDITION_FLAG", "EDITION":
+			setStr(&pm.Edition, &hasEdition, val, preferModel)
+		case "LANG_TAG", "LANGUAGE", "SUBTITLE_LANG", "AUDIO_LANG":
+			appendUniqueTag(&pm.SubtitleTags, val)
+			applied = true
 		}
 	}
+
+	// TITLE_ALT 在模型未给出 TITLE_EN 时兜底写入（preferModel 或宿主 ENName 为空），防止丢失罗马音/英文正名
+	if !hasTitleEN && altFallbackEN != "" && (preferModel || pm.ENName == "") {
+		pm.ENName = altFallbackEN
+		if pm.CNName == "" && (preferModel || pm.Title == "") {
+			pm.Title = altFallbackEN
+		}
+		applied = true
+	}
+
+	// 高置信模型优先冲突消解：若模型未标 YEAR/SEASON，而 NeoLex 抽出的年份已被模型吸收进片名实体、或模型明确标为衍生变体(OVA/OAD/SP)，清除假阳性残留
+	if preferModel && pred.Confidence >= 0.90 {
+		if !hasYear && pm.Year != "" && (strings.Contains(pm.ENName, pm.Year) || strings.Contains(pm.CNName, pm.Year) || strings.Contains(pm.Title, pm.Year)) {
+			pm.Year = ""
+			applied = true
+		}
+		if !hasSeason && pm.BeginSeason != nil && hasVariant {
+			pm.BeginSeason = nil
+			pm.EndSeason = nil
+			pm.TotalSeason = 0
+			applied = true
+		}
+	}
+
 	if applied {
 		if preferModel {
 			pm.SourceEngine = pred.Protocol
@@ -1204,7 +1462,124 @@ func mergePredictionIntoMedia(pm *domain.ParsedMedia, pred *Prediction, preferMo
 	}
 }
 
-func extractFirstInt(s string) (int, bool) {
+func spanSourceRank(source string) int {
+	if strings.EqualFold(strings.TrimSpace(source), "subtitle") {
+		return 1
+	}
+	return 0
+}
+
+func appendUniqueTag(dst *[]string, tag string) {
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		return
+	}
+	for _, existing := range *dst {
+		if strings.EqualFold(existing, t) {
+			return
+		}
+	}
+	*dst = append(*dst, t)
+}
+
+func extractValidYear(s string) (string, bool) {
+	for i := 0; i+4 <= len(s); i++ {
+		if s[i] < '1' || s[i] > '2' {
+			continue
+		}
+		part := s[i : i+4]
+		if part[0] == '1' && part[1] != '9' {
+			continue
+		}
+		if part[0] == '2' && part[1] != '0' {
+			continue
+		}
+		if part[2] < '0' || part[2] > '9' || part[3] < '0' || part[3] > '9' {
+			continue
+		}
+		prevDigit := i > 0 && s[i-1] >= '0' && s[i-1] <= '9'
+		nextDigit := i+4 < len(s) && s[i+4] >= '0' && s[i+4] <= '9'
+		if !prevDigit && !nextDigit {
+			return part, true
+		}
+	}
+	return "", false
+}
+
+func extractTotalEpisode(s string) (int, bool) {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "全") && !strings.HasPrefix(trimmed, "共") {
+		return 0, false
+	}
+	if !strings.Contains(trimmed, "集") && !strings.Contains(trimmed, "话") && !strings.Contains(trimmed, "話") {
+		return 0, false
+	}
+	n1, n2, ok := extractIntRange(trimmed)
+	if !ok || n1 <= 0 || n1 != n2 {
+		return 0, false
+	}
+	return n1, true
+}
+
+func extractSeasonRange(s string) (int, int, bool) {
+	if s1, s2, ok := extractIntRange(s); ok {
+		return s1, s2, true
+	}
+	if n, ok := parseChineseSeasonNumber(s); ok {
+		return n, n, true
+	}
+	return 0, 0, false
+}
+
+func parseChineseSeasonNumber(s string) (int, bool) {
+	// 解析 "第一季" ~ "第二十九季" / "第十二季" 等常见中文季标
+	idx := strings.Index(s, "第")
+	end := strings.Index(s, "季")
+	if idx < 0 || end <= idx+len("第") {
+		return 0, false
+	}
+	mid := strings.TrimSpace(s[idx+len("第") : end])
+	if mid == "" {
+		return 0, false
+	}
+	digits := map[rune]int{
+		'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+		'五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+	}
+	runes := []rune(mid)
+	if len(runes) == 1 {
+		if runes[0] == '十' {
+			return 10, true
+		}
+		if v, ok := digits[runes[0]]; ok {
+			return v, true
+		}
+		return 0, false
+	}
+	if runes[0] == '十' && len(runes) == 2 {
+		if v, ok := digits[runes[1]]; ok {
+			return 10 + v, true
+		}
+		return 0, false
+	}
+	if len(runes) == 2 && runes[1] == '十' {
+		if v, ok := digits[runes[0]]; ok {
+			return v * 10, true
+		}
+		return 0, false
+	}
+	if len(runes) == 3 && runes[1] == '十' {
+		v1, ok1 := digits[runes[0]]
+		v2, ok2 := digits[runes[2]]
+		if ok1 && ok2 {
+			return v1*10 + v2, true
+		}
+	}
+	return 0, false
+}
+
+func extractIntRange(s string) (int, int, bool) {
+	var nums []int
 	start := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] >= '0' && s[i] <= '9' {
@@ -1212,13 +1587,22 @@ func extractFirstInt(s string) (int, bool) {
 				start = i
 			}
 		} else if start >= 0 {
-			v, err := strconv.Atoi(s[start:i])
-			return v, err == nil
+			if v, err := strconv.Atoi(s[start:i]); err == nil {
+				nums = append(nums, v)
+			}
+			start = -1
 		}
 	}
 	if start >= 0 {
-		v, err := strconv.Atoi(s[start:])
-		return v, err == nil
+		if v, err := strconv.Atoi(s[start:]); err == nil {
+			nums = append(nums, v)
+		}
 	}
-	return 0, false
+	if len(nums) == 0 {
+		return 0, 0, false
+	}
+	if len(nums) >= 2 && nums[1] >= nums[0] && nums[1]-nums[0] <= 2000 {
+		return nums[0], nums[1], true
+	}
+	return nums[0], nums[0], true
 }

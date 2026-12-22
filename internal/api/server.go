@@ -213,6 +213,9 @@ func NewServer(deps Dependencies) *Server {
 	if deps.SiteAuth == nil && deps.SiteAuthMgr != nil {
 		deps.SiteAuth = deps.SiteAuthMgr
 	}
+	if deps.Auth != nil && deps.MediaServer != nil && !deps.Auth.HasMediaServerAuth() {
+		deps.Auth.SetMediaServerAuth(deps.MediaServer)
+	}
 	if deps.TemplateSandbox == nil {
 		deps.TemplateSandbox = notify.NewTemplateSandbox()
 	}

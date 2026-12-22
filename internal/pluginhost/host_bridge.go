@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -193,6 +194,14 @@ func (m *Manager) HostFeatures() []string {
 	}
 	if m.caps.MediaServerRefresh != nil {
 		features = append(features, pluginsdk.HostFeatureMediaServerRefresh)
+	}
+	if m.caps.Metadata != nil {
+		if _, ok := m.caps.Metadata.(TMDBEpisodesGateway); ok {
+			features = append(features, pluginsdk.HostFeatureTMDBTVEpisodes)
+		}
+	}
+	if m.caps.DownloadContext != nil {
+		features = append(features, pluginsdk.HostFeatureDownloadContext)
 	}
 	sort.Strings(features)
 	return features
@@ -401,6 +410,72 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 		writeBridgeJSON(w, http.StatusOK, pluginsdk.DeleteTorrentResponse{Deleted: ok, Message: msg})
+	}))
+
+	// 严格脱敏下载上下文只读查询（按 hash 精确查询，禁止无 hash 全表导出，复用 downloader:read 权限）
+	mux.HandleFunc("/host/v1/download/context", withAuth(pluginsdk.PermDownloaderRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
+			return
+		}
+		rawHash := strings.TrimSpace(r.URL.Query().Get("hash"))
+		if rawHash == "" || !validDownloadContextHashRe.MatchString(rawHash) {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{
+				Success: false,
+				Message: "hash 参数必填且仅允许 1~128 位字母、数字、下划线或连字符",
+			})
+			return
+		}
+		if m.caps.DownloadContext == nil {
+			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{
+				Success: false,
+				Message: ErrDownloadContextUnavailable.Error(),
+			})
+			return
+		}
+		ctxResp, err := m.caps.DownloadContext.GetDownloadContext(r.Context(), rawHash)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrDownloadContextNotFound):
+				writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: ErrDownloadContextNotFound.Error()})
+			case errors.Is(err, ErrDownloadContextUnavailable):
+				writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: ErrDownloadContextUnavailable.Error()})
+			default:
+				writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+			}
+			return
+		}
+		if ctxResp == nil {
+			writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: ErrDownloadContextNotFound.Error()})
+			return
+		}
+		// 强类型白名单投影 + 文本凭据二次掩码兜底，确保绝不暴露路径、下载器、站点 URL 或凭据明文。
+		cleanDate := strings.TrimSpace(ctxResp.Date)
+		cleanCreatedAt := strings.TrimSpace(ctxResp.CreatedAt)
+		if cleanCreatedAt == "" {
+			cleanCreatedAt = cleanDate
+		}
+		if cleanDate == "" {
+			cleanDate = cleanCreatedAt
+		}
+		cleanHash := strings.TrimSpace(ctxResp.DownloadHash)
+		if cleanHash == "" {
+			cleanHash = rawHash
+		}
+		writeBridgeJSON(w, http.StatusOK, pluginsdk.DownloadContextResponse{
+			DownloadHash:       cleanHash,
+			Title:              strings.TrimSpace(ctxResp.Title),
+			Year:               strings.TrimSpace(ctxResp.Year),
+			Type:               strings.TrimSpace(ctxResp.Type),
+			TMDBID:             ctxResp.TMDBID,
+			Seasons:            strings.TrimSpace(ctxResp.Seasons),
+			Episodes:           strings.TrimSpace(ctxResp.Episodes),
+			TorrentName:        SanitizeDownloadContextText(ctxResp.TorrentName),
+			TorrentDescription: SanitizeDownloadContextText(ctxResp.TorrentDescription),
+			Date:               cleanDate,
+			CreatedAt:          cleanCreatedAt,
+			MediaCategory:      strings.TrimSpace(ctxResp.MediaCategory),
+		})
 	}))
 
 	// ==================== 4. 整理安全索引 & 游标历史补偿 ====================
@@ -1357,8 +1432,8 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 	mux.HandleFunc("/host/v1/metadata/bangumi/reference", withAuth(pluginsdk.PermMetadataRead, m.handleBangumiReference))
 
 	mux.HandleFunc("/host/v1/metadata/tmdb/", withAuth(pluginsdk.PermMetadataRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
-		if m.caps.Metadata == nil {
-			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "元数据网关未配置"})
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "method not allowed"})
 			return
 		}
 		rest := strings.TrimPrefix(r.URL.Path, "/host/v1/metadata/tmdb/")
@@ -1367,8 +1442,69 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			m.handleTMDBRaw(w, r, parts)
 			return
 		}
+
+		// 逐集只读查询：GET /host/v1/metadata/tmdb/tv/{id}/episodes?season=<n>&language=<lang>
+		if len(parts) == 3 && strings.EqualFold(strings.TrimSpace(parts[0]), "tv") && strings.EqualFold(strings.TrimSpace(parts[2]), "episodes") {
+			tmdbID, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if err != nil || tmdbID <= 0 {
+				writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "无效的 TMDB ID，必须为正整数"})
+				return
+			}
+			var seasonPtr *int
+			if rawSeason := strings.TrimSpace(r.URL.Query().Get("season")); rawSeason != "" {
+				s, serr := strconv.Atoi(rawSeason)
+				if serr != nil || s < 0 || s > domain.MaxEpisodeRemapNumber {
+					writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "season 必须为非负整数"})
+					return
+				}
+				seasonPtr = &s
+			}
+			epGW, ok := m.caps.Metadata.(TMDBEpisodesGateway)
+			if !ok || epGW == nil {
+				writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: ErrMetadataUnavailable.Error()})
+				return
+			}
+			lang := strings.TrimSpace(r.URL.Query().Get("language"))
+			res, err := epGW.GetTMDBTVEpisodes(r.Context(), tmdbID, seasonPtr, lang)
+			if err != nil {
+				switch {
+				case errors.Is(err, ErrMetadataNotFound):
+					writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: ErrMetadataNotFound.Error()})
+				case errors.Is(err, ErrMetadataUnavailable):
+					writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: ErrMetadataUnavailable.Error()})
+				default:
+					writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+				}
+				return
+			}
+			if res == nil {
+				writeBridgeJSON(w, http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: ErrMetadataNotFound.Error()})
+				return
+			}
+			out := *res
+			if out.Seasons == nil {
+				out.Seasons = []pluginsdk.TMDBSeasonEpisodes{}
+			}
+			if out.Episodes == nil {
+				out.Episodes = []pluginsdk.TMDBEpisodeItem{}
+			}
+			if len(out.PartialErrors) > 0 {
+				sanitizedPartial := make(map[string]string, len(out.PartialErrors))
+				for k, v := range out.PartialErrors {
+					sanitizedPartial[k] = sanitizeBridgeErrorText(v)
+				}
+				out.PartialErrors = sanitizedPartial
+			}
+			writeBridgeJSON(w, http.StatusOK, &out)
+			return
+		}
+
+		if m.caps.Metadata == nil {
+			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "元数据网关未配置"})
+			return
+		}
 		if len(parts) != 2 {
-			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "路径格式应为 /host/v1/metadata/tmdb/{movie|tv}/{id}"})
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: "路径格式应为 /host/v1/metadata/tmdb/{movie|tv}/{id} 或 /host/v1/metadata/tmdb/tv/{id}/episodes"})
 			return
 		}
 		mediaType := strings.ToLower(strings.TrimSpace(parts[0]))
@@ -1384,7 +1520,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 		lang := strings.TrimSpace(r.URL.Query().Get("language"))
 		res, err := m.caps.Metadata.GetTMDB(r.Context(), mediaType, tmdbID, lang)
 		if err != nil {
-			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
 			return
 		}
 		writeBridgeJSON(w, http.StatusOK, res)
@@ -2121,6 +2257,50 @@ func writeBridgeJSON(w http.ResponseWriter, status int, payload any) {
 func writeBridgePolicyDenied(w http.ResponseWriter, msg string) {
 	w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonPolicy)
 	writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{Success: false, Message: msg})
+}
+
+var (
+	validDownloadContextHashRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	// reSensitiveKVInText 匹配文本或 URL Query 中夹带的常见敏感凭据参数，强制脱敏为 <key><sep>******。
+	reSensitiveKVInText = regexp.MustCompile(`(?i)\b(passkey|authkey|rsskey|api_?key|access_?token|token|sign|signature|secret|cookie|password|pwd|credential|auth_?token)\s*([=:])\s*([^\s&;,"'<>()\[\]{}]+)`)
+	// reURLUserInfoInText 匹配任意 URL 中内嵌的 user:pass@ 凭据并掩码。
+	reURLUserInfoInText = regexp.MustCompile(`(?i)(https?|socks5h?)://[^/\s@]+@`)
+	// reInlineDownloadURLInText 匹配可能夹带站点私有下载链接（download.php / .torrent / 含敏感查询参数）的 URL。
+	reInlineDownloadURLInText = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\]{}]+`)
+)
+
+// SanitizeDownloadContextText 对下载上下文中的种子标题/副标题文本执行安全脱敏：
+// 1. 掩码内嵌的 URL userinfo（user:pass@）；
+// 2. 掩码 URL 或纯文本中出现的 passkey/authkey/token/sign/apikey/rsskey/secret/cookie/pwd 等凭据；
+// 3. 对疑似私有种子下载链接（download.php / .torrent 或含敏感参数）抹除主机名与路径查询凭据，防止泄露私有站点域名与下载链接。
+func SanitizeDownloadContextText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = reInlineDownloadURLInText.ReplaceAllStringFunc(s, func(match string) string {
+		low := strings.ToLower(match)
+		if strings.Contains(low, "download.php") ||
+			strings.Contains(low, ".torrent") ||
+			reSensitiveKVInText.MatchString(match) ||
+			strings.Contains(match, "@") {
+			return "[redacted-url]"
+		}
+		return match
+	})
+	s = reURLUserInfoInText.ReplaceAllString(s, "$1://******@")
+	s = reSensitiveKVInText.ReplaceAllString(s, "$1$2******")
+	return s
+}
+
+func sanitizeBridgeErrorText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = reURLUserInfoInText.ReplaceAllString(s, "$1://******@")
+	s = reSensitiveKVInText.ReplaceAllString(s, "$1$2******")
+	return s
 }
 
 func validateExternalIP(ctx context.Context, ip net.IP) error {

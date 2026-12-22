@@ -420,12 +420,21 @@ func (m *releaseGroupMatcher) Match(title string) ReleaseGroupResult {
 
 func isGroupTechOrSeasonToken(tok string) bool {
 	cleaned := strings.TrimSpace(tok)
-	if cleaned == "" {
+	n := len(cleaned)
+	if n == 0 {
 		return true
 	}
-	return reAtEncoderTech.MatchString(cleaned) ||
-		reGroupSeasonEpToken.MatchString(cleaned) ||
-		reGroupAudioChanToken.MatchString(cleaned)
+	if reAtEncoderTech.MatchString(cleaned) {
+		return true
+	}
+	c0 := cleaned[0]
+	if (c0 == 's' || c0 == 'S' || c0 == 'e' || c0 == 'E') && reGroupSeasonEpToken.MatchString(cleaned) {
+		return true
+	}
+	if n >= 5 && cleaned[n-2] == '.' && (cleaned[n-1] == '0' || cleaned[n-1] == '1') && reGroupAudioChanToken.MatchString(cleaned) {
+		return true
+	}
+	return false
 }
 
 func isValidAtEncoder(encoder string, prefixCtx string) bool {
@@ -452,17 +461,21 @@ func (m *releaseGroupMatcher) isKnownGroupLiteral(tok string) bool {
 
 func (m *releaseGroupMatcher) isKnownHyphenGroupOrPlatform(tok string) bool {
 	cleaned := strings.TrimSpace(tok)
-	if cleaned == "" || !strings.Contains(cleaned, "-") || isGroupTechOrSeasonToken(cleaned) {
+	if cleaned == "" || strings.IndexByte(cleaned, '-') < 0 {
 		return false
 	}
 	low := strings.ToLower(cleaned)
+	inKnown := false
 	if m != nil {
-		if _, ok := m.knownSet[low]; ok {
-			return true
-		}
+		_, inKnown = m.knownSet[low]
 	}
-	_, ok := streamingPlatformMap[low]
-	return ok
+	if !inKnown {
+		_, inKnown = streamingPlatformMap[low]
+	}
+	if !inKnown {
+		return false
+	}
+	return !isGroupTechOrSeasonToken(cleaned)
 }
 
 // isStandalonePlatformHit 判断单个命中是否为孤立流媒体平台标记（前后不紧邻 `@`/`&` 复合链），

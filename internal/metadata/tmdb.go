@@ -1429,17 +1429,25 @@ func extractTMDBCertification(kind string, tv tmdbContentRatingsPayload, mv tmdb
 
 // GetSeasonCalendar 拉取 TMDB 指定季的分集 air_date 播出日历（内置 3h LRU 缓存与 singleflight）。
 func (c *TMDBClient) GetSeasonCalendar(ctx context.Context, tmdbID int, seasonNumber int) (*SeasonAirCalendar, error) {
-	return c.getSeasonCalendar(ctx, tmdbID, seasonNumber, false)
+	return c.getSeasonCalendarWithLang(ctx, tmdbID, seasonNumber, "", false)
 }
 
-func (c *TMDBClient) getSeasonCalendarOriginal(ctx context.Context, tmdbID int, seasonNumber int, forceRefresh bool) (*SeasonAirCalendar, error) {
+// GetSeasonCalendarWithLanguage 拉取 TMDB 指定季的分集播出日历，支持可选语言覆盖（留空时回退客户端默认语言）。
+func (c *TMDBClient) GetSeasonCalendarWithLanguage(ctx context.Context, tmdbID int, seasonNumber int, language string) (*SeasonAirCalendar, error) {
+	return c.getSeasonCalendarWithLang(ctx, tmdbID, seasonNumber, language, false)
+}
+
+func (c *TMDBClient) getSeasonCalendarWithLangOriginal(ctx context.Context, tmdbID int, seasonNumber int, language string, forceRefresh bool) (*SeasonAirCalendar, error) {
 	if tmdbID <= 0 {
 		return nil, errors.New("TMDB ID 必须大于 0")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	lang := c.languageSnapshot()
+	lang := strings.TrimSpace(language)
+	if lang == "" {
+		lang = c.languageSnapshot()
+	}
 	cacheKey := fmt.Sprintf("season:%d:%d:%s", tmdbID, seasonNumber, lang)
 	if !forceRefresh && c.calendarCache != nil {
 		if cached, ok := c.calendarCache.get(cacheKey); ok && cached != nil {
@@ -1577,21 +1585,68 @@ func (c *TMDBClient) getEpisodeGroupCalendar(ctx context.Context, groupID string
 			slices.SortStableFunc(grp.Episodes, func(a, b epGroupEpisode) int {
 				return cmp.Compare(a.Order, b.Order)
 			})
-			for epIdx, ep := range grp.Episodes {
+			// 同一 group 内可能存在多个 TMDB 分集共享同一逻辑 order（如双集联播拆条），按 order 分桶合并后再连续编号 1..N
+			logicalIdx := 0
+			for i := 0; i < len(grp.Episodes); {
+				j := i + 1
+				for j < len(grp.Episodes) && grp.Episodes[j].Order == grp.Episodes[i].Order {
+					j++
+				}
+				bucket := grp.Episodes[i:j]
+				logicalIdx++
 				absIdx++
+
+				first := bucket[0]
+				tmdbID := first.ID
+				var names []string
+				var overviews []string
+				seenName := make(map[string]struct{}, len(bucket))
+				seenOv := make(map[string]struct{}, len(bucket))
+				airDate := ""
+				runtime := 0
+				stillPath := ""
+				voteAvg := 0.0
+				for _, ep := range bucket {
+					if tmdbID == 0 && ep.ID > 0 {
+						tmdbID = ep.ID
+					}
+					if n := strings.TrimSpace(ep.Name); n != "" {
+						if _, dup := seenName[n]; !dup {
+							seenName[n] = struct{}{}
+							names = append(names, n)
+						}
+					}
+					if ov := SanitizePlainTextOverview(ep.Overview); ov != "" {
+						if _, dup := seenOv[ov]; !dup {
+							seenOv[ov] = struct{}{}
+							overviews = append(overviews, ov)
+						}
+					}
+					if d := strings.TrimSpace(ep.AirDate); d != "" && (airDate == "" || d < airDate) {
+						airDate = d
+					}
+					runtime += ep.Runtime
+					if stillPath == "" && strings.TrimSpace(ep.StillPath) != "" {
+						stillPath = c.fullPosterURL(ep.StillPath)
+					}
+					if voteAvg == 0 && ep.VoteAverage > 0 {
+						voteAvg = ep.VoteAverage
+					}
+				}
 				out = append(out, EpisodeAirInfo{
-					TMDBID:        ep.ID,
+					TMDBID:        tmdbID,
 					Season:        grp.Order,
-					Episode:       epIdx + 1,
+					Episode:       logicalIdx,
 					AbsoluteIndex: absIdx,
-					Name:          strings.TrimSpace(ep.Name),
-					Overview:      SanitizePlainTextOverview(ep.Overview),
-					AirDate:       strings.TrimSpace(ep.AirDate),
-					Runtime:       ep.Runtime,
-					StillPath:     c.fullPosterURL(ep.StillPath),
-					VoteAverage:   ep.VoteAverage,
+					Name:          strings.Join(names, " / "),
+					Overview:      strings.Join(overviews, "\n\n"),
+					AirDate:       airDate,
+					Runtime:       runtime,
+					StillPath:     stillPath,
+					VoteAverage:   voteAvg,
 					Source:        SourceTMDB,
 				})
+				i = j
 			}
 		}
 		if c.epGroupCache != nil {
@@ -1627,9 +1682,31 @@ func (c *TMDBClient) FindByExternalID(ctx context.Context, externalID, externalS
 	lang := c.languageSnapshot()
 	sfKey := fmt.Sprintf("%s:%s:%s", extSrc, extID, lang)
 	fetch := func(callCtx context.Context) (*DiscoverItem, error) {
+		type tmdbFindSeasonItem struct {
+			ID           int    `json:"id"`
+			ShowID       int    `json:"show_id"`
+			SeasonNumber int    `json:"season_number"`
+			Name         string `json:"name"`
+			Overview     string `json:"overview"`
+			AirDate      string `json:"air_date"`
+			PosterPath   string `json:"poster_path"`
+		}
+		type tmdbFindEpisodeItem struct {
+			ID            int     `json:"id"`
+			ShowID        int     `json:"show_id"`
+			SeasonNumber  int     `json:"season_number"`
+			EpisodeNumber int     `json:"episode_number"`
+			Name          string  `json:"name"`
+			Overview      string  `json:"overview"`
+			AirDate       string  `json:"air_date"`
+			StillPath     string  `json:"still_path"`
+			VoteAverage   float64 `json:"vote_average"`
+		}
 		var raw struct {
-			MovieResults []tmdbListItem `json:"movie_results"`
-			TVResults    []tmdbListItem `json:"tv_results"`
+			MovieResults     []tmdbListItem        `json:"movie_results"`
+			TVResults        []tmdbListItem        `json:"tv_results"`
+			TVSeasonResults  []tmdbFindSeasonItem  `json:"tv_season_results"`
+			TVEpisodeResults []tmdbFindEpisodeItem `json:"tv_episode_results"`
 		}
 		if err := c.getJSON(callCtx, "/find/"+url.PathEscape(extID), map[string]string{
 			"external_source": extSrc,
@@ -1644,6 +1721,44 @@ func (c *TMDBClient) FindByExternalID(ctx context.Context, externalID, externalS
 		if len(raw.MovieResults) > 0 {
 			item := c.listItemToDiscover(raw.MovieResults[0], domain.MediaTypeMovie, "find")
 			return &item, nil
+		}
+		// 单季 / 单集级外部 ID（如某季独立 IMDb/TVDB 编号）回退提取所属主剧 show_id
+		for _, s := range raw.TVSeasonResults {
+			if s.ShowID > 0 {
+				item := DiscoverItem{
+					Source:      SourceTMDB,
+					Category:    "find",
+					Type:        domain.MediaTypeTV,
+					TMDBID:      s.ShowID,
+					MediaID:     strconv.Itoa(s.ShowID),
+					Season:      s.SeasonNumber,
+					Title:       strings.TrimSpace(s.Name),
+					Overview:    SanitizePlainTextOverview(s.Overview),
+					ReleaseDate: strings.TrimSpace(s.AirDate),
+					Year:        extractYearStr(s.AirDate),
+					PosterPath:  c.fullPosterURL(s.PosterPath),
+				}
+				return &item, nil
+			}
+		}
+		for _, ep := range raw.TVEpisodeResults {
+			if ep.ShowID > 0 {
+				item := DiscoverItem{
+					Source:      SourceTMDB,
+					Category:    "find",
+					Type:        domain.MediaTypeTV,
+					TMDBID:      ep.ShowID,
+					MediaID:     strconv.Itoa(ep.ShowID),
+					Season:      ep.SeasonNumber,
+					Title:       strings.TrimSpace(ep.Name),
+					Overview:    SanitizePlainTextOverview(ep.Overview),
+					ReleaseDate: strings.TrimSpace(ep.AirDate),
+					Year:        extractYearStr(ep.AirDate),
+					PosterPath:  c.fullPosterURL(ep.StillPath),
+					VoteAverage: ep.VoteAverage,
+				}
+				return &item, nil
+			}
 		}
 		return nil, nil
 	}

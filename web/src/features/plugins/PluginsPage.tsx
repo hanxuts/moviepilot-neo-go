@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   ArrowRight,
   History,
   MoreHorizontal,
   PackagePlus,
+  Play,
+  Power,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -29,7 +30,6 @@ import {
   QueryErrorState,
   SearchInput,
   Skeleton,
-  Switch,
   cn,
   toast,
   useSearchShortcut,
@@ -101,23 +101,23 @@ function getPluginHealthMeta(plugin: InstalledPlugin): {
       textClass: 'text-[var(--status-warn)]',
     }
   }
-  if (plugin.running && !plugin.enabled) {
+  if (plugin.running && plugin.enabled) {
     return {
-      dotClass: 'bg-[var(--status-warn)]',
-      statusText: '已运行 · 未启用',
-      textClass: 'text-[var(--status-warn)]',
+      dotClass: 'bg-[var(--status-ok)]',
+      statusText: '已启用',
+      textClass: 'text-[var(--status-ok)]',
     }
   }
   if (plugin.running) {
     return {
-      dotClass: 'bg-[var(--status-ok)]',
-      statusText: '运行中',
-      textClass: 'text-[var(--status-ok)]',
+      dotClass: 'bg-[var(--fg-muted)]',
+      statusText: '未启用',
+      textClass: 'text-[var(--fg-muted)]',
     }
   }
   return {
     dotClass: 'bg-[var(--fg-muted)]',
-    statusText: '已停用',
+    statusText: '已停止',
     textClass: 'text-[var(--fg-muted)]',
   }
 }
@@ -222,15 +222,11 @@ export default function PluginsPage() {
       setTogglingId(plugin.id)
       const isRunning = plugin.running
       const res = await api.post(`plugin/${encodeURIComponent(plugin.id)}/${isRunning ? 'stop' : 'start'}`)
-      return assertApiSuccess(res, isRunning ? '停用插件失败，请稍后重试' : '启用插件失败，请查看插件日志后重试')
+      return assertApiSuccess(res, isRunning ? '停止插件进程失败，请稍后重试' : '启动插件进程失败，请查看插件日志后重试')
     },
     onSuccess: (_, plugin) => {
       const wasRunning = plugin.running
-      if (!wasRunning && !plugin.enabled) {
-        toast.success(`已启动 ${plugin.name || plugin.id}，请进入配置启用`)
-      } else {
-        toast.success(wasRunning ? `已停用 ${plugin.name || plugin.id}` : `已启动 ${plugin.name || plugin.id}`)
-      }
+      toast.success(wasRunning ? `已停止 ${plugin.name || plugin.id} 进程` : `已启动 ${plugin.name || plugin.id} 进程`)
       void queryClient.invalidateQueries({ queryKey: ['plugin'] })
     },
     onError: (err, plugin) => {
@@ -239,8 +235,8 @@ export default function PluginsPage() {
         err instanceof Error
           ? err.message
           : wasRunning
-            ? '停用插件失败，请稍后重试'
-            : '启用插件失败，请查看插件日志后重试',
+            ? '停止插件进程失败，请稍后重试'
+            : '启动插件进程失败，请查看插件日志后重试',
       )
     },
     onSettled: () => setTogglingId(null),
@@ -270,7 +266,7 @@ export default function PluginsPage() {
   })
 
   const plugins = useMemo(() => listQ.data || [], [listQ.data])
-  const enabledCount = useMemo(() => plugins.filter(p => p.running).length, [plugins])
+  const enabledCount = useMemo(() => plugins.filter(p => p.running && p.enabled).length, [plugins])
   const disabledCount = useMemo(() => plugins.length - enabledCount, [plugins.length, enabledCount])
   const attentionCount = useMemo(
     () =>
@@ -293,8 +289,8 @@ export default function PluginsPage() {
   const headerTabItems: HeaderTabItem[] = useMemo(
     () => [
       { value: 'all', label: '全部', badge: plugins.length || undefined },
-      { value: 'enabled', label: '运行中', badge: enabledCount || undefined },
-      { value: 'disabled', label: '已停用', badge: disabledCount || undefined },
+      { value: 'enabled', label: '已启用', badge: enabledCount || undefined },
+      { value: 'disabled', label: '未启用', badge: disabledCount || undefined },
       ...(attentionCount > 0 ? [{ value: 'attention', label: '待处理', badge: attentionCount }] : []),
     ],
     [plugins.length, enabledCount, disabledCount, attentionCount],
@@ -304,7 +300,7 @@ export default function PluginsPage() {
     const q = search.trim().toLowerCase()
     return plugins
       .filter(p => {
-        const active = p.running
+        const active = p.running && p.enabled
         if (stateFilter === 'enabled' && !active) return false
         if (stateFilter === 'disabled' && active) return false
         if (
@@ -374,7 +370,7 @@ export default function PluginsPage() {
       {listQ.isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-[148px] w-full rounded-xl" />
+            <Skeleton key={i} className="h-[124px] w-full rounded-xl" />
           ))}
         </div>
       ) : listQ.isError ? (
@@ -417,8 +413,7 @@ export default function PluginsPage() {
             const pendingGrant = isPendingGrant(plugin)
             const hasMissingBins = plugin.missing_binaries.length > 0
             const isActive = plugin.running
-            const isBusinessDisabled = plugin.running && !plugin.enabled
-            const hasIssue = pendingGrant || hasMissingBins || isBusinessDisabled
+            const hasIssue = pendingGrant || hasMissingBins
 
             return (
               <div key={plugin.id} className="mp-hover-area h-full">
@@ -428,8 +423,8 @@ export default function PluginsPage() {
                     !isActive && !pendingGrant && !hasMissingBins && 'opacity-75 hover:opacity-100',
                   )}
                 >
-                {/* 上段：图标 + 单行名称/版本 + 启停开关与更多 */}
-                <div className="space-y-3">
+                {/* 上段：图标 + 单行名称/版本 + 更多操作（取消外层开关套娃，统一由插件内总开关控制启用） */}
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <PluginIcon
@@ -464,14 +459,7 @@ export default function PluginsPage() {
                       </div>
                     </div>
 
-                    <div className="relative z-10 flex items-center gap-1 shrink-0">
-                      <Switch
-                        aria-label={`切换 ${displayName} 启用状态`}
-                        checked={isActive}
-                        disabled={togglingId === plugin.id}
-                        className="mp-touch-target h-6 sm:h-5"
-                        onCheckedChange={() => toggleMut.mutate(plugin)}
-                      />
+                    <div className="relative z-10 flex items-center shrink-0">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button
@@ -502,6 +490,22 @@ export default function PluginsPage() {
                             <RefreshCw className={cn('h-3.5 w-3.5', reloadingId === plugin.id && 'animate-spin')} />
                             {reloadingId === plugin.id ? '重载中...' : '热重载'}
                           </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={togglingId === plugin.id}
+                            onSelect={() => {
+                              if (togglingId === plugin.id) return
+                              toggleMut.mutate(plugin)
+                            }}
+                          >
+                            {isActive ? <Power className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                            {togglingId === plugin.id
+                              ? isActive
+                                ? '停止中...'
+                                : '启动中...'
+                              : isActive
+                                ? '停止进程'
+                                : '启动进程'}
+                          </DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => openLogModal({ scope: `plugin:${plugin.id}` })}>
                             <ScrollText className="h-3.5 w-3.5" />
                             查看日志
@@ -528,8 +532,11 @@ export default function PluginsPage() {
                     </div>
                   </div>
 
-                  {/* 中段：固定两行简介（或轻量化异常提示行，零彩色砖块叠罗汉） */}
-                  <p className="text-xs text-[var(--fg-secondary)] leading-[1.55] line-clamp-2 min-h-[2.325rem]">
+                  {/* 中段：单行精简简介（悬停看完整描述），仅在真实异常时展示一行处理提示 */}
+                  <p
+                    title={plugin.description || undefined}
+                    className="text-xs text-[var(--fg-secondary)] leading-5 line-clamp-1"
+                  >
                     {plugin.description || '点击进入插件面板与设置'}
                   </p>
 
@@ -559,12 +566,6 @@ export default function PluginsPage() {
                           >
                             去授权
                           </Button>
-                        </div>
-                      )}
-                      {isBusinessDisabled && !pendingGrant && !hasMissingBins && (
-                        <div className="flex items-center gap-1.5 text-[var(--status-warn)] pointer-events-none">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">需进入配置开启启用开关，功能方可生效</span>
                         </div>
                       )}
                     </div>

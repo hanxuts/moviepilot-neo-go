@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -1631,10 +1632,21 @@ func (c *SiteChain) probeCookieCloudCandidateOnce(
 //     执行只读 HTTP 连通性探活（2xx/3xx），不误走私有站用户资料解析；
 //   - 私有站：通过对应 schema 用户数据解析器校验登录态/APIKey 有效性。
 func (c *SiteChain) TestSiteLiveness(ctx context.Context, site indexer.RuntimeSiteConfig) bool {
-	return c.testSiteLivenessWithClient(ctx, site, nil, false)
+	ok, _ := c.testSiteLivenessDetailedWithClient(ctx, site, nil, false)
+	return ok
+}
+
+// TestSiteLivenessDetailed 探测单个站点是否连通/存活，并在失败时返回经凭据脱敏与长度收敛后的具体原因。
+func (c *SiteChain) TestSiteLivenessDetailed(ctx context.Context, site indexer.RuntimeSiteConfig) (bool, string) {
+	return c.testSiteLivenessDetailedWithClient(ctx, site, nil, false)
 }
 
 func (c *SiteChain) testSiteLivenessWithClient(ctx context.Context, site indexer.RuntimeSiteConfig, overrideCli *http.Client, quiet bool) bool {
+	ok, _ := c.testSiteLivenessDetailedWithClient(ctx, site, overrideCli, quiet)
+	return ok
+}
+
+func (c *SiteChain) testSiteLivenessDetailedWithClient(ctx context.Context, site indexer.RuntimeSiteConfig, overrideCli *http.Client, quiet bool) (bool, string) {
 	authLevel := 2
 	if c.auth != nil {
 		authLevel = c.auth.AuthLevel(ctx)
@@ -1656,35 +1668,45 @@ func (c *SiteChain) testSiteLivenessWithClient(ctx context.Context, site indexer
 		}
 	}
 
+	secrets := []string{site.APIKey, site.Token, site.Passkey, site.Cookie}
 	isPublic := site.Public || (resolved != nil && resolved.Def.Public)
 	if isPublic {
-		return c.probePublicSite(ctx, site, resolved, overrideCli)
+		ok, reason := c.probePublicSiteDetailed(ctx, site, resolved, overrideCli)
+		if ok {
+			return true, ""
+		}
+		return false, sanitizeLivenessDetail(reason, secrets...)
 	}
 
 	if c.registry == nil || c.userdata == nil {
-		return site.Cookie != "" || site.APIKey != "" || site.Token != ""
+		if site.Cookie != "" || site.APIKey != "" || site.Token != "" {
+			return true, ""
+		}
+		return false, "未配置站点 Cookie 或 API 密钥"
 	}
 	if resolved == nil {
-		return false
+		if authLevel < 2 && !site.Public {
+			return false, "尚未完成站点认证，无法解析私有站点"
+		}
+		return false, "无法解析站点域名或地址配置"
 	}
-	var (
-		ud  *indexer.SiteUserData
-		err error
-	)
-	if quiet {
-		ud, err = c.userdata.FetchAndParseSilent(ctx, overrideCli, resolved)
-	} else if overrideCli != nil {
-		ud, err = c.userdata.FetchAndParseWithClient(ctx, overrideCli, resolved)
-	} else {
-		ud, err = c.userdata.FetchAndParse(ctx, resolved)
+	ud, err := c.userdata.FetchAndParseProbeWithClient(ctx, overrideCli, resolved, quiet)
+	if ud != nil && strings.TrimSpace(ud.ErrMsg) != "" {
+		return false, sanitizeLivenessDetail(ud.ErrMsg, secrets...)
 	}
-	if err != nil || ud == nil || ud.ErrMsg != "" {
-		return false
+	if err != nil {
+		return false, sanitizeLivenessDetail(formatLivenessError(err), secrets...)
 	}
-	return ud.Username != "" || ud.UserID != "" || ud.Upload > 0 || ud.Download > 0 || ud.Bonus > 0 || ud.Seeding > 0
+	if ud == nil {
+		return false, "未提取到有效用户信息（请确认 Cookie 或 API 密钥有效）"
+	}
+	if ud.Username != "" || ud.UserID != "" || ud.Upload > 0 || ud.Download > 0 || ud.Bonus > 0 || ud.Seeding > 0 {
+		return true, ""
+	}
+	return false, "未提取到有效用户信息（请确认 Cookie 或 API 密钥有效）"
 }
 
-func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSiteConfig, resolved *indexer.ResolvedSite, overrideCli *http.Client) bool {
+func (c *SiteChain) probePublicSiteDetailed(ctx context.Context, site indexer.RuntimeSiteConfig, resolved *indexer.ResolvedSite, overrideCli *http.Client) (bool, string) {
 	var targetURL string
 	if strings.TrimSpace(site.URL) != "" {
 		targetURL = strings.TrimSpace(site.URL)
@@ -1696,7 +1718,7 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 		targetURL = "https://" + strings.TrimLeft(strings.TrimSpace(site.Domain), "/") + "/"
 	}
 	if targetURL == "" {
-		return false
+		return false, "站点地址无效"
 	}
 	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
 		targetURL = "https://" + targetURL
@@ -1727,7 +1749,7 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 		req, err := http.NewRequestWithContext(probeCtx, method, targetURL, nil)
 		if err != nil {
 			cancel()
-			return false
+			return false, "站点地址无效"
 		}
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Accept", "text/html,application/xml,application/rss+xml,*/*")
@@ -1738,21 +1760,76 @@ func (c *SiteChain) probePublicSite(ctx context.Context, site indexer.RuntimeSit
 			if method == http.MethodHead {
 				continue
 			}
-			return false
+			return false, formatLivenessError(err)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		cancel()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-			return true
+			return true, ""
 		}
 		if method == http.MethodHead && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented || resp.StatusCode == http.StatusForbidden) {
 			continue
 		}
-		return false
+		return false, fmt.Sprintf("站点返回 HTTP %d", resp.StatusCode)
 	}
-	return false
+	return false, "网络请求超时或无法连通"
+}
+
+const maxLivenessDetailRunes = 160
+
+var (
+	reLivenessSensitiveKV = regexp.MustCompile(`(?i)\b(passkey|authkey|rsskey|api_?key|x-api-key|access_token|token|cookie|authorization|secret|pwd|password)\s*([:=])\s*([^\s"'&,;\)\]]+)`)
+	reLivenessBearer      = regexp.MustCompile(`(?i)\b(bearer)\s+([A-Za-z0-9._~+/=-]{4,})`)
+)
+
+func formatLivenessError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "网络请求超时或无法连通"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "网络请求超时或无法连通"
+	}
+	var httpErr *indexer.HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr != nil {
+		if msg := strings.TrimSpace(httpErr.Message); msg != "" {
+			return msg
+		}
+		return fmt.Sprintf("站点返回 HTTP %d", httpErr.StatusCode)
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil && urlErr.Err != nil {
+		return "网络无法连通：" + urlErr.Err.Error()
+	}
+	return err.Error()
+}
+
+func sanitizeLivenessDetail(raw string, secrets ...string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, sec := range secrets {
+		trimmed := strings.TrimSpace(sec)
+		if len(trimmed) >= 4 {
+			s = strings.ReplaceAll(s, trimmed, "***")
+		}
+	}
+	s = redactErrorQueryParams(s)
+	s = indexer.SanitizeSiteAlertText(s)
+	s = reLivenessSensitiveKV.ReplaceAllString(s, "$1$2***")
+	s = reLivenessBearer.ReplaceAllString(s, "$1 ***")
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > maxLivenessDetailRunes {
+		return string(runes[:maxLivenessDetailRunes-3]) + "..."
+	}
+	return s
 }
 
 // RefreshAllUserData 并发刷新所有已激活站点的用户数据并维护熔断哨兵状态。
@@ -1887,6 +1964,8 @@ func (c *SiteChain) RefreshSingleUserData(ctx context.Context, domainOrID string
 		if fmt.Sprintf("%d", st.Runtime.ID) == target ||
 			strings.EqualFold(st.Def.Domain, target) ||
 			strings.EqualFold(st.Def.Domain, normTarget) ||
+			strings.EqualFold(st.Runtime.Domain, target) ||
+			(normTarget != "" && strings.EqualFold(indexer.NormalizeDomain(st.Runtime.Domain), normTarget)) ||
 			strings.EqualFold(st.Runtime.Name, target) {
 			matched = st
 			break

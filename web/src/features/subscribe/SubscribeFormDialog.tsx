@@ -12,6 +12,8 @@ import {
   Folder,
   Layers,
   Loader2,
+  Lock,
+  LockOpen,
   Plus,
   Search,
   Star,
@@ -48,7 +50,9 @@ import { invalidateSubscribeQueries } from '@/lib/api/queryInvalidation'
 import type { EpisodeGroup, MediaItem, SiteItem, SubscribeItem, SubscribeVersionRule } from '@/lib/api/types'
 import { StoragePathPickerDialog } from '@/features/files/StoragePathPickerDialog'
 import { resolveMediaExternalIds } from '@/features/discover/mediaHref'
+import { useAuthStore } from '@/stores/authStore'
 import { buildFilterGroupOptions, extractFilterProfileNames, extractUserNote } from './normalizeSubscribe'
+import { extractSubscribeApprovalPending, showSubscribeApprovalNotice } from './SubscribeApprovalNotice'
 import {
   SUBSCRIBE_EFFECT_OPTIONS,
   SUBSCRIBE_QUALITY_OPTIONS,
@@ -792,7 +796,7 @@ export function SubscribeFormDialog({
   const [keyword, setKeyword] = useState('')
   const [season, setSeason] = useState('1')
   const [totalEpisode, setTotalEpisode] = useState('')
-  const [totalEpisodeManualEdited, setTotalEpisodeManualEdited] = useState(false)
+  const [totalEpisodeLocked, setTotalEpisodeLocked] = useState(false)
   const [startEpisode, setStartEpisode] = useState('')
   const [quality, setQuality] = useState('')
   const [resolution, setResolution] = useState('')
@@ -842,6 +846,7 @@ export function SubscribeFormDialog({
     keyword: string
     season: string
     totalEpisode: string
+    totalEpisodeLocked: boolean
     startEpisode: string
     quality: string
     resolution: string
@@ -901,6 +906,7 @@ export function SubscribeFormDialog({
       keyword: vals.keyword,
       season: vals.season,
       totalEpisode: vals.totalEpisode,
+      totalEpisodeLocked: vals.totalEpisodeLocked,
       startEpisode: vals.startEpisode,
       quality: vals.quality,
       resolution: vals.resolution,
@@ -1015,6 +1021,7 @@ export function SubscribeFormDialog({
         keyword: '',
         season: '1',
         totalEpisode: '',
+        totalEpisodeLocked: false,
         startEpisode: '',
         quality: initQuality,
         resolution: initResolution,
@@ -1071,7 +1078,7 @@ export function SubscribeFormDialog({
     setSubmitAttempted(false)
 
     if (defaultConfigMode) {
-      setTotalEpisodeManualEdited(false)
+      setTotalEpisodeLocked(false)
       setInitialSnapshot(null)
       return
     }
@@ -1083,6 +1090,14 @@ export function SubscribeFormDialog({
       const initKeyword = toSafeString(extSub.keyword)
       const initSeason = extSub.season !== undefined && extSub.season !== null ? String(extSub.season) : '1'
       const initTotalEp = extSub.total_episode && extSub.total_episode > 0 ? String(extSub.total_episode) : ''
+      const initTotalEpLocked =
+        initTotalEp !== '' &&
+        Boolean(
+          extSub.manual_total_episode === true ||
+            (extSub.note &&
+              typeof extSub.note === 'object' &&
+              (extSub.note as Record<string, unknown>).manual_total_episode),
+        )
       const initStartEp = extSub.start_episode && extSub.start_episode > 0 ? String(extSub.start_episode) : ''
       const initQuality = toSafeString(extSub.quality)
       const initResolution = toSafeString(extSub.resolution)
@@ -1125,7 +1140,7 @@ export function SubscribeFormDialog({
       setKeyword(initKeyword)
       setSeason(initSeason)
       setTotalEpisode(initTotalEp)
-      setTotalEpisodeManualEdited(false)
+      setTotalEpisodeLocked(initTotalEpLocked)
       setStartEpisode(initStartEp)
       setQuality(initQuality)
       setResolution(initResolution)
@@ -1163,6 +1178,7 @@ export function SubscribeFormDialog({
           keyword: initKeyword,
           season: initSeason,
           totalEpisode: initTotalEp,
+          totalEpisodeLocked: initTotalEpLocked,
           startEpisode: initStartEp,
           quality: initQuality,
           resolution: initResolution,
@@ -1213,7 +1229,7 @@ export function SubscribeFormDialog({
       setKeyword('')
       setSeason(initSeason)
       setTotalEpisode(initTotalEp)
-      setTotalEpisodeManualEdited(false)
+      setTotalEpisodeLocked(false)
       setStartEpisode('')
       setQuality('')
       setResolution('')
@@ -1251,6 +1267,7 @@ export function SubscribeFormDialog({
           keyword: '',
           season: initSeason,
           totalEpisode: initTotalEp,
+          totalEpisodeLocked: false,
           startEpisode: '',
           quality: '',
           resolution: '',
@@ -1295,7 +1312,7 @@ export function SubscribeFormDialog({
       setKeyword('')
       setSeason('1')
       setTotalEpisode('')
-      setTotalEpisodeManualEdited(false)
+      setTotalEpisodeLocked(false)
       setStartEpisode('')
       setQuality('')
       setResolution('')
@@ -1333,6 +1350,7 @@ export function SubscribeFormDialog({
           keyword: '',
           season: '1',
           totalEpisode: '',
+          totalEpisodeLocked: false,
           startEpisode: '',
           quality: '',
           resolution: '',
@@ -1377,6 +1395,9 @@ export function SubscribeFormDialog({
     return () => window.clearTimeout(timer)
   }, [searchInput, isStandaloneCreate])
 
+  // 非超管普通成员仅保留个人可编辑的订阅字段，避免并发请求管理员专属配置接口触发 403 提示
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
+
   // 动态加载已配置 L1-L3 过滤规则组（使用 names 后缀隔离缓存，避免与搜索页对象数组结构冲突）
   const profilesQuery = useQuery({
     queryKey: ['system', 'setting', 'StructuredFilterProfiles', 'names'],
@@ -1384,7 +1405,7 @@ export function SubscribeFormDialog({
       const res = await api.get('system/setting/StructuredFilterProfiles')
       return extractFilterProfileNames(res)
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1400,7 +1421,7 @@ export function SubscribeFormDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1415,7 +1436,7 @@ export function SubscribeFormDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1431,7 +1452,7 @@ export function SubscribeFormDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1448,7 +1469,7 @@ export function SubscribeFormDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1463,7 +1484,7 @@ export function SubscribeFormDialog({
         return []
       }
     },
-    enabled: open,
+    enabled: open && isSuperuser,
     staleTime: 60_000,
   })
 
@@ -1771,7 +1792,7 @@ export function SubscribeFormDialog({
     setManualType(mType)
     setSeason(String(initSeason))
     setTotalEpisode(resolveInitialTotalEpisode(item, initSeason))
-    setTotalEpisodeManualEdited(false)
+    setTotalEpisodeLocked(false)
     setBestVersion(mType === '电影')
     setBestVersionFull(false)
     if (mType !== '电影') {
@@ -1849,24 +1870,16 @@ export function SubscribeFormDialog({
         mediaType !== '电影' && !isTotalEpCleared && Number.isFinite(parsedTotalEp) && parsedTotalEp > 0
           ? Math.trunc(parsedTotalEp)
           : undefined
-      const wasManualTotalEp = Boolean(
-        subscribe &&
-          (subscribe.manual_total_episode === true ||
-            (subscribe.note &&
-              typeof subscribe.note === 'object' &&
-              (subscribe.note as Record<string, unknown>).manual_total_episode)),
-      )
-      // 仅当用户手动填写/修改了正整数总集数（或编辑态原本已手动锁定且未清空）时标记 manual_total_episode；
-      // 编辑态清空总集数时显式传 total_episode: 0 与 manual_total_episode: false 以恢复自动从 TMDB 追更。
+      // 显式锁按钮决定是否锁定总集数：点亮锁定才传 manual_total_episode=true，否则一律保持自动追更。
       let submitTotalEp: number | undefined = validTotalEp
       let submitManualTotalEp: boolean | undefined = undefined
       if (mediaType !== '电影') {
         if (validTotalEp !== undefined) {
-          if (totalEpisodeManualEdited || (isEdit && wasManualTotalEp)) {
-            submitManualTotalEp = true
-          }
+          submitManualTotalEp = totalEpisodeLocked
         } else if (isEdit && isTotalEpCleared) {
           submitTotalEp = 0
+          submitManualTotalEp = false
+        } else {
           submitManualTotalEp = false
         }
       }
@@ -1908,6 +1921,8 @@ export function SubscribeFormDialog({
         bangumiid: subscribe?.bangumiid || activeMediaIds.bangumi_id,
         poster: subscribe?.poster || activeMedia?.poster_path || undefined,
         backdrop: subscribe?.backdrop || activeMedia?.backdrop_path || undefined,
+        vote: subscribe?.vote ?? activeMedia?.vote_average,
+        description: subscribe?.description || activeMedia?.overview || undefined,
         season: mediaType === '电影' ? undefined : Number(season) || 1,
         total_episode: submitTotalEp,
         ...(submitManualTotalEp !== undefined ? { manual_total_episode: submitManualTotalEp } : {}),
@@ -1948,6 +1963,20 @@ export function SubscribeFormDialog({
         : api.post<ApiWriteResult>('subscribe/', payload)
     },
     onSuccess: res => {
+      if (!defaultConfigMode && !isEdit) {
+        const pendingApproval = extractSubscribeApprovalPending(res, {
+          title: effectiveTitle.trim() || undefined,
+          year: effectiveYear.trim() || undefined,
+          mediaType: mediaType === '电视剧' ? '电视剧' : '电影',
+          season: mediaType === '电视剧' && season ? Number(season) : undefined,
+        })
+        if (pendingApproval) {
+          onOpenChange(false)
+          showSubscribeApprovalNotice(pendingApproval)
+          void invalidateSubscribeQueries(queryClient)
+          return
+        }
+      }
       const errMsg = getApiFailureMessage(
         res,
         defaultConfigMode ? '保存默认订阅规则失败' : isEdit ? '保存订阅失败' : '添加订阅失败',
@@ -2043,6 +2072,7 @@ export function SubscribeFormDialog({
         keyword,
         season,
         totalEpisode,
+        totalEpisodeLocked,
         startEpisode,
         quality,
         resolution,
@@ -2079,6 +2109,7 @@ export function SubscribeFormDialog({
       keyword,
       season,
       totalEpisode,
+      totalEpisodeLocked,
       startEpisode,
       quality,
       resolution,
@@ -2457,7 +2488,7 @@ export function SubscribeFormDialog({
                           setManualType(next)
                           if (next === '电影') {
                             setTotalEpisode('')
-                            setTotalEpisodeManualEdited(false)
+                            setTotalEpisodeLocked(false)
                             setStartEpisode('')
                           }
                         }}
@@ -2559,22 +2590,61 @@ export function SubscribeFormDialog({
                         />
                       </div>
                       <div className="sm:col-span-4">
-                        <Label htmlFor={`${formId}-total-episode`}>总集数</Label>
-                        <NumberInput
-                          id={`${formId}-total-episode`}
-                          min={1}
-                          allowEmpty
-                          value={totalEpisode}
-                          onValueChange={v => {
-                            setTotalEpisode(String(v))
-                            setTotalEpisodeManualEdited(true)
-                          }}
-                          onEmpty={() => {
-                            setTotalEpisode('')
-                            setTotalEpisodeManualEdited(true)
-                          }}
-                          placeholder="自动识别"
-                        />
+                        <div className="flex items-center justify-between mb-1.5">
+                          <Label htmlFor={`${formId}-total-episode`} className="mb-0">
+                            总集数
+                          </Label>
+                          <span
+                            className={cn(
+                              'mp-text-ui tabular-nums',
+                              totalEpisodeLocked ? 'text-[var(--warning)] font-medium' : 'text-[var(--fg-muted)]',
+                            )}
+                          >
+                            {totalEpisodeLocked ? '已锁定' : '自动追更'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex-1 min-w-0">
+                            <NumberInput
+                              id={`${formId}-total-episode`}
+                              min={1}
+                              allowEmpty
+                              value={totalEpisode}
+                              onValueChange={v => setTotalEpisode(String(v))}
+                              onEmpty={() => {
+                                setTotalEpisode('')
+                                setTotalEpisodeLocked(false)
+                              }}
+                              placeholder="自动识别"
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant={totalEpisodeLocked ? 'secondary' : 'outline'}
+                            size="icon"
+                            className={cn(
+                              'shrink-0',
+                              totalEpisodeLocked &&
+                                'border-[var(--warning)]/50 text-[var(--warning)] bg-[var(--warning)]/10 hover:bg-[var(--warning)]/15',
+                            )}
+                            aria-label={totalEpisodeLocked ? '解锁总集数以恢复自动追更' : '锁定总集数防止自动调整'}
+                            aria-pressed={totalEpisodeLocked}
+                            title={
+                              totalEpisodeLocked
+                                ? '已锁定手动总集数，不会被 TMDB 或新集自动改写；点击解锁恢复自动追更'
+                                : '当前自动追更（随 TMDB/站点新集自动扩容）；点击锁定当前总集数'
+                            }
+                            onClick={() => {
+                              if (!totalEpisodeLocked && (!totalEpisode.trim() || !(Number(totalEpisode) > 0))) {
+                                toast.info('请先填写正整数总集数后再锁定')
+                                return
+                              }
+                              setTotalEpisodeLocked(prev => !prev)
+                            }}
+                          >
+                            {totalEpisodeLocked ? <Lock className="h-4 w-4" /> : <LockOpen className="h-4 w-4" />}
+                          </Button>
+                        </div>
                       </div>
                       <div className="sm:col-span-4">
                         <Label htmlFor={`${formId}-start-episode`}>开始集数</Label>
@@ -2593,31 +2663,33 @@ export function SubscribeFormDialog({
                 </div>
               )}
 
-              {/* 优先级过滤规则组（L1-L3）：提至基本 Tab，80% 场景一步配齐 */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <div className="block text-xs font-medium text-[var(--fg-secondary)]">优先级过滤规则组（L1-L3）</div>
-                  <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
-                    {profilesQuery.isLoading
-                      ? '加载中...'
-                      : filterGroups.length > 0
-                        ? `已选 ${filterGroups.length} 组（按顺位匹配）`
-                        : '留空使用系统默认'}
-                  </span>
+              {/* 优先级过滤规则组（L1-L3）：仅管理员可见与配置，普通成员沿用系统默认规则 */}
+              {isSuperuser && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <div className="block text-xs font-medium text-[var(--fg-secondary)]">优先级过滤规则组（L1-L3）</div>
+                    <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
+                      {profilesQuery.isLoading
+                        ? '加载中...'
+                        : filterGroups.length > 0
+                          ? `已选 ${filterGroups.length} 组（按顺位匹配）`
+                          : '留空使用系统默认'}
+                    </span>
+                  </div>
+                  <FilterGroupCombobox
+                    value={filterGroups}
+                    onChange={setFilterGroups}
+                    allProfileNames={allProfileNames}
+                    ariaLabel="选择优先级过滤规则组"
+                    emptyPlaceholder="留空使用系统默认"
+                    clearTitle="清空过滤规则组（恢复使用系统默认）"
+                    clearAriaLabel="清空过滤规则组"
+                    footerEmptyText="留空使用系统默认"
+                    fallbackSelectOptions={filterGroupOptions}
+                    fallbackPlaceholder="使用默认内置规则"
+                  />
                 </div>
-                <FilterGroupCombobox
-                  value={filterGroups}
-                  onChange={setFilterGroups}
-                  allProfileNames={allProfileNames}
-                  ariaLabel="选择优先级过滤规则组"
-                  emptyPlaceholder="留空使用系统默认"
-                  clearTitle="清空过滤规则组（恢复使用系统默认）"
-                  clearAriaLabel="清空过滤规则组"
-                  footerEmptyText="留空使用系统默认"
-                  fallbackSelectOptions={filterGroupOptions}
-                  fallbackPlaceholder="使用默认内置规则"
-                />
-              </div>
+              )}
 
               {/* 质量过滤：质量 / 分辨率 / 特效 3 列 */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2650,7 +2722,8 @@ export function SubscribeFormDialog({
                 </div>
               </div>
 
-              {/* 订阅站点：紧凑多选下拉选择器（优先 RssSites，支持键盘上下键与隐私脱敏） */}
+              {/* 订阅站点：仅管理员可指定站点，普通成员沿用系统订阅站点配置 */}
+              {isSuperuser && (
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <div className="block text-xs font-medium text-[var(--fg-secondary)]">订阅站点</div>
@@ -2932,8 +3005,10 @@ export function SubscribeFormDialog({
                   </PopoverContent>
                 </Popover>
               </div>
+              )}
 
-              {/* 下载器 + 目标存储 + 保存路径 同组并排（目标存储默认留空自动匹配目录规则，紧邻保存路径） */}
+              {/* 下载器 + 目标存储 + 保存路径：仅管理员可覆写，普通成员按系统目录规则自动落地 */}
+              {isSuperuser && (
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-3">
                   <Label htmlFor={`${formId}-downloader`}>下载器</Label>
@@ -3105,6 +3180,7 @@ export function SubscribeFormDialog({
                   </div>
                 </div>
               </div>
+              )}
 
               {/* 洗版策略（渐进披露：常显主开关，开启后平滑展开洗版方式与子策略开关） */}
               <div className="space-y-3">

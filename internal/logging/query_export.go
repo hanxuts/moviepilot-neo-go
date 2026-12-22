@@ -23,7 +23,7 @@ import (
 
 var zstdDecoderPool = sync.Pool{
 	New: func() any {
-		dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+		dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 		if err != nil {
 			return nil
 		}
@@ -1539,7 +1539,7 @@ func acquireZstdDecoder(r io.Reader) *zstd.Decoder {
 			return dec
 		}
 	}
-	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
+	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 	if err != nil {
 		return nil
 	}

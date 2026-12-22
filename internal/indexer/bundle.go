@@ -886,11 +886,69 @@ func (r *BundleRegistry) GetAPIKeyRSSTemplate(rawDomain string) (string, bool) {
 }
 
 // ResolveSite 根据域名查找并展开站点定义（应用热更覆盖 + 通用模板继承 + 缓存复用，严禁污染共享模板）。
+// 当精确目录键未命中时，自动复用站点目录匹配能力（byURLHost 与 parentDomains 父域回退；若仍未命中且 rt.URL 非空则回退匹配 rt.URL 主机名），
+// 使 kp.m-team.cc / xp.m-team.io / pt.0ff.cc / share.dmhy.org 等子域或镜像站正确解析到规范站点定义。
 // 注意：返回的 ResolvedSite.Def 嵌套字段（Search/Torrents/Browse/Category/Headers）由缓存只读共享，调用方严禁就地修改。
 // 未通过站点认证（authLevel < 2）时仅允许访问 public == true 的公开站。
+func (r *BundleRegistry) hasCatalogEntryLocked(norm string) bool {
+	if r.base != nil && r.base.Sites != nil {
+		if d, ok := r.base.Sites[norm]; ok && d != nil {
+			return true
+		}
+	}
+	if r.hot != nil {
+		if sup, ok := r.hot.Supplements[norm]; ok && sup != nil {
+			return true
+		}
+		if ov, ok := r.hot.Overrides[norm]; ok && ov != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *BundleRegistry) buildCatalogBaseDefLocked(canonicalNorm string) *SiteDefinition {
+	var baseDef *SiteDefinition
+	if r.base != nil && r.base.Sites != nil {
+		if d, ok := r.base.Sites[canonicalNorm]; ok && d != nil {
+			cp := cloneSiteDef(*d)
+			cp.Domain = canonicalNorm
+			baseDef = &cp
+		}
+	}
+	if r.hot != nil {
+		if sup, ok := r.hot.Supplements[canonicalNorm]; ok && sup != nil {
+			if baseDef == nil {
+				cp := cloneSiteDef(*sup)
+				cp.Domain = canonicalNorm
+				baseDef = &cp
+			} else {
+				merged := applyOverride(*baseDef, *sup)
+				merged.Domain = canonicalNorm
+				baseDef = &merged
+			}
+		}
+		if ov, ok := r.hot.Overrides[canonicalNorm]; ok && ov != nil {
+			if baseDef == nil {
+				cp := cloneSiteDef(*ov)
+				cp.Domain = canonicalNorm
+				baseDef = &cp
+			} else {
+				merged := applyOverride(*baseDef, *ov)
+				merged.Domain = canonicalNorm
+				baseDef = &merged
+			}
+		}
+	}
+	return baseDef
+}
+
 func (r *BundleRegistry) ResolveSite(domain string, authLevel int, rt *RuntimeSiteConfig) (*ResolvedSite, bool) {
 	r.maybeReloadHotOverlay()
 	norm := NormalizeDomain(domain)
+	if norm == "" && rt != nil {
+		norm = NormalizeDomain(rt.URL)
+	}
 	if norm == "" {
 		return nil, false
 	}
@@ -905,63 +963,81 @@ func (r *BundleRegistry) ResolveSite(domain string, authLevel int, rt *RuntimeSi
 		foundInCatalog = true
 		r.mu.RUnlock()
 	} else {
-		var baseDef *SiteDefinition
-		if d, ok := r.base.Sites[norm]; ok && d != nil {
-			cp := cloneSiteDef(*d)
-			baseDef = &cp
-		}
-		if r.hot != nil {
-			if sup, ok := r.hot.Supplements[norm]; ok && sup != nil {
-				if baseDef == nil {
-					cp := cloneSiteDef(*sup)
-					cp.Domain = norm
-					baseDef = &cp
-				} else {
-					merged := applyOverride(*baseDef, *sup)
-					baseDef = &merged
-				}
-			}
-			if ov, ok := r.hot.Overrides[norm]; ok && ov != nil {
-				if baseDef == nil {
-					cp := cloneSiteDef(*ov)
-					cp.Domain = norm
-					baseDef = &cp
-				} else {
-					merged := applyOverride(*baseDef, *ov)
-					baseDef = &merged
-				}
-			}
-		}
-		if baseDef != nil {
-			// 针对内置资产尚未覆盖搜索路径的特化站点注入声明式适配（热更覆盖优先级更高）
-			applySpecialSiteDefaults(norm, baseDef)
-			tplName := baseDef.Template
-			if tplName == "" {
-				if _, ok := r.base.Templates[baseDef.Schema]; ok {
-					tplName = baseDef.Schema
-				} else if _, ok := r.base.Templates[baseDef.Parser]; ok {
-					tplName = baseDef.Parser
-				}
-			}
-			if tplName != "" {
-				if tpl, ok := r.base.Templates[tplName]; ok {
-					applyTemplate(baseDef, tpl)
-				}
-			}
-			resolvedDef = *baseDef
-			foundInCatalog = true
-		}
+		canonicalNorm := norm
+		var fallbackMatched *SiteDefinition
+		matchedViaURL := false
+		hasExact := r.hasCatalogEntryLocked(norm)
 		r.mu.RUnlock()
 
-		if foundInCatalog {
-			r.mu.Lock()
-			if r.hotGen == snapGen {
-				if r.resolvedCache == nil {
-					r.resolvedCache = make(map[string]SiteDefinition, 64)
+		if !hasExact {
+			if matchedDef, ok := r.matchCatalogSiteNoClone(norm); ok {
+				if c := NormalizeDomain(firstNonEmpty(matchedDef.Domain, matchedDef.URL)); c != "" {
+					canonicalNorm = c
+					fallbackMatched = &matchedDef
 				}
-				r.resolvedCache[norm] = resolvedDef
+			} else if rt != nil && strings.TrimSpace(rt.URL) != "" {
+				if urlHost := NormalizeDomain(rt.URL); urlHost != "" && urlHost != norm {
+					if matchedDef, ok := r.matchCatalogSiteNoClone(urlHost); ok {
+						if c := NormalizeDomain(firstNonEmpty(matchedDef.Domain, matchedDef.URL)); c != "" {
+							canonicalNorm = c
+							fallbackMatched = &matchedDef
+							matchedViaURL = true
+						}
+					}
+				}
 			}
-			r.mu.Unlock()
+		}
+
+		if hasExact || fallbackMatched != nil {
+			r.mu.RLock()
+			snapGen = r.hotGen
+			if cached, ok := r.resolvedCache[canonicalNorm]; ok {
+				resolvedDef = cached
+				foundInCatalog = true
+			} else {
+				baseDef := r.buildCatalogBaseDefLocked(canonicalNorm)
+				if baseDef == nil && fallbackMatched != nil {
+					cp := cloneSiteDef(*fallbackMatched)
+					cp.Domain = canonicalNorm
+					baseDef = &cp
+				}
+				if baseDef != nil {
+					// 针对内置资产尚未覆盖搜索路径的特化站点注入声明式适配（热更覆盖优先级更高）
+					applySpecialSiteDefaults(canonicalNorm, baseDef)
+					tplName := baseDef.Template
+					if tplName == "" {
+						if _, ok := r.base.Templates[baseDef.Schema]; ok {
+							tplName = baseDef.Schema
+						} else if _, ok := r.base.Templates[baseDef.Parser]; ok {
+							tplName = baseDef.Parser
+						}
+					}
+					if tplName != "" {
+						if tpl, ok := r.base.Templates[tplName]; ok {
+							applyTemplate(baseDef, tpl)
+						}
+					}
+					resolvedDef = *baseDef
+					foundInCatalog = true
+				}
+			}
+			r.mu.RUnlock()
+
+			if foundInCatalog {
+				r.mu.Lock()
+				if r.hotGen == snapGen {
+					if r.resolvedCache == nil {
+						r.resolvedCache = make(map[string]SiteDefinition, 64)
+					}
+					r.resolvedCache[canonicalNorm] = resolvedDef
+					// 仅当由 domain 自身命中（精确或子域/URL主机回退）时才按 norm 写入缓存，
+					// 避免历史脏 domain 因 rt.URL 回退命中而误缓存并影响后续不同 URL 解析
+					if norm != canonicalNorm && !matchedViaURL {
+						r.resolvedCache[norm] = resolvedDef
+					}
+				}
+				r.mu.Unlock()
+			}
 		}
 	}
 

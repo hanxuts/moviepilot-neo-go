@@ -643,7 +643,7 @@ func decodeCompatTorrentInfo(raw json.RawMessage) (*domain.TorrentInfo, error) {
 		return nil, nil
 	}
 	// 优先快速路径（注意 Python size 常为 float 0.0 / 1234.0 会走回退路径）
-	var fast domain.TorrentInfo
+	fast := domain.TorrentInfo{DownloadVolumeFactor: 1.0}
 	if err := json.Unmarshal(raw, &fast); err == nil {
 		return &fast, nil
 	}
@@ -651,7 +651,7 @@ func decodeCompatTorrentInfo(raw json.RawMessage) (*domain.TorrentInfo, error) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	ti := &domain.TorrentInfo{}
+	ti := &domain.TorrentInfo{DownloadVolumeFactor: 1.0}
 	ti.SiteID, _ = decodeFlexInt64(obj["site"])
 	ti.SiteName = decodeFlexString(obj["site_name"])
 	ti.SiteDomain = decodeFlexString(obj["site_domain"])
@@ -673,7 +673,9 @@ func decodeCompatTorrentInfo(raw json.RawMessage) (*domain.TorrentInfo, error) {
 	ti.Freeleech = decodeFlexString(obj["volume_factor"])
 	ti.FreeDate = decodeFlexString(obj["freedate"])
 	ti.UploadVolumeFactor, _ = decodeFlexFloat(obj["uploadvolumefactor"])
-	ti.DownloadVolumeFactor, _ = decodeFlexFloat(obj["downloadvolumefactor"])
+	if v, ok := decodeFlexFloat(obj["downloadvolumefactor"]); ok {
+		ti.DownloadVolumeFactor = v
+	}
 	ti.HitAndRun, _ = decodeFlexBool(obj["hit_and_run"])
 	ti.Labels = decodeFlexStringSlice(obj["labels"], true)
 	ti.PriOrder, _ = decodeFlexInt(obj["pri_order"])

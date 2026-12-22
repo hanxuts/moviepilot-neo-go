@@ -97,7 +97,11 @@ func (c *TMDBClient) applyTVMetadataHook(ctx context.Context, id int, res *TMDBD
 }
 
 func (c *TMDBClient) getSeasonCalendar(ctx context.Context, id, season int, refresh bool) (*SeasonAirCalendar, error) {
-	original, err := c.getSeasonCalendarOriginal(ctx, id, season, refresh)
+	return c.getSeasonCalendarWithLang(ctx, id, season, "", refresh)
+}
+
+func (c *TMDBClient) getSeasonCalendarWithLang(ctx context.Context, id, season int, language string, refresh bool) (*SeasonAirCalendar, error) {
+	original, err := c.getSeasonCalendarWithLangOriginal(ctx, id, season, language, refresh)
 	inv := c.metadataHooks(ctx)
 	if inv == nil || ctx.Err() != nil || id <= 0 || season < 0 { return original, err }
 	data := make(map[string]any)

@@ -55,6 +55,7 @@ import {
   resolveMediaExternalIds,
 } from '@/features/discover/MediaCard'
 import { type NotExistMediaInfo, SubscribeSeasonDialog } from '@/features/discover/SubscribeSeasonDialog'
+import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 
 interface RawPersonLike {
@@ -460,6 +461,7 @@ export default function MediaDetailPage() {
   const { id = '' } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
+  const isSuperuser = useAuthStore(s => (s.user ? Boolean(s.user.is_superuser) : true))
   const privacyMode = useUIStore(s => s.privacyMode)
   const typeParam = searchParams.get('type') || '电影'
   const titleHintParam = searchParams.get('title') || ''
@@ -1347,46 +1349,47 @@ export default function MediaDetailPage() {
             )}
           </div>
 
-          {/* 右操作组：搜索资源（含下拉）、订阅/已订阅、在线播放 */}
+          {/* 右操作组：搜索资源（仅管理员可见）、订阅/已订阅、在线播放 */}
           <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center xl:justify-end gap-2 shrink-0">
-            {/* 搜索资源（支持标题/IMDb下拉） */}
-            {media.imdb_id ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className={cn(
-                      'mp-touch-target h-9 px-4 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer',
-                      hasBackdrop
-                        ? 'bg-white/14 hover:bg-white/24 border-white/20 text-white'
-                        : 'bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] border-[var(--border-hairline)] text-[var(--fg-primary)]',
-                    )}
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                    <span>搜索资源</span>
-                    <ChevronDown className="h-3.5 w-3.5 opacity-75" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => searchByTitle()}>按片名搜索</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={searchByImdb}>按 IMDb ({media.imdb_id}) 搜索</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <button
-                type="button"
-                onClick={() => searchByTitle()}
-                className={cn(
-                  'mp-touch-target h-9 px-4 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer',
-                  hasBackdrop
-                    ? 'bg-white/14 hover:bg-white/24 border-white/20 text-white'
-                    : 'bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] border-[var(--border-hairline)] text-[var(--fg-primary)]',
-                )}
-              >
-                <Search className="h-3.5 w-3.5" />
-                <span>搜索资源</span>
-              </button>
-            )}
+            {/* 搜索资源（支持标题/IMDb下拉，普通成员隐藏避免进入无权限的站内搜索页） */}
+            {isSuperuser &&
+              (media.imdb_id ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className={cn(
+                        'mp-touch-target h-9 px-4 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer',
+                        hasBackdrop
+                          ? 'bg-white/14 hover:bg-white/24 border-white/20 text-white'
+                          : 'bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] border-[var(--border-hairline)] text-[var(--fg-primary)]',
+                      )}
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      <span>搜索资源</span>
+                      <ChevronDown className="h-3.5 w-3.5 opacity-75" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => searchByTitle()}>按片名搜索</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={searchByImdb}>按 IMDb ({media.imdb_id}) 搜索</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => searchByTitle()}
+                  className={cn(
+                    'mp-touch-target h-9 px-4 rounded-full text-[13px] font-medium inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer',
+                    hasBackdrop
+                      ? 'bg-white/14 hover:bg-white/24 border-white/20 text-white'
+                      : 'bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] border-[var(--border-hairline)] text-[var(--fg-primary)]',
+                  )}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>搜索资源</span>
+                </button>
+              ))}
 
             {/* 订阅 / 已订阅（悬停切换为中性「管理订阅」，避免误导成直接取消订阅） */}
             <button
@@ -1658,16 +1661,18 @@ export default function MediaDetailPage() {
                             </button>
 
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => searchByTitle(season.season_number)}
-                                title={`搜索 ${season.name} 资源`}
-                                aria-label={`搜索 ${season.name} 资源`}
-                                className="mp-touch-target h-7 px-2 rounded-[7px] inline-flex items-center gap-1 text-xs font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
-                              >
-                                <Search className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">搜种</span>
-                              </button>
+                              {isSuperuser && (
+                                <button
+                                  type="button"
+                                  onClick={() => searchByTitle(season.season_number)}
+                                  title={`搜索 ${season.name} 资源`}
+                                  aria-label={`搜索 ${season.name} 资源`}
+                                  className="mp-touch-target h-7 px-2 rounded-[7px] inline-flex items-center gap-1 text-xs font-medium bg-[var(--tile-bg)] hover:bg-[var(--tile-hover-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                                >
+                                  <Search className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">搜种</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openSubscribe(season.season_number)}
@@ -1963,8 +1968,8 @@ export default function MediaDetailPage() {
         />
       )}
 
-      {/* 选站搜索弹窗 */}
-      {searchSiteDialogOpen && (
+      {/* 选站搜索弹窗（仅管理员可挂载） */}
+      {isSuperuser && searchSiteDialogOpen && (
         <SearchSiteDialog
           open={searchSiteDialogOpen}
           onOpenChange={open => {

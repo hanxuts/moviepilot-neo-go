@@ -1690,6 +1690,45 @@ func (d *DB) ListDownloadHistory(ctx context.Context, page, count int) ([]Downlo
 	return out, rows.Err()
 }
 
+// GetDownloadHistoryByHash 按单个 download_hash（忽略大小写）查询最新一条下载历史记录，兼容 SQLite 与 PostgreSQL 17。
+func (d *DB) GetDownloadHistoryByHash(ctx context.Context, hash string) (*DownloadHistoryRow, bool, error) {
+	lh := strings.ToLower(strings.TrimSpace(hash))
+	if lh == "" {
+		return nil, false, nil
+	}
+	var r DownloadHistoryRow
+	var subID sql.NullInt64
+	err := d.QueryRow(ctx,
+		`SELECT id, COALESCE(path,''), COALESCE(type,''), COALESCE(title,''), COALESCE(year,''), COALESCE(tmdbid,0),
+		 COALESCE(seasons,''), COALESCE(episodes,''), COALESCE(image,''), COALESCE(poster,''),
+		 COALESCE(downloader,''), COALESCE(download_hash,''),
+		 COALESCE(torrent_name,''), COALESCE(torrent_description,''), COALESCE(torrent_site,''),
+		 COALESCE(username,''), COALESCE(channel,''), COALESCE(date,''), subscribe_id, COALESCE(version_rule_id,'')
+		 FROM downloadhistory
+		 WHERE LOWER(COALESCE(download_hash,'')) = ?
+		 ORDER BY id DESC
+		 LIMIT 1`,
+		lh,
+	).Scan(
+		&r.ID, &r.Path, &r.Type, &r.Title, &r.Year, &r.TMDBID,
+		&r.Seasons, &r.Episodes, &r.Image, &r.Poster,
+		&r.Downloader, &r.DownloadHash,
+		&r.TorrentName, &r.TorrentDescription, &r.TorrentSite,
+		&r.Username, &r.Channel, &r.Date, &subID, &r.VersionRuleID,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if subID.Valid {
+		v := subID.Int64
+		r.SubscribeID = &v
+	}
+	return &r, true, nil
+}
+
 // GetDownloadHistoryByHashes 批量按 download_hash（忽略大小写）查询最新一条下载历史，用于下载队列任务媒体信息回填。
 func (d *DB) GetDownloadHistoryByHashes(ctx context.Context, hashes []string) (map[string]DownloadHistoryRow, error) {
 	result := make(map[string]DownloadHistoryRow)

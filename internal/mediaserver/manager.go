@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,10 +13,11 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
 
-// 编译期接口断言：Manager 严格实现 L0 MediaServerReader 与 MediaServerRefresher。
+// 编译期接口断言：Manager 严格实现 L0 MediaServerReader、MediaServerRefresher 与 MediaServerAuthenticator。
 var (
-	_ domain.MediaServerReader    = (*Manager)(nil)
-	_ domain.MediaServerRefresher = (*Manager)(nil)
+	_ domain.MediaServerReader        = (*Manager)(nil)
+	_ domain.MediaServerRefresher     = (*Manager)(nil)
+	_ domain.MediaServerAuthenticator = (*Manager)(nil)
 )
 
 // Manager 统一管理多个 Emby / Jellyfin / Plex 媒体服务器实例，
@@ -206,6 +208,76 @@ func (m *Manager) ListUsers(ctx context.Context, serverName string) ([]domain.Me
 		return nil, err
 	}
 	return cli.ListUsers(ctx)
+}
+
+// userAuthenticator 匹配支持用户账号密码辅助认证的媒体服务器客户端（如 EmbyJellyfinClient）。
+type userAuthenticator interface {
+	AuthenticateUser(ctx context.Context, username, password string) (token, userID, canonicalName string, err error)
+}
+
+// AuthenticateUser 实现 domain.MediaServerAuthenticator：
+// 按实例名称稳定顺序遍历所有已启用且支持辅助认证的 Emby/Jellyfin 媒体服，
+// 拒绝空用户名与空密码，单实例 5 秒超时保护，命中首个成功实例即返回规范化身份信息。
+func (m *Manager) AuthenticateUser(ctx context.Context, username, password string) (*domain.MediaServerAuthResult, error) {
+	if m == nil {
+		return nil, ErrServerNotFound
+	}
+	uname := strings.TrimSpace(username)
+	if uname == "" || password == "" {
+		return nil, fmt.Errorf("用户名或密码为空")
+	}
+
+	clients := m.ListClients()
+	if len(clients) == 0 {
+		return nil, ErrServerNotFound
+	}
+	sort.Slice(clients, func(i, j int) bool {
+		return clients[i].Config().Name < clients[j].Config().Name
+	})
+
+	var lastErr error
+	for _, cli := range clients {
+		if cli == nil {
+			continue
+		}
+		cfg := cli.Config()
+		if !cfg.Enabled || strings.TrimSpace(cfg.Host) == "" {
+			continue
+		}
+		if cfg.Type != ServerTypeEmby && cfg.Type != ServerTypeJellyfin {
+			continue
+		}
+		authCli, ok := cli.(userAuthenticator)
+		if !ok {
+			continue
+		}
+
+		subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, userID, canonicalName, err := authCli.AuthenticateUser(subCtx, uname, password)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(canonicalName) == "" {
+			canonicalName = uname
+		}
+		channel := "Emby"
+		if strings.EqualFold(cfg.Type, ServerTypeJellyfin) {
+			channel = "Jellyfin"
+		}
+		return &domain.MediaServerAuthResult{
+			ServerName:    cfg.Name,
+			ServerType:    cfg.Type,
+			Channel:       channel,
+			UserID:        strings.TrimSpace(userID),
+			CanonicalName: strings.TrimSpace(canonicalName),
+		}, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, ErrServerNotFound
 }
 
 // CountUsers 并发汇总全部已启用媒体服务器上的去重用户数（跨服按小写用户名去重；若无启用服务器或均不支持则返回 0）。

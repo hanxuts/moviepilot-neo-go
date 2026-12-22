@@ -208,3 +208,71 @@ func TestMergeEpisodeRemapResult_PartialDimensions(t *testing.T) {
 		t.Fatalf("反向合并丢失维度: %+v", mergedRev)
 	}
 }
+
+func TestApplyEpisodeRemap_SkipOnlyAndInvalidDoNotSetEpisodeRemapped(t *testing.T) {
+	orig := &ParsedMedia{
+		OrgString:     "StarlightChronicle S01E13 1080p",
+		Type:          MediaTypeTV,
+		Title:         "StarlightChronicle",
+		BeginSeason:   intPtr(1),
+		EndSeason:     intPtr(1),
+		BeginEpisode:  intPtr(13),
+		EndEpisode:    intPtr(13),
+		EpisodeList:   []int{13},
+		TotalEpisode:  1,
+		SeasonEpisode: "S01E13",
+	}
+
+	t.Run("仅返回Skip时Normalize保留Skip语义但ApplyEpisodeRemap绝不置位EpisodeRemapped", func(t *testing.T) {
+		res := EpisodeRemapItemResult{
+			Index:   0,
+			Updated: true,
+			Skip:    true,
+			Source:  "SkipOnlyPlug",
+		}
+		norm, ok := NormalizeEpisodeRemapResult(res)
+		if !ok || !norm.Skip || !norm.Updated {
+			t.Fatalf("NormalizeEpisodeRemapResult 必须保留 Skip=true 供搜索/订阅链路跳过候选，实际 norm=%+v ok=%v", norm, ok)
+		}
+		got := ApplyEpisodeRemap(orig, res, intPtr(2))
+		if got != orig {
+			t.Fatalf("仅 Skip=true 未改写季集时应零拷贝返回原指针")
+		}
+		if got.EpisodeRemapped {
+			t.Fatalf("仅 Skip=true 绝不可置位 EpisodeRemapped=true")
+		}
+		if *got.BeginSeason != 1 || *got.BeginEpisode != 13 {
+			t.Fatalf("原季集不应被修改，实际 S%dE%d", *got.BeginSeason, *got.BeginEpisode)
+		}
+	})
+
+	t.Run("全字段非法清洗后ok=false且绝不置位EpisodeRemapped", func(t *testing.T) {
+		res := EpisodeRemapItemResult{
+			Index:        0,
+			Updated:      true,
+			BeginSeason:  intPtr(-1),
+			EndSeason:    intPtr(MaxEpisodeRemapNumber + 10),
+			BeginEpisode: intPtr(-99),
+			EpisodeList:  []int{-2, 99999},
+		}
+		norm, ok := NormalizeEpisodeRemapResult(res)
+		if ok || norm.Updated {
+			t.Fatalf("全非法字段清洗后应返回 ok=false, Updated=false，实际 norm=%+v ok=%v", norm, ok)
+		}
+		got := ApplyEpisodeRemap(orig, res, intPtr(2))
+		if got != orig || got.EpisodeRemapped {
+			t.Fatalf("全非法字段清洗后应返回原指针且 EpisodeRemapped=false，实际 got=%+v", got)
+		}
+	})
+
+	t.Run("仅TotalEpisode有效变更时正常置位EpisodeRemapped", func(t *testing.T) {
+		got := ApplyEpisodeRemap(orig, EpisodeRemapItemResult{
+			Index:        0,
+			Updated:      true,
+			TotalEpisode: intPtr(24),
+		}, nil)
+		if got == orig || !got.EpisodeRemapped || got.TotalEpisode != 24 {
+			t.Fatalf("有效 TotalEpisode 变更应置位 EpisodeRemapped=true，实际=%+v", got)
+		}
+	})
+}

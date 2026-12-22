@@ -197,6 +197,11 @@ func (a *MetadataAggregatorAdapter) RecognizeMedia(ctx context.Context, parsed *
 	}
 	if parsed.ExplicitTMDBID != nil {
 		q.TMDBID = *parsed.ExplicitTMDBID
+		// 若文件名仅给了 {tmdbid=...} 而未显式指定 type=movie/tv，词法引擎可能因「第2话」等误猜类型，交由聚合层双路探测消歧
+		if (parsed.ExplicitType == "" || parsed.ExplicitType == domain.MediaTypeUnknown) &&
+			q.MediaType != "" && q.MediaType != domain.MediaTypeUnknown {
+			q.TypeFromLexicalHint = true
+		}
 	}
 	if parsed.ExplicitDoubanID != "" {
 		q.DoubanID = parsed.ExplicitDoubanID
@@ -1617,8 +1622,11 @@ func classifyTVTorrentFilesBatch(
 			videos[r.Index].skipped = true
 			continue
 		}
-		videos[r.Index].parsed = domain.ApplyEpisodeRemap(videos[r.Index].parsed, r, targetSeason)
-		videos[r.Index].remapped = true
+		applied := domain.ApplyEpisodeRemap(videos[r.Index].parsed, r, targetSeason)
+		videos[r.Index].parsed = applied
+		if applied != nil && applied.EpisodeRemapped {
+			videos[r.Index].remapped = true
+		}
 	}
 
 	for _, vc := range videos {

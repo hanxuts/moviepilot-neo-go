@@ -211,7 +211,7 @@ export default function LoginPage() {
       // 忽略浏览器存储访问受限场景
     }
 
-    const targetPath = res.wizard && user.is_superuser ? '/setup' : '/'
+    const targetPath = res.wizard && user.is_superuser ? '/setup' : user.is_superuser ? '/' : '/recommend'
     markLoginEntrance()
 
     // 减少动态效果或测试环境直接即时跳转，零额外延迟
@@ -224,6 +224,8 @@ export default function LoginPage() {
     // 退场期间预热目标页面分包，确保切入工作台零白屏/骨架屏闪烁
     if (targetPath === '/') {
       void import('@/features/dashboard/DashboardPage')
+    } else if (targetPath === '/recommend') {
+      void import('@/features/discover/RecommendPage')
     } else {
       void import('@/features/setup/SetupWizardPage')
     }

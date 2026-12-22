@@ -1645,10 +1645,12 @@ func matchesExpectedMediaChecked(tor domain.TorrentInfo, parsed *domain.ParsedMe
 		return IsMediaNameMatch(got, want, media.Type)
 	}
 
-	// 4. 剧集按媒体搜索（未通过 IMDb/TMDB 显式命中）时的衍生剧 Spin-off 与年份护栏：
+	// 4. 剧集按媒体搜索（未通过 IMDb/TMDB 显式命中）时的衍生剧 Spin-off、年份与季集拓扑护栏：
 	//    1) 拦截衍生剧 Spin-off 混入正传（如 Solitary Gourmet Spin-off II 2023 混入 孤独的美食家 2012）；
 	//    2) 首季（无明确 S02+ 续季号）年份差 >= 2 直接拦截（如 Shogun 2024 vs 1980）；
-	//    3) 首季年份差 == 1 时，若种子有独立英文主标题且与目标所有英文/原名候选均不匹配、且主标题不含目标中文名，拦截异版撞车（如美版 3 Body Problem 2024 vs 国产 三体 2023），同时放行跨年完结同剧。
+	//    3) 首季年份差 == 1 时，若种子有独立英文主标题且与目标所有英文/原名候选均不匹配、且主标题不含目标中文名，拦截异版撞车（如美版 3 Body Problem 2024 vs 国产 三体 2023），同时放行跨年完结同剧；
+	//    4) 续季（S02+）年份下界守卫：续季不可能早于首播年减 1（如 2015 S02 绝不可能属于 2026 新剧）；
+	//    5) 季集拓扑上限守卫：目标已具备确切季/集元数据时，拦截越界季号（> maxSeason+1）与远超全剧总集数的异作撞车。
 	if media.Type == domain.MediaTypeTV && parsed != nil {
 		if isTorrentSpinoffMismatch(tor, parsed, media) {
 			return false
@@ -1679,6 +1681,13 @@ func matchesExpectedMediaChecked(tor domain.TorrentInfo, parsed *domain.ParsedMe
 					}
 				}
 			}
+		} else if okW && okG && !isNotSequelSeason {
+			if gotYear < wantYear-1 {
+				return false
+			}
+		}
+		if isTorrentSeasonEpisodeTopologyMismatch(parsed, media) {
+			return false
 		}
 	}
 
@@ -1976,9 +1985,84 @@ func stripTrailingSubtitleTags(s string) string {
 	return strings.Join(fields, " ")
 }
 
+// isTorrentSeasonEpisodeTopologyMismatch 校验剧集候选种子的季号与集号是否显著超出目标剧集已知拓扑上限，
+// 为连载新番/TMDB 延迟建季保留充足裕量（季号 +1、集号 max(全剧总集数+12, 全剧总集数*2)），绝不误伤绝对集号动漫。
+func isTorrentSeasonEpisodeTopologyMismatch(parsed *domain.ParsedMedia, media *domain.MediaInfo) bool {
+	if parsed == nil || media == nil {
+		return false
+	}
+	maxSeason := media.NumberOfSeasons
+	totalEpsAcrossSeasons := 0
+	for s, eps := range media.Seasons {
+		if s > maxSeason {
+			maxSeason = s
+		}
+		if s > 0 {
+			totalEpsAcrossSeasons += len(eps)
+		}
+	}
+	if parsed.BeginSeason != nil && *parsed.BeginSeason > 0 && maxSeason > 0 {
+		if *parsed.BeginSeason > maxSeason+1 {
+			return true
+		}
+	}
+	maxKnownEps := media.NumberOfEpisodes
+	if totalEpsAcrossSeasons > maxKnownEps {
+		maxKnownEps = totalEpsAcrossSeasons
+	}
+	if parsed.BeginEpisode != nil && *parsed.BeginEpisode > 0 && maxKnownEps > 0 {
+		limit := maxKnownEps + 12
+		if doubled := maxKnownEps * 2; doubled > limit {
+			limit = doubled
+		}
+		if *parsed.BeginEpisode > limit {
+			return true
+		}
+	}
+	return false
+}
+
+// dropTruncatedSubtitleTail 剥离 PT 站因字段长度限制而以 `..` / `…` 截断的残缺尾部别名，
+// 防止半截词（如 `约瑟芬·..`）与其它片名误撞。
+func dropTruncatedSubtitleTail(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasSuffix(trimmed, "..") && !strings.HasSuffix(trimmed, "…") {
+		return trimmed
+	}
+	lastSep := strings.LastIndexAny(trimmed, "/|｜")
+	if lastSep <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(trimmed[:lastSep])
+}
+
+// isSingleASCIIWord 判断清洗后的副标题别名是否为单个无空格纯 ASCII 英文词（如 Signal / Hope / Monster），
+// 此类单词极易在多语副标题碎片中误撞短片名（多词英文片名与中文片名均放行，主标题 parsed.ENName 亦不受影响）。
+func isSingleASCIIWord(s string) bool {
+	trimmed := strings.Trim(strings.TrimSpace(s), "[]()【】（）.,，!！?？'\"·-_:;")
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t") {
+		return false
+	}
+	hasLetter := false
+	for _, r := range trimmed {
+		if r > 0x7F {
+			return false
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+			continue
+		}
+		if (r >= '0' && r <= '9') || r == '-' || r == '\'' || r == '&' {
+			continue
+		}
+		return false
+	}
+	return hasLetter
+}
+
 // extractSubtitleTitleAliases 从 PT 站副标题头部提取干净的片名别名列表，避开剧情简介/演职员表噪声。
 func extractSubtitleTitleAliases(desc string) []string {
-	s := strings.TrimSpace(desc)
+	s := dropTruncatedSubtitleTail(desc)
 	if s == "" {
 		return nil
 	}
@@ -2006,9 +2090,15 @@ func extractSubtitleTitleAliases(desc string) []string {
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
 		p := strings.TrimSpace(part)
+		if strings.HasSuffix(p, "..") || strings.HasSuffix(p, "…") {
+			continue
+		}
 		// 去掉括注地区，例如 "解码追凶(港)" -> "解码追凶"
 		if idx := strings.IndexAny(p, "(（"); idx > 0 {
 			p = strings.TrimSpace(p[:idx])
+		}
+		if isSingleASCIIWord(p) {
+			continue
 		}
 		n := normalizeMatchText(p)
 		if len([]rune(n)) < 2 {
@@ -2016,7 +2106,7 @@ func extractSubtitleTitleAliases(desc string) []string {
 		}
 		out = append(out, n)
 		// 对空格分隔的后置语言/状态标签（如 "无日历源剧00 中字"）剥离尾部标签保留干净片名
-		if trimmedTail := stripTrailingSubtitleTags(p); trimmedTail != "" && trimmedTail != p {
+		if trimmedTail := stripTrailingSubtitleTags(p); trimmedTail != "" && trimmedTail != p && !isSingleASCIIWord(trimmedTail) {
 			if nt := normalizeMatchText(trimmedTail); len([]rune(nt)) >= 2 && nt != n {
 				out = append(out, nt)
 			}

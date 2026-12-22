@@ -1,5 +1,5 @@
 import React from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -38,6 +38,7 @@ import ProfilePage from '@/features/profile/ProfilePage'
 import { LogConsolePanel } from '@/features/logs/LogConsolePanel'
 import DownloadsPage from '@/features/downloads/DownloadsPage'
 import HistoryPage from '@/features/history/HistoryPage'
+import { useAuthStore } from '@/stores/authStore'
 
 function renderWithRouter(ui: React.ReactElement, initialEntries: string[] = ['/']) {
   const qc = new QueryClient({
@@ -53,9 +54,18 @@ function renderWithRouter(ui: React.ReactElement, initialEntries: string[] = ['/
   )
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    token: 'tok-audit-admin',
+    hydrated: true,
+    user: { id: 1, name: 'admin', is_active: true, is_superuser: true },
+  })
+})
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  useAuthStore.setState({ token: null, user: null, hydrated: false })
 })
 
 describe('老 Neo 逐页对标审计 P0 + P1 清零回归验证', () => {

@@ -684,24 +684,24 @@ describe('前端组 C 核心模块跨页冒烟回归（SitesPage / workflowAdapt
 
     await screen.findByText('保种删种管家')
     expect(screen.getByText('Emby 用户管理')).toBeTruthy()
-    expect(screen.getByRole('tab', { name: /运行中.*1/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /已启用.*1/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /未启用.*1/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /全部.*2/ })).toBeTruthy()
-    // 确认插件市场 Tab 和冗杂文件夹入口均已彻底移除
+    // 确认插件市场 Tab、冗杂文件夹入口与外层套娃开关均已彻底移除
     expect(screen.queryByRole('tab', { name: '插件市场' })).toBeNull()
     expect(screen.queryByRole('button', { name: /新建文件夹/ })).toBeNull()
+    expect(screen.queryByRole('switch')).toBeNull()
 
-    // 切换状态筛选到「已停用」
-    fireEvent.click(screen.getByRole('tab', { name: /已停用/ }))
+    // 切换状态筛选到「未启用」
+    fireEvent.click(screen.getByRole('tab', { name: /未启用/ }))
     expect(screen.queryByText('保种删种管家')).toBeNull()
     expect(screen.getByText('Emby 用户管理')).toBeTruthy()
 
-    // 切回「全部」并通过卡片右上角 Switch 停用运行中的插件
-    fireEvent.click(screen.getByRole('tab', { name: /全部/ }))
-    fireEvent.click(screen.getByRole('switch', { name: '切换 保种删种管家 启用状态' }))
-
-    await waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('plugin/SeedCleaner/stop')
-    })
+    // 切回「已启用」仅保留内部总开关开启的插件
+    fireEvent.click(screen.getByRole('tab', { name: /已启用/ }))
+    expect(screen.getByText('保种删种管家')).toBeTruthy()
+    expect(screen.queryByText('Emby 用户管理')).toBeNull()
+    expect(postSpy).not.toHaveBeenCalled()
   })
 
   it('SubscribeSeasonDialog 选中/取消季度时三态模式栏常驻渲染避免高度跳动', async () => {

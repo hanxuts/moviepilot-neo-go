@@ -97,7 +97,10 @@ func TestSubscribeAPI_ClearTotalEpisodeClearsManualLockAndRebuilds(t *testing.T)
 			Title:   "Manual Reset Show",
 			Type:    domain.MediaTypeTV,
 			TMDBID:  990051,
-			Seasons: map[int][]int{1: {1, 2, 3, 4, 5, 6, 7, 8}},
+			Seasons: map[int][]int{
+				1: {1, 2, 3, 4, 5, 6, 7, 8},
+				2: {1, 2, 3, 4, 5, 6, 7, 8},
+			},
 		},
 	}
 	mediaChain := chain.NewMediaChain(nil, metaGW)
@@ -184,5 +187,48 @@ func TestSubscribeAPI_ClearTotalEpisodeClearsManualLockAndRebuilds(t *testing.T)
 	}
 	if updated.TotalEpisode != 8 {
 		t.Fatalf("expected TotalEpisode rebuilt from TMDB(8), got %d", updated.TotalEpisode)
+	}
+
+	// 4. 再测试：仅点击解锁按钮（保留 total_episode: 4 不清空，显式传 manual_total_episode: false），后端应立即解除锁定并从 TMDB 刷新至 8 集
+	subID2, err := subChain.AddSubscribe(ctx, &chain.SubscribeRecord{
+		Name:               "Manual Unlock Show",
+		Type:               domain.MediaTypeTV,
+		TMDBID:             990051,
+		Season:             2,
+		TotalEpisode:       4,
+		ManualTotalEpisode: true,
+		State:              chain.SubscribeStateRunning,
+	}, true, false)
+	if err != nil {
+		t.Fatalf("AddSubscribe #2 failed: %v", err)
+	}
+	unlockBody, _ := json.Marshal(map[string]any{
+		"id":                   subID2,
+		"total_episode":        4,
+		"manual_total_episode": false,
+	})
+	req2, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/subscribe/", bytes.NewReader(unlockBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2.Header.Set("Authorization", "Bearer "+loginBody.AccessToken)
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("PUT unlock /subscribe/ status=%d", resp2.StatusCode)
+	}
+	unlocked, err := subRepo.GetSubscribe(ctx, subID2)
+	if err != nil || unlocked == nil {
+		t.Fatalf("GetSubscribe #2 failed: %v", err)
+	}
+	if unlocked.ManualTotalEpisode {
+		t.Fatalf("expected ManualTotalEpisode=false after unlock")
+	}
+	if unlocked.TotalEpisode != 8 {
+		t.Fatalf("expected TotalEpisode auto-refreshed to 8 on unlock, got %d", unlocked.TotalEpisode)
 	}
 }

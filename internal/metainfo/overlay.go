@@ -172,11 +172,12 @@ type compiledWordRule struct {
 
 // compiledOverlayBundle 缓存预编译好的 Stage 0 规则束与必需字面量 AC 自动机。
 type compiledOverlayBundle struct {
-	rules        []compiledWordRule
-	prefilterAC  *acAutomaton
-	literalRules [][]int // literalRules[acID] -> 对应规则下标（1-based 切片直查，零 map 哈希）
-	alwaysRunIdx []int   // 无法安全推导字面量的规则索引
-	epRules      []compiledEpisodeFormatRule
+	rules          []compiledWordRule
+	prefilterAC    *acAutomaton
+	literalRules   [][]int // literalRules[acID] -> 对应规则下标（1-based 切片直查，零 map 哈希）
+	alwaysRunIdx   []int   // 无法安全推导字面量的规则索引
+	epRules        []compiledEpisodeFormatRule
+	hasOffsetRules bool    // 是否包含集数偏移规则（供跨主/副标题集偏移 O(1) 短路）
 }
 
 type compiledEpisodeFormatRule struct {
@@ -190,7 +191,13 @@ var (
 	overlayCache   = make(map[string]*compiledOverlayBundle)
 )
 
-// MergeCustomWords 合并 CustomIdentifiers、SyncedWords 与已启用的 WordsSyncSources（去重保序，支持 @global 展开）。
+func isCustomWordDirective(trimmed string) bool {
+	return strings.EqualFold(trimmed, "@global") ||
+		strings.EqualFold(trimmed, "@no-global") ||
+		strings.EqualFold(trimmed, "@isolated")
+}
+
+// MergeCustomWords 合并 CustomIdentifiers、SyncedWords 与已启用的 WordsSyncSources（去重保序，支持 @global 原位展开与 @no-global/@isolated 隔离）。
 func MergeCustomWords(cfg OverlayConfig) []string {
 	var synced []string
 	synced = append(synced, cfg.SyncedWords...)
@@ -204,7 +211,7 @@ func MergeCustomWords(cfg OverlayConfig) []string {
 	add := func(line string) {
 		cleaned := strings.TrimRight(line, "\r\n")
 		trimmed := strings.TrimSpace(cleaned)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || isCustomWordDirective(trimmed) {
 			return
 		}
 		// 含 `=>` 替换词时保留行尾有意留下的空格（例如 `Soul Land S02 => Soul Land II `），避免替换后与 E183 粘连
@@ -219,17 +226,25 @@ func MergeCustomWords(cfg OverlayConfig) []string {
 		out = append(out, kept)
 	}
 	expandedGlobal := false
+	isolated := false
 	for _, w := range cfg.CustomIdentifiers {
-		if strings.EqualFold(strings.TrimSpace(w), "@global") {
+		tw := strings.TrimSpace(w)
+		if strings.EqualFold(tw, "@no-global") || strings.EqualFold(tw, "@isolated") {
+			isolated = true
+			continue
+		}
+		if strings.EqualFold(tw, "@global") {
 			expandedGlobal = true
-			for _, sw := range synced {
-				add(sw)
+			if !isolated {
+				for _, sw := range synced {
+					add(sw)
+				}
 			}
 			continue
 		}
 		add(w)
 	}
-	if !expandedGlobal {
+	if !expandedGlobal && !isolated {
 		for _, sw := range synced {
 			add(sw)
 		}
@@ -286,7 +301,7 @@ func compileWordBundle(words []string) *compiledOverlayBundle {
 	for _, raw := range words {
 		cleaned := strings.TrimRight(raw, "\r\n")
 		trimmed := strings.TrimSpace(cleaned)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.EqualFold(trimmed, "@global") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || isCustomWordDirective(trimmed) {
 			continue
 		}
 		ruleLine := trimmed
@@ -298,6 +313,9 @@ func compileWordBundle(words []string) *compiledOverlayBundle {
 		b.rules = append(b.rules, r)
 		if r.errMsg != "" {
 			continue
+		}
+		if (r.kind == wordRuleOffset || r.kind == wordRuleReplaceAndOffset) && r.offsetAST != nil {
+			b.hasOffsetRules = true
 		}
 		if len(r.requiredLits) > 0 && r.prefilterFold {
 			for _, lit := range r.requiredLits {
@@ -1110,7 +1128,7 @@ var (
 	reOffsetNum          = regexp.MustCompile(`[0-9一二三四五六七八九十两兩〇]+`)
 	reNonEpSuffix        = regexp.MustCompile(`(?i)^(?:[pik]|fps|bits?|hz|audios?)(?:$|[^A-Za-z0-9])`)
 	reNonEpPrefix        = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:x|h\.?|av|vc-?|mpeg-?|ddp?|dd\+?|ac|aac|dts|flac|opus|lpcm|hevc|avc|truehd)$`)
-	reExplicitEpPref     = regexp.MustCompile(`(?i)(?:EP?|第|-)\s*$`)
+	reExplicitEpPref     = regexp.MustCompile(`(?i)(?:(?:^|[^A-Za-z0-9]|S\d{1,2})EP?|第|-)\s*$`)
 	reBrokenAnchorKV     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:tmdbid|tmdb|doubanid|douban|imdbid|tvdbid|bangumiid|bangumi|anilistid|anilist)\s*=\s*[a-z0-9_-]+`)
 	reBrokenAnchorSemiKV = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:type|epgroup|episode_group|ep_group|s|e)\s*=\s*[a-z0-9_-]+\s*;\s*(?:type|epgroup|episode_group|ep_group|s|e|tmdbid|tmdb|doubanid|douban|imdbid|tvdbid|bangumiid|bangumi|anilistid|anilist)\s*=`)
 )
@@ -1725,6 +1743,137 @@ func isProtectedNonEpisodeNumber(numStr, leftCtx, rightCtx string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	reCrossFieldCNSubEp = regexp.MustCompile(`第\s*[0-9一二三四五六七八九十两兩〇]+(?:\s*[-~至到]\s*[0-9一二三四五六七八九十两兩〇]+)?\s*[集话話期回]`)
+	reCrossFieldENSubEp = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Episode|EP|E)\s*\d{1,4}(?:\s*[-~]\s*(?:Episode|EP|E)?\s*\d{1,4})?(?:$|[^A-Za-z0-9])`)
+)
+
+// applyCrossFieldSubtitleOffsets 处理「主标题命中触发定位/替换、集号仅出现在副标题」的跨字段集偏移场景：
+// 仅在主标题无集号、且规则未在副标题直接命中时触发，并严格只偏移副标题里的显式集号（如 第01集 / EP01 / E01-E02），
+// 避免误伤副标题里的年份、评分、分辨率或豆瓣编号。
+func applyCrossFieldSubtitleOffsets(rawTitle, preparedTitle, preparedSub string, bundle *compiledOverlayBundle, titleApplied, subApplied []string) (string, []string) {
+	if preparedSub == "" || bundle == nil || !bundle.hasOffsetRules {
+		return preparedSub, nil
+	}
+	subAppliedSet := make(map[string]struct{}, len(subApplied))
+	for _, w := range subApplied {
+		subAppliedSet[w] = struct{}{}
+	}
+	titleAppliedSet := make(map[string]struct{}, len(titleApplied))
+	for _, w := range titleApplied {
+		titleAppliedSet[w] = struct{}{}
+	}
+
+	cur := preparedSub
+	var newlyApplied []string
+	for _, rule := range bundle.rules {
+		if rule.errMsg != "" || rule.offsetAST == nil {
+			continue
+		}
+		if rule.kind != wordRuleOffset && rule.kind != wordRuleReplaceAndOffset {
+			continue
+		}
+		if _, alreadySub := subAppliedSet[rule.raw]; alreadySub {
+			continue
+		}
+		// 判定该偏移规则是否在主标题上成立
+		matchedTitle := false
+		switch rule.kind {
+		case wordRuleReplaceAndOffset:
+			if _, ok := titleAppliedSet[rule.raw]; ok {
+				matchedTitle = true
+			} else if rule.frontRe != nil {
+				if ok, _ := rule.frontRe.MatchString(preparedTitle); ok {
+					matchedTitle = true
+				} else if rawTitle != preparedTitle {
+					matchedTitle, _ = rule.frontRe.MatchString(rawTitle)
+				}
+			}
+		case wordRuleOffset:
+			// 纯偏移规则若已在主标题生效过，严禁再对副标题做二次偏移
+			if _, ok := titleAppliedSet[rule.raw]; ok {
+				continue
+			}
+			if rule.frontRe != nil {
+				if ok, _ := rule.frontRe.MatchString(preparedTitle); ok {
+					matchedTitle = true
+				} else if rawTitle != preparedTitle {
+					matchedTitle, _ = rule.frontRe.MatchString(rawTitle)
+				}
+			}
+		}
+		if !matchedTitle {
+			continue
+		}
+
+		// 若配置了后定位，仅在副标题后定位之前查找显式集号；若副标题不含后定位则覆盖整段显式集号
+		target := cur
+		tail := ""
+		if rule.backRe != nil {
+			if m, err := rule.backRe.FindStringMatch(cur); err == nil && m != nil {
+				runes := []rune(cur)
+				target = string(runes[:m.Index])
+				tail = string(runes[m.Index:])
+			}
+		}
+		shiftedTarget, changed := shiftExplicitSubtitleEpisodes(target, rule.offsetAST)
+		if !changed {
+			continue
+		}
+		cur = shiftedTarget + tail
+		newlyApplied = append(newlyApplied, rule.raw)
+		subAppliedSet[rule.raw] = struct{}{}
+	}
+	return cur, newlyApplied
+}
+
+// shiftExplicitSubtitleEpisodes 仅对副标题中明确带有集数标识（第X集/话/期/回 或 E/EP+数字）的片段应用偏移公式。
+func shiftExplicitSubtitleEpisodes(sub string, astNode offsetExprNode) (string, bool) {
+	if sub == "" || astNode == nil {
+		return sub, false
+	}
+	changedAny := false
+	applyOneRegex := func(text string, re *regexp.Regexp) (string, bool) {
+		locs := re.FindAllStringIndex(text, -1)
+		if len(locs) == 0 {
+			return text, false
+		}
+		var out strings.Builder
+		out.Grow(len(text))
+		last := 0
+		changed := false
+		for _, loc := range locs {
+			seg := text[loc[0]:loc[1]]
+			shifted, ok := shiftNumbersInSpan(seg, text[:loc[0]], astNode)
+			if !ok {
+				continue
+			}
+			out.WriteString(text[last:loc[0]])
+			out.WriteString(shifted)
+			last = loc[1]
+			changed = true
+		}
+		if !changed {
+			return text, false
+		}
+		out.WriteString(text[last:])
+		return out.String(), true
+	}
+
+	cur := sub
+	if next, ok := applyOneRegex(cur, reCrossFieldCNSubEp); ok {
+		cur = next
+		changedAny = true
+	}
+	if !changedAny {
+		if next, ok := applyOneRegex(cur, reCrossFieldENSubEp); ok {
+			cur = next
+			changedAny = true
+		}
+	}
+	return cur, changedAny
 }
 
 func isAllASCIIDigits(s string) bool {

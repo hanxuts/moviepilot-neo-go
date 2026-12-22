@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -293,22 +294,27 @@ func (e *UserDataEngine) ParsePayload(schema string, body []byte, site *Resolved
 	return data, nil
 }
 
-// FetchAndParse 请求站点用户页/API 并解析为 SiteUserData。
+// FetchAndParse 请求站点用户页/API 并解析为 SiteUserData（含 MTorrent 等多端点做种统计补全）。
 func (e *UserDataEngine) FetchAndParse(ctx context.Context, site *ResolvedSite) (*SiteUserData, error) {
-	return e.fetchAndParse(ctx, nil, site, false)
+	return e.fetchAndParse(ctx, nil, site, false, true)
 }
 
 // FetchAndParseWithClient 使用指定 HTTP 客户端（为 nil 时回退默认客户端）请求站点用户页/API 并解析为 SiteUserData。
 func (e *UserDataEngine) FetchAndParseWithClient(ctx context.Context, cli *http.Client, site *ResolvedSite) (*SiteUserData, error) {
-	return e.fetchAndParse(ctx, cli, site, false)
+	return e.fetchAndParse(ctx, cli, site, false, true)
 }
 
-// FetchAndParseSilent 使用指定 HTTP 客户端静默复核站点用户数据（不输出业务级刷新失败 WARN 日志，供 CookieCloud 候选探测与静默测活复用）。
+// FetchAndParseSilent 使用指定 HTTP 客户端静默复核站点用户数据（不输出业务级刷新失败 WARN 日志，跳过次级补全请求，供 CookieCloud 候选探测与静默测活复用）。
 func (e *UserDataEngine) FetchAndParseSilent(ctx context.Context, cli *http.Client, site *ResolvedSite) (*SiteUserData, error) {
-	return e.fetchAndParse(ctx, cli, site, true)
+	return e.fetchAndParse(ctx, cli, site, true, false)
 }
 
-func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, site *ResolvedSite, quiet bool) (*SiteUserData, error) {
+// FetchAndParseProbeWithClient 仅请求主资料接口验证站点连通与鉴权有效性（跳过多端点做种明细补全，供测活接口保持低延迟与防限流）。
+func (e *UserDataEngine) FetchAndParseProbeWithClient(ctx context.Context, cli *http.Client, site *ResolvedSite, quiet bool) (*SiteUserData, error) {
+	return e.fetchAndParse(ctx, cli, site, quiet, false)
+}
+
+func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, site *ResolvedSite, quiet bool, enrich bool) (*SiteUserData, error) {
 	if site == nil {
 		return nil, fmt.Errorf("站点配置为空")
 	}
@@ -479,12 +485,253 @@ func (e *UserDataEngine) fetchAndParse(ctx context.Context, cli *http.Client, si
 			}, fmt.Errorf("%s", msg)
 		}
 	}
+	// MTorrent (M-Team) 的 /api/member/profile 仅返回上传/下载/魔力/分享率，不含做种数与保种体积；
+	// 完整刷新模式补调 /api/tracker/myPeerStatus（实时做种/下载数）与 /api/member/getUserTorrentList（保种体积与明细）。
+	if enrich && strings.EqualFold(schema, "mtorrent") && ud != nil && !ud.AuthFailed {
+		e.enrichMTorrentSeedingData(ctx, cli, site, headers, ud)
+	}
 	if l := e.getLogger(); l != nil && ud != nil {
 		l.DebugContext(ctx, fmt.Sprintf("站点[%s]用户数据刷新成功", siteName),
 			"site", siteName, "domain", site.Def.Domain, "schema", schema,
 			"seeding", ud.Seeding, "span_ms", time.Since(startAt).Milliseconds())
 	}
 	return ud, nil
+}
+
+const (
+	mtorrentSeedingPageSize = 200
+	mtorrentMaxSeedingPages = 10
+)
+
+var (
+	mtorrentRateLimitRetryDelay = 1500 * time.Millisecond
+	mtorrentSeedingPageDelay    = 1200 * time.Millisecond
+)
+
+var mteamSysRoleNames = map[string]string{
+	"1":  "User",
+	"2":  "Power User",
+	"3":  "Elite User",
+	"4":  "Crazy User",
+	"5":  "Insane User",
+	"6":  "Veteran User",
+	"7":  "Extreme User",
+	"8":  "Ultimate User",
+	"9":  "Nexus Master",
+	"10": "VIP",
+	"11": "Retiree",
+	"12": "Uploader",
+	"13": "Moderator",
+	"14": "Administrator",
+	"15": "Sysop",
+	"16": "Staff",
+	"17": "Offer memberStaff",
+	"18": "Bet memberStaff",
+}
+
+func resolveMTorrentAPIBase(site *ResolvedSite) string {
+	if site == nil {
+		return "https://api.m-team.cc/api"
+	}
+	dom := firstNonEmpty(site.Def.Domain, site.Runtime.Domain, "m-team.cc")
+	return strings.TrimRight(firstNonEmpty(site.Def.APIURL, "https://api."+dom+"/api"), "/")
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (e *UserDataEngine) postMTorrentJSON(ctx context.Context, cli *http.Client, site *ResolvedSite, endpointURL string, baseHeaders map[string]string, payload any) (map[string]any, error) {
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	timeout := SiteRequestTimeout(site)
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			if !sleepWithContext(ctx, mtorrentRateLimitRetryDelay) {
+				return nil, ctx.Err()
+			}
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		req, rerr := http.NewRequestWithContext(reqCtx, http.MethodPost, endpointURL, bytes.NewReader(rawPayload))
+		if rerr != nil {
+			cancel()
+			return nil, rerr
+		}
+		for k, v := range baseHeaders {
+			if strings.TrimSpace(v) != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+
+		resp, derr := cli.Do(req)
+		if derr != nil {
+			cancel()
+			return nil, derr
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		statusCode := resp.StatusCode
+		_ = resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if statusCode == http.StatusTooManyRequests {
+			if attempt == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("HTTP %d", statusCode)
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			return nil, fmt.Errorf("HTTP %d", statusCode)
+		}
+		var env map[string]any
+		if uerr := json.Unmarshal(body, &env); uerr != nil {
+			return nil, uerr
+		}
+		codeStr := normalizeMTorrentRespCode(env["code"])
+		if codeStr == "4" {
+			// M-Team 业务限流码 4（請求過於頻繁），退避后重试一次
+			if attempt == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("M-Team 限流（code 4）")
+		}
+		if codeStr != "" && codeStr != "0" && !strings.EqualFold(codeStr, "success") && !strings.EqualFold(codeStr, "ok") {
+			return nil, fmt.Errorf("M-Team 业务码 %s", codeStr)
+		}
+		data, _ := env["data"].(map[string]any)
+		return data, nil
+	}
+	return nil, fmt.Errorf("M-Team 辅助接口重试耗尽")
+}
+
+func (e *UserDataEngine) enrichMTorrentSeedingData(ctx context.Context, cli *http.Client, site *ResolvedSite, headers map[string]string, ud *SiteUserData) {
+	if ud == nil || cli == nil || ctx.Err() != nil {
+		return
+	}
+	apiBase := resolveMTorrentAPIBase(site)
+	siteName := firstNonEmpty(ud.SiteName, site.Def.Domain)
+
+	// 1. 优先拉取 /tracker/myPeerStatus 获取实时做种数与下载数（与站点页头「當前活動」同源）
+	peerStatusOK := false
+	peerReq := map[string]any{}
+	if strings.TrimSpace(ud.UserID) != "" {
+		peerReq["uid"] = strings.TrimSpace(ud.UserID)
+	}
+	if data, err := e.postMTorrentJSON(ctx, cli, site, apiBase+"/tracker/myPeerStatus", headers, peerReq); err == nil && data != nil {
+		if v := firstAny(data["seeder"], data["seederCount"]); v != nil {
+			ud.Seeding = jsonInt(v)
+			peerStatusOK = true
+		}
+		if v := firstAny(data["leecher"], data["leecherCount"]); v != nil {
+			ud.Leeching = jsonInt(v)
+		}
+	} else if err != nil {
+		if l := e.getLogger(); l != nil {
+			l.DebugContext(ctx, fmt.Sprintf("站点[%s]补全 MTorrent 做种状态跳过: %v", siteName, err), "site", siteName, "domain", site.Def.Domain)
+		}
+	}
+
+	// 若实时做种状态明确返回 0，则无需再拉取做种明细列表
+	if peerStatusOK && ud.Seeding == 0 {
+		return
+	}
+	uidStr := strings.TrimSpace(ud.UserID)
+	if uidStr == "" {
+		return
+	}
+	var uidParam any = uidStr
+	if uidNum, err := strconv.ParseInt(uidStr, 10, 64); err == nil && uidNum > 0 {
+		uidParam = uidNum
+	}
+
+	// 2. 分页拉取 /member/getUserTorrentList (type=SEEDING) 计算精确保种体积，并在 myPeerStatus 失败时兜底做种数
+	var (
+		totalSize   int64
+		rowCount    int
+		reportedTot int
+		seedingInfo = make([][]float64, 0, 32)
+		completed   = true
+	)
+	for page := 1; page <= mtorrentMaxSeedingPages; page++ {
+		if page > 1 && !sleepWithContext(ctx, mtorrentSeedingPageDelay) {
+			completed = false
+			break
+		}
+		data, err := e.postMTorrentJSON(ctx, cli, site, apiBase+"/member/getUserTorrentList", headers, map[string]any{
+			"userid":     uidParam,
+			"type":       "SEEDING",
+			"pageNumber": page,
+			"pageSize":   mtorrentSeedingPageSize,
+		})
+		if err != nil || data == nil {
+			if err != nil {
+				if l := e.getLogger(); l != nil {
+					l.DebugContext(ctx, fmt.Sprintf("站点[%s]补全 MTorrent 做种列表第 %d 页跳过: %v", siteName, page, err), "site", siteName, "domain", site.Def.Domain)
+				}
+			}
+			completed = false
+			break
+		}
+		if t := jsonInt(data["total"]); t > reportedTot {
+			reportedTot = t
+		}
+		totalPages := jsonInt(data["totalPages"])
+		rows, _ := data["data"].([]any)
+		for _, item := range rows {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			torrent, _ := m["torrent"].(map[string]any)
+			if torrent == nil {
+				continue
+			}
+			sz := parseBytesOrNum(torrent["size"])
+			var seeders int
+			if st, ok := torrent["status"].(map[string]any); ok {
+				seeders = jsonInt(st["seeders"])
+			}
+			if seeders == 0 {
+				seeders = jsonInt(torrent["source"])
+			}
+			totalSize += sz
+			rowCount++
+			seedingInfo = append(seedingInfo, []float64{float64(seeders), float64(sz)})
+		}
+		if len(rows) == 0 || (totalPages > 0 && page >= totalPages) || (totalPages == 0 && len(rows) < mtorrentSeedingPageSize) {
+			break
+		}
+		if page == mtorrentMaxSeedingPages {
+			// 超过单次刷新页数上限（2000 种子），不将半截体积写入 SeedingSize
+			completed = false
+		}
+	}
+	if !peerStatusOK || ud.Seeding == 0 {
+		if reportedTot > 0 {
+			ud.Seeding = reportedTot
+		} else if completed && rowCount > 0 {
+			ud.Seeding = rowCount
+		}
+	}
+	if completed && (totalSize > 0 || len(seedingInfo) > 0) {
+		ud.SeedingSize = totalSize
+		ud.SeedingInfo = seedingInfo
+	}
 }
 
 func isEmptyUserData(ud *SiteUserData) bool {
@@ -680,7 +927,7 @@ func buildUserDataRequest(site *ResolvedSite, schema string) (targetURL, method 
 	method = http.MethodGet
 	switch strings.ToLower(schema) {
 	case "mtorrent":
-		targetURL = strings.TrimRight(firstNonEmpty(site.Def.APIURL, "https://api."+site.Def.Domain+"/api"), "/") + "/member/profile"
+		targetURL = resolveMTorrentAPIBase(site) + "/member/profile"
 		method = http.MethodPost
 		headers["x-api-key"] = firstNonEmpty(site.Runtime.APIKey, site.Runtime.Token)
 		delete(headers, "Cookie")
@@ -1074,8 +1321,18 @@ func (p *jsonOrHTMLUserDataParser) ParseHTMLOrJSON(body []byte, site *ResolvedSi
 
 	out.UserID = jsonStr(node, "id", "uid", "user_id")
 	out.Username = jsonStr(node, "username", "name", "nick")
-	out.UserLevel = jsonStr(node, "level", "role", "group", "class", "user_level")
+	out.UserLevel = jsonStr(node, "roleName", "level", "role", "group", "class", "user_level")
+	if strings.EqualFold(p.schemaName, "mtorrent") {
+		if mapped, ok := mteamSysRoleNames[strings.TrimSpace(out.UserLevel)]; ok {
+			out.UserLevel = mapped
+		}
+	}
 	out.JoinAt = jsonStr(node, "createdDate", "created_at", "registered_at", "added", "join_at")
+	if out.JoinAt == "" {
+		if ms, ok := node["memberStatus"].(map[string]any); ok {
+			out.JoinAt = jsonStr(ms, "createdDate", "created_at")
+		}
+	}
 	out.Upload = parseBytesOrNum(firstAny(countNode["uploaded"], countNode["upload"], node["uploaded"], node["upload"]))
 	out.Download = parseBytesOrNum(firstAny(countNode["downloaded"], countNode["download"], node["downloaded"], node["download"]))
 	out.Bonus = toFloat64(firstAny(countNode["bonus"], node["bonus"], node["seedbonus"], node["karma"]), 0)

@@ -20,6 +20,7 @@ const (
 	recognizePosCacheTTL = 24 * time.Hour
 	recognizeNegCacheTTL = 30 * time.Minute
 	recognizeCacheMax    = 4096
+	recognizeNegCacheMax = 16384
 )
 
 var (
@@ -34,16 +35,29 @@ type recognizeCacheEntry struct {
 	expiresAt time.Time
 }
 
+// recognizeCache 将成功识别正缓存（24h）与未命中负缓存（30m）物理分池，
+// 避免批量陌生资源未命中风暴将高价值 24h 正缓存条目挤出 LRU。
 type recognizeCache struct {
-	lru *ttlLRUCache[recognizeCacheEntry]
+	pos *ttlLRUCache[recognizeCacheEntry]
+	neg *ttlLRUCache[recognizeCacheEntry]
 }
 
 func newRecognizeCache() *recognizeCache {
-	return newRecognizeCacheWithCap(recognizeCacheMax)
+	return &recognizeCache{
+		pos: newTTLLRUCache[recognizeCacheEntry](recognizeCacheMax),
+		neg: newTTLLRUCache[recognizeCacheEntry](recognizeNegCacheMax),
+	}
 }
 
 func newRecognizeCacheWithCap(capacity int) *recognizeCache {
-	return &recognizeCache{lru: newTTLLRUCache[recognizeCacheEntry](capacity)}
+	negCap := capacity * 4
+	if negCap < 64 {
+		negCap = 64
+	}
+	return &recognizeCache{
+		pos: newTTLLRUCache[recognizeCacheEntry](capacity),
+		neg: newTTLLRUCache[recognizeCacheEntry](negCap),
+	}
 }
 
 func (c *recognizeCache) get(key string) (*ScrapeResult, bool) {
@@ -52,21 +66,28 @@ func (c *recognizeCache) get(key string) (*ScrapeResult, bool) {
 }
 
 func (c *recognizeCache) getWithTTL(key string) (*ScrapeResult, time.Duration, bool) {
-	if c == nil || c.lru == nil || key == "" {
+	if c == nil || key == "" {
 		return nil, 0, false
 	}
-	ent, ok := c.lru.get(key)
-	if !ok {
-		return nil, 0, false
+	if c.pos != nil {
+		if ent, ok := c.pos.get(key); ok && !ent.negative && ent.res != nil {
+			rem := time.Until(ent.expiresAt)
+			if rem < 0 {
+				rem = 0
+			}
+			return cloneScrapeResult(ent.res), rem, true
+		}
 	}
-	rem := time.Until(ent.expiresAt)
-	if rem < 0 {
-		rem = 0
+	if c.neg != nil {
+		if ent, ok := c.neg.get(key); ok {
+			rem := time.Until(ent.expiresAt)
+			if rem < 0 {
+				rem = 0
+			}
+			return nil, rem, true
+		}
 	}
-	if ent.negative || ent.res == nil {
-		return nil, rem, true
-	}
-	return cloneScrapeResult(ent.res), rem, true
+	return nil, 0, false
 }
 
 // formatCacheRemainingTTL 将负缓存剩余有效期格式化为紧凑中文时长（如 29分58秒 / 30分钟 / 45秒）。
@@ -88,21 +109,63 @@ func formatCacheRemainingTTL(d time.Duration) string {
 }
 
 func (c *recognizeCache) set(key string, res *ScrapeResult, ttl time.Duration) {
-	if c == nil || c.lru == nil || key == "" || ttl <= 0 {
+	if c == nil || key == "" || ttl <= 0 {
 		return
 	}
 	if res == nil {
-		c.lru.set(key, recognizeCacheEntry{negative: true, expiresAt: time.Now().Add(ttl)}, ttl)
+		if c.pos != nil {
+			c.pos.delete(key)
+		}
+		if c.neg != nil {
+			c.neg.set(key, recognizeCacheEntry{negative: true, expiresAt: time.Now().Add(ttl)}, ttl)
+		}
 		return
 	}
-	c.lru.set(key, recognizeCacheEntry{res: cloneScrapeResult(res), expiresAt: time.Now().Add(ttl)}, ttl)
+	if c.neg != nil {
+		c.neg.delete(key)
+	}
+	if c.pos != nil {
+		c.pos.set(key, recognizeCacheEntry{res: cloneScrapeResult(res), expiresAt: time.Now().Add(ttl)}, ttl)
+	}
 }
 
 func (c *recognizeCache) clear() {
-	if c == nil || c.lru == nil {
+	if c == nil {
 		return
 	}
-	c.lru.clear()
+	if c.pos != nil {
+		c.pos.clear()
+	}
+	if c.neg != nil {
+		c.neg.clear()
+	}
+}
+
+func (c *recognizeCache) clearNegative() {
+	if c == nil || c.neg == nil {
+		return
+	}
+	c.neg.clear()
+}
+
+func (c *recognizeCache) close() {
+	if c == nil {
+		return
+	}
+	if c.pos != nil {
+		c.pos.close()
+	}
+	if c.neg != nil {
+		c.neg.close()
+	}
+}
+
+// ClearNegativeRecognizeCache 仅清空识别未命中负缓存池，保留已验证的 24h 正缓存。
+func (a *Aggregator) ClearNegativeRecognizeCache() {
+	if a == nil || a.recogCache == nil {
+		return
+	}
+	a.recogCache.clearNegative()
 }
 
 // ClearRecognizeCache 清空识别缓存、详情缓存与 TMDB/豆瓣底层缓存（供系统缓存清理面板调用）。
@@ -140,8 +203,13 @@ func (a *Aggregator) RegisterCaches(reg *cache.Registry) func() {
 			unregs = append(unregs, reg.Register(b))
 		}
 	}
-	if a.recogCache != nil && a.recogCache.lru != nil {
-		add(a.recogCache.lru.asBucket("metadata:recognize", "媒体识别缓存"))
+	if a.recogCache != nil {
+		add(aggregateCountBucket(
+			"metadata:recognize",
+			"媒体识别缓存",
+			a.recogCache.pos.asBucket("metadata:recognize:pos", "媒体识别正缓存"),
+			a.recogCache.neg.asBucket("metadata:recognize:neg", "媒体识别负缓存"),
+		))
 	}
 	if a.detailCache != nil {
 		add(a.detailCache.asBucket("metadata:detail", "聚合详情缓存"))
@@ -194,8 +262,13 @@ func (a *Aggregator) Close() {
 	if a == nil {
 		return
 	}
-	if a.recogCache != nil && a.recogCache.lru != nil {
-		a.recogCache.lru.close()
+	if a.recogCache != nil {
+		if a.recogCache.pos != nil {
+			a.recogCache.pos.close()
+		}
+		if a.recogCache.neg != nil {
+			a.recogCache.neg.close()
+		}
 	}
 	if a.detailCache != nil {
 		a.detailCache.close()

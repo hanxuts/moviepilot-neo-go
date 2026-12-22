@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   ChevronDown,
   ChevronUp,
   Edit3,
@@ -46,10 +47,13 @@ export interface SiteCardProps {
   stat?: SiteStatisticItem
   userData?: SiteUserDataItem
   sortMode: boolean
+  reorderDisabled?: boolean
+  reorderDisabledReason?: string
   canMoveUp?: boolean
   canMoveDown?: boolean
   onMoveUp?: () => void
   onMoveDown?: () => void
+  onEnterSortMode?: () => void
   isDragging?: boolean
   isDragOver?: boolean
   testing?: boolean
@@ -78,10 +82,13 @@ export function SiteCard({
   stat,
   userData,
   sortMode,
+  reorderDisabled = false,
+  reorderDisabledReason = '当前处于搜索或筛选状态，清空筛选后可调整优先级',
   canMoveUp = false,
   canMoveDown = false,
   onMoveUp,
   onMoveDown,
+  onEnterSortMode,
   isDragging = false,
   isDragOver = false,
   testing = false,
@@ -124,6 +131,8 @@ export function SiteCard({
   const isPublic = Boolean(site.public)
   const safeSiteUrl = getSafeSiteHttpUrl(site.url)
   const displayHost = (site.domain || site.url || '').replace(/^https?:\/\//i, '').replace(/\/$/, '')
+  const canDrag = sortMode && !reorderDisabled
+  const priorityValue = typeof site.pri === 'number' && site.pri > 0 ? site.pri : null
 
   const ratioVal = typeof userData?.ratio === 'number' && Number.isFinite(userData.ratio) ? userData.ratio : null
   const ratioToneCls =
@@ -145,7 +154,7 @@ export function SiteCard({
 
   return (
     <div
-      draggable={sortMode}
+      draggable={canDrag}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -157,7 +166,7 @@ export function SiteCard({
         className={cn(
           'mp-hover-lift group relative h-full min-h-[168px] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] [box-shadow:var(--card-shadow)] flex flex-col justify-between overflow-hidden transition-[border-color,box-shadow,transform]',
           'hover:border-[var(--border-strong)]',
-          sortMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+          canDrag ? 'cursor-grab active:cursor-grabbing' : sortMode ? 'cursor-default' : 'cursor-pointer',
           site.is_active === false && 'opacity-55',
           isDragging && 'opacity-40 scale-[0.98]',
           isDragOver && 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/35',
@@ -168,7 +177,16 @@ export function SiteCard({
           <div className="flex items-start justify-between gap-2 min-w-0">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               {sortMode && (
-                <span title="拖拽调整优先级" className="-ml-1.5 text-[var(--fg-muted)] shrink-0">
+                <span
+                  title={canDrag ? '拖拽卡片调整优先级' : reorderDisabledReason}
+                  aria-label={canDrag ? `拖拽 ${site.name} 调整优先级` : reorderDisabledReason}
+                  className={cn(
+                    '-ml-1.5 shrink-0 transition-colors',
+                    canDrag
+                      ? 'text-[var(--fg-secondary)] group-hover:text-[var(--accent-text)]'
+                      : 'text-[var(--fg-muted)] opacity-40 cursor-not-allowed',
+                  )}
+                >
                   <GripVertical className="h-4 w-4" aria-hidden="true" />
                 </span>
               )}
@@ -208,27 +226,37 @@ export function SiteCard({
                   )}
                 </div>
                 <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                  {priorityValue !== null && (
+                    <span
+                      title={
+                        sortMode && !canDrag
+                          ? `优先级 ${priorityValue}（${reorderDisabledReason}）`
+                          : `优先级 ${priorityValue}（数值越小越优先，可拖拽或点击按钮调整顺序）`
+                      }
+                      aria-label={`优先级 ${priorityValue}`}
+                      className={cn(
+                        'relative z-[2] inline-flex items-center h-[18px] px-1.5 rounded-md border mp-text-ui font-medium tabular-nums shrink-0 transition-colors',
+                        sortMode
+                          ? 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
+                      )}
+                    >
+                      #{priorityValue}
+                    </span>
+                  )}
                   {safeSiteUrl ? (
                     <a
                       href={safeSiteUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="mp-touch-target relative z-[2] inline-flex items-center min-h-[24px] sm:min-h-0 max-w-full text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] truncate transition-colors rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] mp-privacy"
+                      className="mp-touch-target relative z-[2] inline-flex items-center min-w-0 min-h-[24px] sm:min-h-0 max-w-full text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] truncate transition-colors rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] mp-privacy"
                       title={privacyMode ? undefined : safeSiteUrl}
                     >
                       <span className="truncate">{displayHost}</span>
                     </a>
                   ) : (
-                    <span className="relative z-[2] text-xs text-[var(--fg-muted)] truncate mp-privacy">
+                    <span className="relative z-[2] min-w-0 text-xs text-[var(--fg-muted)] truncate mp-privacy">
                       {displayHost || '未配置有效地址'}
-                    </span>
-                  )}
-                  {typeof site.pri === 'number' && site.pri > 0 && sortMode && (
-                    <span
-                      title={`优先级 ${site.pri}：数字越小，搜索与下载时越优先使用该站点`}
-                      className="mp-text-ui px-1 rounded-md bg-[var(--tile-bg)] text-[var(--fg-muted)] tabular-nums shrink-0"
-                    >
-                      #{site.pri}
                     </span>
                   )}
                 </div>
@@ -360,9 +388,9 @@ export function SiteCard({
               <Button
                 size="icon-sm"
                 variant="secondary"
-                disabled={!canMoveUp}
+                disabled={!canDrag || !canMoveUp}
                 onClick={() => onMoveUp?.()}
-                title="前移一位"
+                title={!canDrag ? reorderDisabledReason : canMoveUp ? '上移优先级（更优先）' : '已是最高优先级'}
                 aria-label={`将 ${site.name} 优先级前移`}
                 className="h-8 w-8 sm:h-7 sm:w-7"
               >
@@ -371,9 +399,9 @@ export function SiteCard({
               <Button
                 size="icon-sm"
                 variant="secondary"
-                disabled={!canMoveDown}
+                disabled={!canDrag || !canMoveDown}
                 onClick={() => onMoveDown?.()}
-                title="后移一位"
+                title={!canDrag ? reorderDisabledReason : canMoveDown ? '下移优先级' : '已是最低优先级'}
                 aria-label={`将 ${site.name} 优先级后移`}
                 className="h-8 w-8 sm:h-7 sm:w-7"
               >
@@ -451,7 +479,15 @@ export function SiteCard({
                       解除熔断
                     </DropdownMenuItem>
                   )}
-                  {(!isPublic || (stat?.circuit_open && Boolean(onResetCircuit))) && <DropdownMenuSeparator />}
+                  {onEnterSortMode && (
+                    <DropdownMenuItem onClick={onEnterSortMode}>
+                      <ArrowUpDown className="h-3.5 w-3.5" />
+                      调整优先级
+                    </DropdownMenuItem>
+                  )}
+                  {(!isPublic || (stat?.circuit_open && Boolean(onResetCircuit)) || Boolean(onEnterSortMode)) && (
+                    <DropdownMenuSeparator />
+                  )}
                   <DropdownMenuItem danger onClick={onDelete}>
                     <Trash2 className="h-3.5 w-3.5" />
                     删除站点

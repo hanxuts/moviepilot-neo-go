@@ -26,7 +26,7 @@ import (
 type Config struct {
 	LogDir          string        // 日志根目录，活跃 JSONL 落盘于 <LogDir>/scopes/<scope>.jsonl
 	DefaultLevel    string        // 默认最低输出级别（INFO / DEBUG / WARN / ERROR）
-	RingCapacity    int           // 单板块内存环形缓冲容量（默认 2000）
+	RingCapacity    int           // 单板块内存环形缓冲容量（默认 1000；动态插件板块封顶 500）
 	RotateMaxBytes  int64         // 单活跃文件轮转阈值（默认 10MB）
 	MaxTotalBytes   int64         // 总归档磁盘配额（默认 200MB）
 	BurstWindow     time.Duration // 突发重复折叠时间窗（默认 5s）
@@ -115,7 +115,7 @@ const (
 	flushInterval      = 200 * time.Millisecond // 单一后台定时器刷盘周期
 	reverseChunkSize   = 64 * 1024              // 逆向分块尾读默认分块大小（64KB）
 	seedTailChunkSize  = 8 * 1024               // 启动恢复 Seq 尾读分块大小（8KB）
-	traceIndexCapacity = 8192                   // 轻量 Trace 环形索引容量（约 ~1.5MB）
+	traceIndexCapacity = 4096                   // 轻量 Trace 环形索引容量（约 ~0.75MB）
 	rotatingFileSuffix = ".rotating.jsonl"
 	archiveTmpSuffix   = ".jsonl.zst.tmp"
 )
@@ -528,7 +528,12 @@ func (idx *traceScopeIndex) clearScope(scope string) {
 
 var zstdEncoderPool = sync.Pool{
 	New: func() any {
-		enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+		enc, err := zstd.NewWriter(nil,
+			zstd.WithEncoderLevel(zstd.SpeedDefault),
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithWindowSize(1<<20),
+			zstd.WithLowerEncoderMem(true),
+		)
 		if err != nil {
 			return nil
 		}
@@ -619,7 +624,7 @@ type Manager struct {
 // NewManager 初始化 NeoLog v2 管理器并启动突发折叠冲刷及批量落盘定时任务。
 func NewManager(cfg Config) (*Manager, error) {
 	if cfg.RingCapacity < 100 {
-		cfg.RingCapacity = 2000
+		cfg.RingCapacity = 1000
 	}
 	if cfg.RotateMaxBytes <= 0 {
 		cfg.RotateMaxBytes = 10 * 1024 * 1024 // 10MB
@@ -1215,7 +1220,11 @@ func (m *Manager) getOrCreateRing(scope string) *scopeRing {
 	if r, ok = m.rings[scope]; ok {
 		return r
 	}
-	r = newScopeRing(m.cfg.RingCapacity)
+	ringCap := m.cfg.RingCapacity
+	if strings.HasPrefix(scope, "plugin:") && ringCap > 500 {
+		ringCap = 500
+	}
+	r = newScopeRing(ringCap)
 	m.rings[scope] = r
 	return r
 }
@@ -2180,7 +2189,12 @@ func compressFileToZstd(srcPath, dstPath string) error {
 		enc = v.(*zstd.Encoder)
 		enc.Reset(out)
 	} else {
-		enc, err = zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedDefault))
+		enc, err = zstd.NewWriter(out,
+			zstd.WithEncoderLevel(zstd.SpeedDefault),
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithWindowSize(1<<20),
+			zstd.WithLowerEncoderMem(true),
+		)
 		if err != nil {
 			_ = out.Close()
 			_ = os.Remove(dstPath)

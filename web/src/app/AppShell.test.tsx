@@ -40,6 +40,7 @@ function renderAppShell(initialEntry = '/') {
         <Routes>
           <Route path="/" element={<AppShell />}>
             <Route index element={<div>首页内容</div>} />
+            <Route path="recommend" element={<div>推荐页</div>} />
             <Route path="subscribe/tv" element={<div>剧集订阅</div>} />
             <Route path="downloads" element={<div>下载管理</div>} />
             <Route path="history" element={<div>媒体整理</div>} />
@@ -75,6 +76,54 @@ describe('AppShell 全局外框整改验证', () => {
     cleanup()
     vi.restoreAllMocks()
     useAuthStore.setState({ token: null, user: null })
+  })
+
+  it('从宿主加载插件导航，折叠与手机更多入口链接一致', async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'plugin/nav') return [
+        { plugin_id: 'Anime', nav_key: 'main', title: '番剧分季', section: 'organize', icon: 'list-video', order: 82 },
+      ]
+      if (path === 'system/logging/scopes') return { scopes: [] }
+      return []
+    })
+    const { container } = renderAppShell()
+    await waitFor(() => {
+      expect(container.querySelector('aside a[href="/plugins/Anime"]')).toHaveTextContent('番剧分季')
+    })
+    expect(get).toHaveBeenCalledWith('plugin/nav')
+    fireEvent.click(screen.getByRole('button', { name: '折叠侧边栏' }))
+    expect(container.querySelector('aside a[href="/plugins/Anime"]')).toHaveAttribute('aria-label', '番剧分季')
+    fireEvent.click(screen.getByRole('button', { name: '更多' }))
+    const drawer = await screen.findByRole('dialog', { name: '全部功能' })
+    expect(drawer.querySelector('a[href="/plugins/Anime"]')).toHaveTextContent('番剧分季')
+    expect(drawer).toHaveTextContent('整理 · 插件')
+  })
+
+  it('导航接口返回 null 时保留原有主导航', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'plugin/nav') return null
+      if (path === 'system/logging/scopes') return { scopes: [] }
+      return []
+    })
+    const { container } = renderAppShell()
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('plugin/nav'))
+    expect(container.querySelector('aside nav a[href="/"]')).toHaveTextContent('仪表板')
+    expect(container.querySelector('aside a[href="/plugins"]')).toHaveTextContent('插件')
+  })
+
+  it('水平导航沿用同一份插件分组', async () => {
+    useUIStore.setState({ navLayout: 'horizontal' })
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === 'plugin/nav') return [
+        { plugin_id: 'Anime', nav_key: 'main', title: '番剧分季', section: 'organize', icon: 'list-video', order: 82 },
+      ]
+      if (path === 'system/logging/scopes') return { scopes: [] }
+      return []
+    })
+    renderAppShell()
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('plugin/nav'))
+    fireEvent.click(screen.getByRole('button', { name: '整理' }))
+    expect(await screen.findByRole('menuitem', { name: '番剧分季' })).toBeInTheDocument()
   })
 
   it('桌面顶栏右侧收敛为 5 个入口（工具/日志/隐私/通知/头像），移除外露快捷图标，工具下拉与 ⌘K 直达全部工具', async () => {
@@ -372,5 +421,52 @@ describe('AppShell 全局外框整改验证', () => {
     expect(requestedPaths).not.toContain('system/logging/scopes')
     expect(requestedPaths).not.toContain('download/')
     expect(requestedPaths).not.toContain('system/setup-wizard')
+    expect(requestedPaths).not.toContain('plugin/nav')
+  })
+
+  it('普通成员登录时隐藏全部管理员专属页面（含仪表板与搜索结果）、空分组与顶栏工具/日志入口，直接访问自动跳至推荐页', async () => {
+    useAuthStore.setState({
+      token: 'member-jwt-2',
+      user: { id: 3, name: 'Nest', nickname: 'Nest', is_superuser: false },
+      hydrated: true,
+    })
+    vi.spyOn(api, 'get').mockResolvedValue([] as any)
+
+    const qc = createClient()
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/plugins']}>
+          <Routes>
+            <Route path="/" element={<AppShell requireAuth />}>
+              <Route index element={<div data-testid="home-landing">仪表板内容</div>} />
+              <Route path="recommend" element={<div data-testid="recommend-landing">推荐页内容</div>} />
+              <Route path="plugins" element={<div data-testid="plugins-page">插件页</div>} />
+              <Route path="resource" element={<div data-testid="resource-page">搜索结果页</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // 1. 直接访问 /plugins 自动重定向至 /recommend，绝不渲染插件或仪表板页
+    expect(await screen.findByTestId('recommend-landing')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugins-page')).toBeNull()
+    expect(screen.queryByTestId('home-landing')).toBeNull()
+
+    // 2. 侧边栏仅保留普通成员有权限的页面，隐藏仪表板、搜索结果与全部管理员专属页面
+    expect(screen.getAllByRole('link', { name: '推荐' }).length).toBeGreaterThan(0)
+    expect(screen.getByRole('link', { name: '电影' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '仪表板' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '搜索结果' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '插件' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '站点' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '设定' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '日志' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '工作流' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '下载管理' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '整理历史' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '文件管理' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '工具菜单' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开实时日志弹窗' })).toBeNull()
   })
 })

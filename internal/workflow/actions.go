@@ -1464,14 +1464,15 @@ func (fetchRssAction) Execute(ctx context.Context, req ActionRequest) ActionResu
 			pub = item.PubDate.Format("2006-01-02 15:04:05")
 		}
 		ti := &domain.TorrentInfo{
-			Title:       item.Title,
-			Description: item.Description,
-			Labels:      append([]string(nil), item.Labels...),
-			SiteProxy:   dataBool(data, "proxy"),
-			Enclosure:   item.Enclosure,
-			PageURL:     item.Link,
-			Size:        item.Size,
-			PubDate:     pub,
+			Title:                item.Title,
+			Description:          item.Description,
+			Labels:               append([]string(nil), item.Labels...),
+			SiteProxy:            dataBool(data, "proxy"),
+			Enclosure:            item.Enclosure,
+			PageURL:              item.Link,
+			Size:                 item.Size,
+			PubDate:              pub,
+			DownloadVolumeFactor: 1.0,
 		}
 		var meta *domain.ParsedMedia
 		if req.Deps.Recognizer != nil {

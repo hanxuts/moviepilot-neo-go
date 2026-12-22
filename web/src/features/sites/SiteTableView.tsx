@@ -1,14 +1,17 @@
-import { useMemo, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   Activity,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   ExternalLink,
   Filter,
   Gauge,
   Globe,
+  GripVertical,
   RefreshCw,
   RotateCcw,
   Rss,
@@ -36,6 +39,18 @@ export interface SiteTableViewProps {
   testingId: number | null
   syncingId: number | null
   resettingCircuitDomain?: string | null
+  sortMode?: boolean
+  reorderDisabled?: boolean
+  reorderDisabledReason?: string
+  draggedId?: number | null
+  dragOverId?: number | null
+  onMoveUp?: (siteId: number) => void
+  onMoveDown?: (siteId: number) => void
+  onDragStart?: (siteId: number, e: React.DragEvent<HTMLTableRowElement>) => void
+  onDragOver?: (siteId: number, e: React.DragEvent<HTMLTableRowElement>) => void
+  onDragLeave?: (siteId: number) => void
+  onDrop?: (siteId: number, e: React.DragEvent<HTMLTableRowElement>) => void
+  onDragEnd?: () => void
   onToggleSelect: (id: number) => void
   onToggleSelectAll: () => void
   onOpenResource: (site: SiteItem) => void
@@ -57,6 +72,18 @@ export function SiteTableView({
   testingId,
   syncingId,
   resettingCircuitDomain,
+  sortMode = false,
+  reorderDisabled = false,
+  reorderDisabledReason = '当前处于搜索或筛选状态，清空筛选后可调整优先级',
+  draggedId = null,
+  dragOverId = null,
+  onMoveUp,
+  onMoveDown,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
   onToggleSelect,
   onToggleSelectAll,
   onOpenResource,
@@ -69,8 +96,10 @@ export function SiteTableView({
   const privacyMode = useUIStore(s => s.privacyMode)
   const [sortKey, setSortKey] = useState<SortKey>('pri')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const canDrag = sortMode && !reorderDisabled
 
   const toggleSort = (key: SortKey) => {
+    if (sortMode) return
     if (sortKey === key) {
       setSortDir(d => (d === 'asc' ? 'desc' : 'asc'))
     } else {
@@ -80,6 +109,7 @@ export function SiteTableView({
   }
 
   const sortedSites = useMemo(() => {
+    if (sortMode) return sites
     const dir = sortDir === 'asc' ? 1 : -1
     return [...sites].sort((a, b) => {
       const sa = statMap.get(a.domain)
@@ -88,7 +118,7 @@ export function SiteTableView({
       const ub = userDataMap.get(b.domain)
       switch (sortKey) {
         case 'pri':
-          return ((a.pri ?? 999) - (b.pri ?? 999)) * dir
+          return (((a.pri ?? 999) - (b.pri ?? 999)) || a.id - b.id) * dir
         case 'name':
           return (a.name || '').localeCompare(b.name || '', 'zh-CN') * dir
         case 'latency':
@@ -103,31 +133,35 @@ export function SiteTableView({
           return ((ua?.seeding ?? -1) - (ub?.seeding ?? -1)) * dir
       }
     })
-  }, [sites, statMap, userDataMap, sortKey, sortDir])
+  }, [sites, statMap, userDataMap, sortKey, sortDir, sortMode])
 
   const allSelected = sites.length > 0 && sites.every(s => selectedIds.has(s.id))
 
   const getAriaSort = (key: SortKey): 'ascending' | 'descending' | 'none' => {
+    if (sortMode) return key === 'pri' ? 'ascending' : 'none'
     if (sortKey !== key) return 'none'
     return sortDir === 'asc' ? 'ascending' : 'descending'
   }
 
   const renderSortHeader = (key: SortKey, label: string, alignRight = false, hint?: string) => {
-    const active = sortKey === key
+    const active = sortMode ? key === 'pri' : sortKey === key
+    const activeDir = sortMode ? 'asc' : sortDir
     return (
       <button
         type="button"
+        disabled={sortMode}
         onClick={() => toggleSort(key)}
-        title={hint}
+        title={sortMode ? '调序模式下固定按优先级升序展示' : hint}
         className={cn(
-          'inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer select-none rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2',
+          'inline-flex items-center gap-1 text-xs font-medium transition-colors select-none rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2',
+          sortMode ? 'cursor-default' : 'cursor-pointer',
           alignRight && 'ml-auto',
           active ? 'text-[var(--fg-primary)]' : 'text-[var(--fg-muted)] hover:text-[var(--fg-primary)]',
         )}
       >
         <span>{label}</span>
         {active ? (
-          sortDir === 'asc' ? (
+          activeDir === 'asc' ? (
             <ArrowUp className="h-3 w-3 text-[var(--accent-text)]" aria-hidden="true" />
           ) : (
             <ArrowDown className="h-3 w-3 text-[var(--accent-text)]" aria-hidden="true" />
@@ -153,7 +187,7 @@ export function SiteTableView({
                   className="mp-touch-target"
                 />
               </th>
-              <th className="w-[68px] px-2 py-2.5" aria-sort={getAriaSort('pri')}>
+              <th className="w-[88px] px-2 py-2.5" aria-sort={getAriaSort('pri')}>
                 {renderSortHeader('pri', '优先级', false, '数字越小，搜索与下载时越优先使用该站点')}
               </th>
               <th className="px-3 py-2.5 min-w-[200px]" aria-sort={getAriaSort('name')}>
@@ -181,7 +215,7 @@ export function SiteTableView({
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--mp-hairline)] text-xs">
-            {sortedSites.map(site => {
+            {sortedSites.map((site, idx) => {
               const stat = statMap.get(site.domain)
               const ud = userDataMap.get(site.domain)
               const conn = getConnectionStatus(stat)
@@ -198,6 +232,9 @@ export function SiteTableView({
               const safeSiteUrl = getSafeSiteHttpUrl(site.url)
               const selected = selectedIds.has(site.id)
               const displayHost = (site.domain || site.url || '').replace(/^https?:\/\//i, '').replace(/\/$/, '')
+              const priorityValue = typeof site.pri === 'number' && site.pri > 0 ? site.pri : null
+              const canMoveUp = idx > 0
+              const canMoveDown = idx < sortedSites.length - 1
               const ratioVal = typeof ud?.ratio === 'number' && Number.isFinite(ud.ratio) ? ud.ratio : null
               const ratioToneCls =
                 isPublic || ratioVal === null
@@ -211,10 +248,19 @@ export function SiteTableView({
               return (
                 <tr
                   key={site.id}
+                  draggable={canDrag}
+                  onDragStart={e => onDragStart?.(site.id, e)}
+                  onDragOver={e => onDragOver?.(site.id, e)}
+                  onDragLeave={() => onDragLeave?.(site.id)}
+                  onDrop={e => onDrop?.(site.id, e)}
+                  onDragEnd={() => onDragEnd?.()}
                   className={cn(
                     'group transition-colors hover:bg-[var(--tile-hover-bg)]/60',
+                    canDrag && 'cursor-grab active:cursor-grabbing',
                     site.is_active === false && 'opacity-55',
                     selected && 'bg-[var(--accent-soft)]/35',
+                    draggedId === site.id && 'opacity-40',
+                    dragOverId === site.id && draggedId !== site.id && 'bg-[var(--accent-soft)]/50',
                   )}
                 >
                   <td className="pl-3.5 pr-1 py-2 align-middle">
@@ -225,11 +271,43 @@ export function SiteTableView({
                       className="mp-touch-target"
                     />
                   </td>
-                  <td
-                    className="px-2 py-2 align-middle mp-text-ui text-[var(--fg-muted)] tabular-nums"
-                    title={site.pri ? `优先级 ${site.pri}（数字越小越优先）` : undefined}
-                  >
-                    {site.pri ?? '—'}
+                  <td className="px-2 py-2 align-middle">
+                    <div className="inline-flex items-center gap-1.5">
+                      {sortMode && (
+                        <span
+                          title={canDrag ? '拖拽行调整优先级' : reorderDisabledReason}
+                          aria-label={canDrag ? `拖拽 ${site.name} 调整优先级` : reorderDisabledReason}
+                          className={cn(
+                            'shrink-0 transition-colors',
+                            canDrag
+                              ? 'text-[var(--fg-secondary)] group-hover:text-[var(--accent-text)]'
+                              : 'text-[var(--fg-muted)] opacity-40 cursor-not-allowed',
+                          )}
+                        >
+                          <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                      )}
+                      {priorityValue !== null ? (
+                        <span
+                          title={
+                            sortMode && !canDrag
+                              ? `优先级 ${priorityValue}（${reorderDisabledReason}）`
+                              : `优先级 ${priorityValue}（数值越小越优先，可拖拽或点击按钮调整顺序）`
+                          }
+                          aria-label={`优先级 ${priorityValue}`}
+                          className={cn(
+                            'inline-flex items-center h-[20px] px-1.5 rounded-md border mp-text-ui font-medium tabular-nums shrink-0 transition-colors',
+                            sortMode
+                              ? 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--tile-bg)] text-[var(--fg-secondary)]',
+                          )}
+                        >
+                          #{priorityValue}
+                        </span>
+                      ) : (
+                        <span className="mp-text-ui text-[var(--fg-muted)] tabular-nums">—</span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2 align-middle">
                     <div className="flex items-center gap-2 min-w-0">
@@ -346,71 +424,96 @@ export function SiteTableView({
                     </div>
                   </td>
                   <td className="pl-2 pr-3.5 py-2 align-middle">
-                    <div className="flex items-center justify-end gap-0.5">
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        loading={testingId === site.id}
-                        onClick={() => onTest(site)}
-                        title="测活"
-                        aria-label={`测活 ${site.name}`}
-                      >
-                        <Activity className="h-3.5 w-3.5" />
-                      </Button>
-                      {!isPublic && (
+                    {sortMode ? (
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          size="icon-sm"
+                          variant="secondary"
+                          disabled={!canDrag || !canMoveUp}
+                          onClick={() => onMoveUp?.(site.id)}
+                          title={!canDrag ? reorderDisabledReason : canMoveUp ? '上移优先级（更优先）' : '已是最高优先级'}
+                          aria-label={`将 ${site.name} 优先级前移`}
+                        >
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="secondary"
+                          disabled={!canDrag || !canMoveDown}
+                          onClick={() => onMoveDown?.(site.id)}
+                          title={!canDrag ? reorderDisabledReason : canMoveDown ? '下移优先级' : '已是最低优先级'}
+                          aria-label={`将 ${site.name} 优先级后移`}
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-end gap-0.5">
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          loading={syncingId === site.id}
-                          onClick={() => onSync(site)}
-                          title="同步数据"
-                          aria-label={`同步 ${site.name} 站点数据`}
+                          loading={testingId === site.id}
+                          onClick={() => onTest(site)}
+                          title="测活"
+                          aria-label={`测活 ${site.name}`}
                         >
-                          <RefreshCw className="h-3.5 w-3.5" />
+                          <Activity className="h-3.5 w-3.5" />
                         </Button>
-                      )}
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        onClick={() => onEdit(site)}
-                        title="编辑"
-                        aria-label={`编辑 ${site.name}`}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </Button>
-                      {safeSiteUrl ? (
-                        <a
-                          href={safeSiteUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="打开站点"
-                          aria-label={`在新标签页打开 ${site.name}`}
-                          className="mp-touch-target h-7 w-7 rounded-md inline-flex items-center justify-center text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-bg)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2"
+                        {!isPublic && (
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            loading={syncingId === site.id}
+                            onClick={() => onSync(site)}
+                            title="同步数据"
+                            aria-label={`同步 ${site.name} 站点数据`}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          onClick={() => onEdit(site)}
+                          title="编辑"
+                          aria-label={`编辑 ${site.name}`}
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled
-                          title="站点地址无效，已禁用外链跳转"
-                          aria-label={`在新标签页打开 ${site.name}`}
-                          className="mp-touch-target h-7 w-7 rounded-md inline-flex items-center justify-center text-[var(--fg-muted)] opacity-40 cursor-not-allowed"
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </Button>
+                        {safeSiteUrl ? (
+                          <a
+                            href={safeSiteUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="打开站点"
+                            aria-label={`在新标签页打开 ${site.name}`}
+                            className="mp-touch-target h-7 w-7 rounded-md inline-flex items-center justify-center text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-bg)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] focus-visible:outline-offset-2"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            title="站点地址无效，已禁用外链跳转"
+                            aria-label={`在新标签页打开 ${site.name}`}
+                            className="mp-touch-target h-7 w-7 rounded-md inline-flex items-center justify-center text-[var(--fg-muted)] opacity-40 cursor-not-allowed"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          onClick={() => onDelete(site)}
+                          title="删除"
+                          aria-label={`删除 ${site.name}`}
+                          className="hover:text-[var(--status-err)] hover:bg-[var(--status-err-soft)]"
                         >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        onClick={() => onDelete(site)}
-                        title="删除"
-                        aria-label={`删除 ${site.name}`}
-                        className="hover:text-[var(--status-err)] hover:bg-[var(--status-err-soft)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )

@@ -128,6 +128,20 @@ type PluginHookInvoker interface {
 	InvokeSubscribeIntercept(ctx context.Context, username string, isSuperuser bool, payload map[string]any) HookDecision
 }
 
+// MediaServerAuthResult 表示一次媒体服务器（Emby / Jellyfin）辅助认证的成功身份结果。
+type MediaServerAuthResult struct {
+	ServerName    string `json:"server_name"`
+	ServerType    string `json:"server_type"` // "emby" | "jellyfin"
+	Channel       string `json:"channel"`     // "Emby" | "Jellyfin"
+	UserID        string `json:"user_id"`
+	CanonicalName string `json:"canonical_name"`
+}
+
+// MediaServerAuthenticator 跨 L2 窄接口：供 auth 在本地密码未命中时尝试媒体服务器辅助认证。
+type MediaServerAuthenticator interface {
+	AuthenticateUser(ctx context.Context, username, password string) (*MediaServerAuthResult, error)
+}
+
 // TransferRenameHookInput 是宿主触发 transfer.rename 同步链式 Hook 的标准入参。
 type TransferRenameHookInput struct {
 	TemplateString string         `json:"template_string"`

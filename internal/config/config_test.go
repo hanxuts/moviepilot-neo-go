@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/config"
@@ -337,5 +338,50 @@ func TestDeprecatedRedisAndLegacyKeysAndPoolDefaults(t *testing.T) {
 	}
 	if proj["LOG_MAX_FILE_SIZE"] != 10 || proj["TRANSFER_THREADS"] != 2 {
 		t.Fatalf("运行期默认值不符: LOG_MAX_FILE_SIZE=%v TRANSFER_THREADS=%v", proj["LOG_MAX_FILE_SIZE"], proj["TRANSFER_THREADS"])
+	}
+}
+
+func TestIssue228_StoragesCookieAppNotMaskedWhileSecretsStayMasked(t *testing.T) {
+	if config.IsSensitiveBusinessKey("cookie_app") {
+		t.Fatalf("cookie_app 是终端枚举元信息，不应被误判为敏感凭据键")
+	}
+	if config.IsSensitiveBusinessKey("cookie_type") || config.IsSensitiveBusinessKey("has_cookie") {
+		t.Fatalf("cookie_type / has_cookie 不应被误判为敏感凭据键")
+	}
+	for _, secretKey := range []string{"cookie", "cookies", "site_cookie", "u115_cookie", "access_token", "refresh_token", "app_secret", "password", "apikey"} {
+		if !config.IsSensitiveBusinessKey(secretKey) {
+			t.Fatalf("敏感键 %s 必须保持脱敏判定，严禁安全倒退", secretKey)
+		}
+	}
+
+	origStorages := []any{
+		map[string]any{
+			"id":   "cfg_u115_issue228",
+			"type": "u115",
+			"name": "115 主盘",
+			"config": map[string]any{
+				"cookie":        "UID=10001_R2_test; CID=testcid; SEID=testseid",
+				"cookie_app":    "alipaymini",
+				"access_token":  "real_access_token_value_123456",
+				"refresh_token": "real_refresh_token_value_654321",
+				"app_secret":    "real_app_secret_value_abcdef",
+				"app_id":        "100197847",
+			},
+		},
+	}
+
+	masked := config.MaskStructuredValue("Storages", origStorages).([]any)
+	cfg := masked[0].(map[string]any)["config"].(map[string]any)
+	if cfg["cookie_app"] != "alipaymini" {
+		t.Fatalf("Storages.config.cookie_app 应原样保留为 alipaymini，实际=%v", cfg["cookie_app"])
+	}
+	if cfg["app_id"] != "100197847" {
+		t.Fatalf("Storages.config.app_id 应原样保留，实际=%v", cfg["app_id"])
+	}
+	for _, secretField := range []string{"cookie", "access_token", "refresh_token", "app_secret"} {
+		got, _ := cfg[secretField].(string)
+		if !strings.Contains(got, "******") || strings.Contains(got, "testseid") || strings.Contains(got, "real_") {
+			t.Fatalf("Storages.config.%s 必须严格脱敏，实际=%q", secretField, got)
+		}
 	}
 }

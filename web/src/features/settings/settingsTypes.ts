@@ -439,7 +439,7 @@ export const L3_FEATURE_CATALOG: L3FeatureMeta[] = [
   { value: 'bluray', label: 'BluRay 蓝光', shortLabel: '蓝光', group: '画质与动态范围', defaultWeight: 15 },
   { value: 'bdrip', label: 'BDRip 蓝光压制', shortLabel: 'BDRip', group: '画质与动态范围', defaultWeight: 15 },
   { value: 'pure_webdl', label: '纯正 WEB-DL (非 WEBRip)', shortLabel: '纯正 WEB-DL', group: '画质与动态范围', defaultWeight: 12 },
-  { value: 'webdl', label: 'WEB-DL 流媒体原盘', shortLabel: 'WEB-DL', group: '画质与动态范围', defaultWeight: 10 },
+  { value: 'webdl', label: 'WEB-DL 流媒体', shortLabel: 'WEB-DL', group: '画质与动态范围', defaultWeight: 10 },
   { value: 'hq', label: 'HQ 高码 / 臻彩 / EDR', shortLabel: 'HQ 高码', group: '画质与动态范围', defaultWeight: 20 },
   { value: 'hevc', label: 'HEVC / H.265 编码', shortLabel: 'HEVC', group: '画质与动态范围', defaultWeight: 10 },
   { value: 'av1', label: 'AV1 高效编码', shortLabel: 'AV1', group: '画质与动态范围', defaultWeight: 10 },
@@ -466,22 +466,165 @@ export const L3_FEATURE_PRESETS = L3_FEATURE_CATALOG.map(item => ({
   defaultWeight: item.defaultWeight,
 }))
 
-export const RESOLUTION_OPTIONS = ['2160p', '1080p', '720p', '480p']
-export const SOURCE_OPTIONS = ['Remux', 'BluRay', 'WEB-DL', 'HDTV', 'DVDRip', 'CAM']
+export const RESOLUTION_OPTIONS = ['2160p', '1440p', '1080p', '720p', '480p']
+export const SOURCE_OPTIONS = ['Remux', 'BluRay', 'BDRIP', 'ENCODE', 'WEB-DL', 'HDTV', 'DVD', 'DVDRip', 'CAM']
 export const CODEC_OPTIONS = ['HEVC', 'AVC', 'AV1', 'VP9']
 export const DYNAMIC_OPTIONS = ['DVP8', 'DVP7', 'HDR10+', 'HDR10', 'HLG', 'SDR']
 
+export function normalizeResolutionValue(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  switch (trimmed.toUpperCase()) {
+    case '4K':
+    case '2160P':
+    case '4320P':
+    case '8K':
+    case 'UHD':
+      return '2160p'
+    case '1440P':
+    case '1440I':
+    case '2560X1440':
+      return '1440p'
+    case '1080P':
+    case '1080I':
+    case '2K':
+    case 'FHD':
+      return '1080p'
+    case '720P':
+    case '720I':
+    case 'HD':
+      return '720p'
+    case '540P':
+    case '540I':
+      return '540p'
+    case '480P':
+    case '480I':
+    case '576P':
+    case '576I':
+    case 'SD':
+      return '480p'
+    case '360P':
+    case '360I':
+      return '360p'
+    default:
+      return trimmed
+  }
+}
+
+export function normalizeCodecValue(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  switch (trimmed.toUpperCase()) {
+    case 'H265':
+    case 'H.265':
+    case 'HEVC':
+    case 'X265':
+      return 'HEVC'
+    case 'H264':
+    case 'H.264':
+    case 'AVC':
+    case 'X264':
+      return 'AVC'
+    case 'AV1':
+      return 'AV1'
+    case 'VP9':
+      return 'VP9'
+    default:
+      return trimmed
+  }
+}
+
 export const SOURCE_OPTION_ITEMS: Array<{ value: string; label: string }> = [
   { value: 'BDRIP', label: 'BDRip 蓝光压制' },
+  { value: 'ENCODE', label: '蓝光压制 (ENCODE)' },
   { value: 'Remux', label: 'REMUX' },
   { value: 'BluRay', label: 'BluRay 蓝光' },
   { value: 'PUREWEBDL', label: '纯正 WEB-DL' },
   { value: 'WEB-DL', label: 'WEB-DL / Rip' },
   { value: 'BLU', label: '蓝光原盘 (BLU)' },
   { value: 'HDTV', label: 'HDTV' },
-  { value: 'DVDRip', label: 'DVDRip' },
-  { value: 'CAM', label: 'CAM 枪版' },
+  { value: 'DVD', label: 'DVD 原盘' },
+  { value: 'DVDRip', label: 'DVDRip 压制' },
+  { value: 'HDDVD', label: 'HD DVD' },
+  { value: 'TVRip', label: 'TVRip' },
+  { value: 'HDRip', label: 'HDRip' },
+  { value: 'CAM', label: 'CAM / TS / SCR 枪版' },
 ]
+
+export function normalizeSourceValue(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  const upper = trimmed.toUpperCase()
+  switch (upper) {
+    case 'REMUX':
+      return 'Remux'
+    case 'BLURAY':
+    case 'BLU-RAY':
+      return 'BluRay'
+    case 'BDRIP':
+    case 'BRRIP':
+    case 'BD-RIP':
+    case 'BR-RIP':
+      return 'BDRIP'
+    case 'ENCODE':
+    case 'BDRIP_ENCODE':
+      return 'ENCODE'
+    case 'PUREWEBDL':
+    case 'PURE_WEBDL':
+    case 'PURE-WEBDL':
+      return 'PUREWEBDL'
+    case 'WEB-DL':
+    case 'WEBDL':
+    case 'WEBRIP':
+    case 'WEB-RIP':
+    case 'WEB_RIP':
+    case 'WEB':
+      return 'WEB-DL'
+    case 'BLU':
+    case 'BLURAY_DISC':
+    case '原盘':
+      return 'BLU'
+    case 'HDTV':
+      return 'HDTV'
+    case 'DVD':
+    case 'DVD5':
+    case 'DVD9':
+    case 'VIDEO_TS':
+      return 'DVD'
+    case 'DVDRIP':
+    case 'DVD-RIP':
+    case 'DVD_RIP':
+    case 'VCD':
+    case 'SVCD':
+      return 'DVDRip'
+    case 'HDDVD':
+    case 'HD-DVD':
+      return 'HDDVD'
+    case 'TVRIP':
+    case 'TV-RIP':
+    case 'HDTVRIP':
+    case 'PDTV':
+    case 'DSR':
+    case 'SATRIP':
+    case 'DVBRIP':
+      return 'TVRip'
+    case 'HDRIP':
+    case 'HD-RIP':
+      return 'HDRip'
+    case 'CAM':
+    case 'TS':
+    case 'TC':
+    case 'SCR':
+      return 'CAM'
+    default:
+      return trimmed
+  }
+}
+
+export function formatSourceLabel(raw: string): string {
+  const norm = normalizeSourceValue(raw)
+  return SOURCE_OPTION_ITEMS.find(i => i.value === norm)?.label || raw
+}
 
 export const DYNAMIC_OPTION_ITEMS: Array<{ value: string; label: string }> = [
   { value: 'DVP8', label: '杜比视界 P8' },

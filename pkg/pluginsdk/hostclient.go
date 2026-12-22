@@ -793,6 +793,58 @@ func (c *HostClient) BangumiReference(ctx context.Context, title string) (map[st
 	return out, nil
 }
 
+// GetTMDBTVEpisodes 查询 TMDB TV 逐集公开元数据（需要 metadata:read 权限）。
+// season 为 nil 时返回全剧各季逐集；非 nil 时仅返回指定季（支持 season=0 特别篇）。
+func (c *HostClient) GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int) (*TMDBTVEpisodesResponse, error) {
+	return c.GetTMDBTVEpisodesWithLanguage(ctx, tmdbID, season, "")
+}
+
+// GetTMDBTVEpisodesWithLanguage 查询 TMDB TV 逐集公开元数据并支持可选语言覆盖（需要 metadata:read 权限）。
+func (c *HostClient) GetTMDBTVEpisodesWithLanguage(ctx context.Context, tmdbID int, season *int, language string) (*TMDBTVEpisodesResponse, error) {
+	if tmdbID <= 0 {
+		return nil, errors.New("tmdb_id 必须为正整数")
+	}
+	q := url.Values{}
+	if season != nil {
+		if *season < 0 {
+			return nil, errors.New("season 必须为非负整数")
+		}
+		q.Set("season", strconv.Itoa(*season))
+	}
+	if lang := strings.TrimSpace(language); lang != "" {
+		q.Set("language", lang)
+	}
+	path := fmt.Sprintf("/host/v1/metadata/tmdb/tv/%d/episodes", tmdbID)
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out TMDBTVEpisodesResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Seasons == nil {
+		out.Seasons = []TMDBSeasonEpisodes{}
+	}
+	if out.Episodes == nil {
+		out.Episodes = []TMDBEpisodeItem{}
+	}
+	return &out, nil
+}
+
+// GetDownloadContext 按 download_hash 查询严格脱敏后的只读下载上下文（需要 downloader:read 权限）。
+func (c *HostClient) GetDownloadContext(ctx context.Context, hash string) (*DownloadContextResponse, error) {
+	cleanHash := strings.TrimSpace(hash)
+	if cleanHash == "" {
+		return nil, errors.New("download_hash 不能为空")
+	}
+	path := "/host/v1/download/context?hash=" + url.QueryEscape(cleanHash)
+	var out DownloadContextResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListSites 获取宿主脱敏站点列表（不含 Cookie、UA、Token、代理凭据）。
 func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 	var out struct {

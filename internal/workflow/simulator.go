@@ -1025,7 +1025,7 @@ func (s *Simulator) liveDryRunAction(
 					if it.PubDate != nil {
 						pub = it.PubDate.Format("2006-01-02 15:04:05")
 					}
-					ti := &domain.TorrentInfo{Title: it.Title, Description: it.Description, Enclosure: it.Enclosure, PageURL: it.Link, Size: it.Size, PubDate: pub}
+					ti := &domain.TorrentInfo{Title: it.Title, Description: it.Description, Enclosure: it.Enclosure, PageURL: it.Link, Size: it.Size, PubDate: pub, DownloadVolumeFactor: 1.0}
 					var meta *domain.ParsedMedia
 					if s.Deps.Recognizer != nil {
 						meta, _ = s.Deps.Recognizer.Parse(ctx, ti.Title, ti.Description, nil, false)

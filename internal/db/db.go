@@ -61,9 +61,10 @@ type siteCacheSnapshot struct {
 }
 
 type userCacheSnapshot struct {
-	byID   map[int64]*User
-	byName map[string]*User
-	count  int64
+	byID        map[int64]*User
+	byName      map[string]*User
+	byLowerName map[string]*User
+	count       int64
 }
 
 type configCacheSnapshot struct {

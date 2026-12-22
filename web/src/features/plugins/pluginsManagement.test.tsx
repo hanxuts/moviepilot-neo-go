@@ -746,7 +746,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       expect(await screen.findByText(/插件已熔断/)).toBeInTheDocument()
       expect(screen.getByText('连续崩溃 3 次')).toBeInTheDocument()
       expect(screen.getByText('exit status 2: panic nil pointer')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: /启用插件/ })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /启动进程/ })).toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: /热重载恢复/ }))
       await waitFor(() => {
@@ -757,7 +757,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       expect(openLogSpy).toHaveBeenCalledWith({ scope: 'plugin:DemoPlugin' })
     })
 
-    it('EsmPluginMount Shadow DOM 挂载失败支持原地重新挂载与查看插件日志，Community iframe 展示沙箱微标与骨架屏', async () => {
+    it('EsmPluginMount Shadow DOM 挂载失败支持原地重新挂载与查看插件日志，Community iframe 只显示加载骨架屏', async () => {
       let attempt = 0
       const loader = vi.fn(async () => ({
         mount: (el: HTMLElement) => {
@@ -792,7 +792,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       const { container: c2 } = render(
         <EsmPluginMount pluginId="CommunityDemo" trustLevel="community" assetsVersion="1.0.0" />,
       )
-      expect(screen.getByText('沙箱隔离运行中')).toBeInTheDocument()
+      expect(screen.queryByText('沙箱隔离运行中')).not.toBeInTheDocument()
       expect(screen.getByTestId('community-iframe-skeleton')).toBeInTheDocument()
       const iframe = c2.querySelector('iframe[data-plugin-iframe="CommunityDemo"]') as HTMLIFrameElement
       fireEvent.load(iframe)
@@ -855,7 +855,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       expect(await screen.findByText('dropped-plugin.tar.gz')).toBeInTheDocument()
     })
 
-    it('PluginsPage 启停失败严禁回退 PUT 清空配置，且区分进程运行与业务停用状态', async () => {
+    it('PluginsPage 移除外层套娃开关与冗余提示行，仅以精简状态文案区分已启用与未启用', async () => {
       vi.spyOn(api, 'get').mockResolvedValueOnce([
         {
           id: 'RankSubscribe',
@@ -872,29 +872,22 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
           missing_binaries: [],
         },
       ])
-      const postSpy = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('停止超时'))
-      const putSpy = vi.spyOn(api, 'put').mockResolvedValue({ success: true })
 
       renderWithProviders(<PluginsPage />)
 
-      const statusText = await screen.findByText('已运行 · 未启用')
+      const statusText = await screen.findByText('未启用', { selector: 'span.font-medium' })
       expect(statusText).toBeInTheDocument()
       expect(statusText.parentElement?.className).toContain('whitespace-nowrap')
       expect(statusText.parentElement?.className).toContain('shrink-0')
-      expect(screen.getByText('需进入配置开启启用开关，功能方可生效')).toBeInTheDocument()
+      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
+      expect(screen.queryByText('需进入配置开启启用开关，功能方可生效')).toBeNull()
+      // 外层开关已移除，避免与插件内部总开关套娃
+      expect(screen.queryByRole('switch')).toBeNull()
       const heading = screen.getByRole('heading', { name: '超长插件名称榜单自动订阅助手正式版' })
       expect(heading).toHaveAttribute('title', '超长插件名称榜单自动订阅助手正式版')
-      const toggle = screen.getByRole('switch', { name: /切换 .* 启用状态/ })
-      expect(toggle).toHaveAttribute('aria-checked', 'true')
-
-      fireEvent.click(toggle)
-      await waitFor(() => {
-        expect(postSpy).toHaveBeenCalledWith('plugin/RankSubscribe/stop')
-      })
-      expect(putSpy).not.toHaveBeenCalled()
     })
 
-    it('PluginsPage 清晰区分 running+!enabled 与 running+enabled 两种状态渲染', async () => {
+    it('PluginsPage 清晰区分 running+!enabled（未启用）与 running+enabled（已启用）及对应筛选 Tab', async () => {
       vi.spyOn(api, 'get').mockResolvedValueOnce([
         {
           id: 'SmartRename',
@@ -928,14 +921,20 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
 
       renderWithProviders(<PluginsPage />)
 
-      expect(await screen.findByText('已运行 · 未启用')).toBeInTheDocument()
-      expect(screen.getByText('需进入配置开启启用开关，功能方可生效')).toBeInTheDocument()
-      // 卡片上「运行中」状态文本与 HeaderTab 的「运行中」标签共同存在，精确校验至少存在卡片状态文案
-      expect(screen.getAllByText('运行中').length).toBeGreaterThanOrEqual(2)
-      expect(screen.getAllByText('需进入配置开启启用开关，功能方可生效')).toHaveLength(1)
+      expect(await screen.findByText('智能重命名')).toBeInTheDocument()
+      expect(screen.getByText('自动删种')).toBeInTheDocument()
+      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
+      expect(screen.queryByText('需进入配置开启启用开关，功能方可生效')).toBeNull()
+      expect(screen.getByRole('tab', { name: /已启用.*1/ })).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /未启用.*1/ })).toBeInTheDocument()
+
+      // 切换「已启用」Tab 仅保留内部总开关已开启的插件
+      fireEvent.click(screen.getByRole('tab', { name: /已启用/ }))
+      expect(screen.getByText('自动删种')).toBeInTheDocument()
+      expect(screen.queryByText('智能重命名')).toBeNull()
     })
 
-    it('PluginDetailPage 区分 running+!enabled 与 running+enabled 头部徽章与引导横幅', async () => {
+    it('PluginDetailPage 移除外层开关、重复徽章与冗余横幅，仅以 StatusDot 实时反映插件启用状态', async () => {
       vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
         if (path === 'plugin/SmartRename') {
           return {
@@ -966,10 +965,12 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
         </QueryClientProvider>,
       )
 
-      expect(await screen.findAllByText('已运行 · 未启用')).toHaveLength(2)
+      expect(await screen.findByLabelText('插件状态：未启用')).toBeInTheDocument()
+      expect(screen.queryByRole('switch')).toBeNull()
+      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
       expect(
-        screen.getByText('插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。'),
-      ).toBeInTheDocument()
+        screen.queryByText('插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。'),
+      ).toBeNull()
 
       cleanup()
       vi.restoreAllMocks()
@@ -1003,14 +1004,11 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
         </QueryClientProvider>,
       )
 
-      expect(await screen.findByText('运行中')).toBeInTheDocument()
+      expect(await screen.findByLabelText('插件状态：已启用')).toBeInTheDocument()
       expect(screen.queryByText('已运行 · 未启用')).toBeNull()
-      expect(
-        screen.queryByText('插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。'),
-      ).toBeNull()
     })
 
-    it('Shadow DOM 插件通过 hostBridge 发起 POST/PUT 保存配置后，PluginDetailPage 自动同步徽章与横幅，GET 请求不触发循环刷新', async () => {
+    it('Shadow DOM 插件通过 hostBridge 发起 POST/PUT 保存配置后，PluginDetailPage 自动同步状态点，GET 请求不触发循环刷新', async () => {
       let enabledOnServer = false
       let detailFetchCount = 0
 
@@ -1083,10 +1081,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
         </QueryClientProvider>,
       )
 
-      expect(await screen.findAllByText('已运行 · 未启用')).toHaveLength(2)
-      expect(
-        screen.getByText('插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。'),
-      ).toBeInTheDocument()
+      expect(await screen.findByLabelText('插件状态：未启用')).toBeInTheDocument()
       await waitFor(() => expect(shadowCtx).toBeDefined())
       expect(detailFetchCount).toBe(1)
 
@@ -1095,20 +1090,16 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       await new Promise(resolve => setTimeout(resolve, 80))
       expect(detailFetchCount).toBe(1)
 
-      // 发起 POST 保存配置后，无需刷新页面即同步更新头部徽章与引导横幅
+      // 发起 POST 保存配置后，无需刷新页面即同步更新头部状态点
       await shadowCtx.fetch('config', { method: 'POST', body: JSON.stringify({ enabled: true }) })
 
       await waitFor(() => {
-        expect(screen.getByText('运行中')).toBeInTheDocument()
+        expect(screen.getByLabelText('插件状态：已启用')).toBeInTheDocument()
       })
-      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
-      expect(
-        screen.queryByText('插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。'),
-      ).toBeNull()
       expect(detailFetchCount).toBe(2)
     })
 
-    it('official 插件通过 sdk.api.post 保存配置后，PluginDetailPage 自动同步头部状态徽章与引导横幅', async () => {
+    it('official 插件通过 sdk.api.post 保存配置后，PluginDetailPage 自动同步头部状态点', async () => {
       let enabledOnServer = false
       let detailFetchCount = 0
 
@@ -1188,7 +1179,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
         </QueryClientProvider>,
       )
 
-      expect(await screen.findAllByText('已运行 · 未启用')).toHaveLength(2)
+      expect(await screen.findByLabelText('插件状态：未启用')).toBeInTheDocument()
       const saveBtn = await screen.findByRole('button', { name: '保存官方插件配置' })
       expect(detailFetchCount).toBe(1)
 
@@ -1197,12 +1188,11 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       await new Promise(resolve => setTimeout(resolve, 80))
       expect(detailFetchCount).toBe(1)
 
-      // POST 保存配置后自动切换为「运行中」
+      // POST 保存配置后自动切换为「已启用」
       fireEvent.click(saveBtn)
       await waitFor(() => {
-        expect(screen.getByText('运行中')).toBeInTheDocument()
+        expect(screen.getByLabelText('插件状态：已启用')).toBeInTheDocument()
       })
-      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
       expect(detailFetchCount).toBe(2)
     })
 
@@ -1254,7 +1244,7 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
         </QueryClientProvider>,
       )
 
-      expect(await screen.findAllByText('已运行 · 未启用')).toHaveLength(2)
+      expect(await screen.findByLabelText('插件状态：未启用')).toBeInTheDocument()
       const iframe = container.querySelector('iframe[data-plugin-iframe="CommunitySync"]') as HTMLIFrameElement
       expect(iframe).not.toBeNull()
 
@@ -1297,9 +1287,8 @@ describe('阶段 C4: 权限审批弹窗、插件源抽屉与插件运维菜单',
       )
 
       await waitFor(() => {
-        expect(screen.getByText('运行中')).toBeInTheDocument()
+        expect(screen.getByLabelText('插件状态：已启用')).toBeInTheDocument()
       })
-      expect(screen.queryByText('已运行 · 未启用')).toBeNull()
       expect(detailFetchCount).toBe(2)
     })
 

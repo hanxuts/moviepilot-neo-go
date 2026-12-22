@@ -459,6 +459,11 @@ func ApplyEpisodeRemap(parsed *ParsedMedia, res EpisodeRemapItemResult, targetSe
 	if !ok {
 		return parsed
 	}
+	// 仅当插件实际给出了至少一项合法的季/集/总集数/分片变更时才拷贝并置位 EpisodeRemapped；
+	// 仅 Skip: true 或全字段非法被清洗时严禁误置 EpisodeRemapped。
+	if len(norm.Segments) == 0 && norm.BeginSeason == nil && len(norm.EpisodeList) == 0 && norm.TotalEpisode == nil {
+		return parsed
+	}
 	cp := cloneParsedMediaForRemap(parsed)
 
 	if len(norm.Segments) > 0 {
@@ -524,7 +529,7 @@ func ApplyEpisodeRemap(parsed *ParsedMedia, res EpisodeRemapItemResult, targetSe
 		return cp
 	}
 
-	// 非 Segments 标量/列表模式：仅覆写插件明确给出的合法季或集维度
+	// 非 Segments 标量/列表模式：仅覆写插件明确给出的合法季/集/总集数维度
 	if norm.BeginSeason != nil {
 		cp.BeginSeason = cloneIntPtrVal(norm.BeginSeason)
 		cp.EndSeason = cloneIntPtrVal(norm.EndSeason)

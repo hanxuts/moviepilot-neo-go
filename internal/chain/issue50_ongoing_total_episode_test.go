@@ -670,3 +670,141 @@ func TestIssue50_RebaseAndEncodeNoteManualTotalEpisode(t *testing.T) {
 		t.Fatalf("encodeSubscribeNote should preserve user_note, got %s", encoded)
 	}
 }
+
+// 9. RefreshActiveTVSeasonTotals 在仍有缺集（未集齐）时自动将 TMDB 新增集数（6 -> 12）同步到未锁定订阅，但绝不改动已锁定订阅。
+func TestIssue50_RefreshActiveTVSeasonTotalsExpandsUnfinishedSubAndRespectsLock(t *testing.T) {
+	ctx := context.Background()
+	repo := newRaceSubscribeRepo()
+	metaGW := &issue50DynamicMetaGW{}
+	metaGW.setState(makeTVDetail(900509, map[int][]int{1: {1, 2, 3, 4, 5, 6}}, 1, "Returning Series", true), nil)
+
+	sc := NewSubscribeChain(SubscribeChainDeps{
+		Repo:       repo,
+		MediaChain: NewMediaChain(nil, metaGW),
+	})
+
+	unlockedID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
+		Name:   "Ongoing Show",
+		Year:   "2026",
+		Type:   domain.MediaTypeTV,
+		TMDBID: 900509,
+		Season: 1,
+		State:  SubscribeStateRunning,
+	}, true, false)
+	if err != nil {
+		t.Fatalf("AddSubscribe unlocked failed: %v", err)
+	}
+	lockedID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
+		Name:               "Locked Show",
+		Year:               "2026",
+		Type:               domain.MediaTypeTV,
+		TMDBID:             900509,
+		Season:             2,
+		TotalEpisode:       6,
+		ManualTotalEpisode: true,
+		State:              SubscribeStateRunning,
+	}, true, false)
+	if err != nil {
+		t.Fatalf("AddSubscribe locked failed: %v", err)
+	}
+
+	// 仅入库 1~2 集（此时 LackEpisode=4 > 0，尚未集齐）
+	if err := sc.HandleIngestEvent(ctx, TransferCompleteEventPayload{
+		SubscribeID: unlockedID,
+		TMDBID:      900509,
+		Season:      1,
+		Episodes:    []int{1, 2},
+	}); err != nil {
+		t.Fatalf("ingest 1-2 failed: %v", err)
+	}
+
+	// TMDB 上游补齐为 12 集
+	metaGW.setState(makeTVDetail(900509, map[int][]int{
+		1: {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+		2: {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+	}, 2, "Returning Series", true), nil)
+
+	expanded := sc.RefreshActiveTVSeasonTotals(ctx)
+	if expanded != 1 {
+		t.Fatalf("expected 1 expanded subscribe, got %d", expanded)
+	}
+
+	unlockedSub, _ := repo.GetSubscribe(ctx, unlockedID)
+	if unlockedSub.TotalEpisode != 12 || unlockedSub.LackEpisode != 10 {
+		t.Fatalf("expected unlocked sub expanded to total=12 lack=10, got total=%d lack=%d", unlockedSub.TotalEpisode, unlockedSub.LackEpisode)
+	}
+	lockedSub, _ := repo.GetSubscribe(ctx, lockedID)
+	if lockedSub.TotalEpisode != 6 {
+		t.Fatalf("expected locked sub preserved at total=6, got %d", lockedSub.TotalEpisode)
+	}
+}
+
+// 10. 主动搜索实盘观测到同季第 7 集（TMDB 仍停留在 6 集）时，未锁定订阅自动扩至 7 集并当场选中下载；已锁定订阅不扩集也不下载。
+func TestIssue50_ActiveSearchObservesNewEpisodeAndExpandsUnlockedSub(t *testing.T) {
+	ctx := context.Background()
+	repo := newRaceSubscribeRepo()
+	metaGW := &issue50DynamicMetaGW{}
+	metaGW.setState(makeTVDetail(900510, map[int][]int{1: {1, 2, 3, 4, 5, 6}}, 1, "Returning Series", true), nil)
+	dlGW := &issue50StubDispatcher{}
+
+	sc := NewSubscribeChain(SubscribeChainDeps{
+		Repo:       repo,
+		MediaChain: NewMediaChain(nil, metaGW),
+		Dispatcher: dlGW,
+	})
+
+	unlockedID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
+		Name:   "Frieren Test",
+		Year:   "2026",
+		Type:   domain.MediaTypeTV,
+		TMDBID: 900510,
+		Season: 1,
+		State:  SubscribeStateRunning,
+	}, true, false)
+	if err != nil {
+		t.Fatalf("AddSubscribe unlocked failed: %v", err)
+	}
+	lockedID, err := sc.AddSubscribe(ctx, &SubscribeRecord{
+		Name:               "Frieren Test",
+		Year:               "2026",
+		Type:               domain.MediaTypeTV,
+		TMDBID:             900510,
+		Season:             2,
+		TotalEpisode:       6,
+		ManualTotalEpisode: true,
+		State:              SubscribeStateRunning,
+	}, true, false)
+	if err != nil {
+		t.Fatalf("AddSubscribe locked failed: %v", err)
+	}
+
+	// 主动搜索命中第 7 集，未锁定订阅应自动扩至 7 集并选中下载
+	round1, err := sc.ExecuteSubscribeSearch(ctx, unlockedID, "manual", []indexer.SearchResultItem{
+		makeEpisodeTorrent("Frieren.Test.S01E07.1080p.WEB-DL", 1, 7),
+	})
+	if err != nil {
+		t.Fatalf("ExecuteSubscribeSearch unlocked failed: %v", err)
+	}
+	if round1.SelectedCount != 1 {
+		t.Fatalf("expected unlocked sub to expand and select ep7, got selected=%d skip=%q", round1.SelectedCount, round1.SkipReason)
+	}
+	uAfter, _ := repo.GetSubscribe(ctx, unlockedID)
+	if uAfter.TotalEpisode != 7 {
+		t.Fatalf("expected unlocked TotalEpisode=7 after search observation, got %d", uAfter.TotalEpisode)
+	}
+
+	// 已锁定订阅搜到 S02E07 时绝不自动扩集
+	round2, err := sc.ExecuteSubscribeSearch(ctx, lockedID, "manual", []indexer.SearchResultItem{
+		makeEpisodeTorrent("Frieren.Test.S02E07.1080p.WEB-DL", 2, 7),
+	})
+	if err != nil {
+		t.Fatalf("ExecuteSubscribeSearch locked failed: %v", err)
+	}
+	if round2.SelectedCount != 0 {
+		t.Fatalf("expected locked sub not to select ep7, got selected=%d", round2.SelectedCount)
+	}
+	lAfter, _ := repo.GetSubscribe(ctx, lockedID)
+	if lAfter.TotalEpisode != 6 {
+		t.Fatalf("expected locked TotalEpisode preserved at 6, got %d", lAfter.TotalEpisode)
+	}
+}

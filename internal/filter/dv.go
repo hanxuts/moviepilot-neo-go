@@ -25,45 +25,37 @@ func (d DVProfile) IsDolby() bool {
 
 // 全部原子局部正则（严禁跨串 `.*`，零回溯 O(N) 线性时间，5,000 字符副标题毫秒完成）
 var (
-	reNegZHPrefix = regexp.MustCompile(`(?:并非|並非|不是|不包含|不包括|不含|没有|沒有|未带|未帶|无需|無需|无|無|非)\s*$`)
+	reNegZHPrefix = regexp.MustCompile(`(?i)(?:并非|並非|不是|不包含|不包括|不含|没有|沒有|未收录|未收錄|未附|未带|未帶|未含|无需|無需|禁止|禁|无|無|非|缺|\bno|\bnot|\bnon[- ]?)\s*$`)
 
 	// 精确杜比视界原子正则（含紧贴写法 DVHDR10+、Dolby_Vision 及繁简体中文）
 	reDolbyExact = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(Dolby[\s._\-]*Vision|DOVI|DV)(?:$|[^A-Za-z0-9])|(?:^|[^A-Za-z0-9])(DV)HDR|杜比[视視]界`)
 
 	// 兼容 HDR/HLG 标记（含空格写法 HDR Vivid 与菁彩HDR）
 	reDVHDRCompat = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(HDR10\+|HDR10P(?:lus)?|HDR10|HDR[\s._\-]*Vivid|HDR\+|HDR|HLG)(?:$|[^A-Za-z0-9])|菁彩HDR`)
-	reDVHybrid    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])HYBRID(?:$|[^A-Za-z0-9])`)
-	reDVRemux     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:BD|UHD)?REMUX(?:$|[^A-Za-z0-9])`)
 
 	// 流媒体源：WEB-DL / WEBRip 及 Scene 规范的 WEB + 编码/音轨/动态范围词（防误伤电影名 Madame Web）
 	reDVWebSource = regexp.MustCompile(
 		`(?i)(?:^|[^A-Za-z0-9])WEB-?(?:DL|RIP)(?:$|[^A-Za-z0-9])|` +
-			`(?:^|[^A-Za-z0-9])WEB[\s._\-]+(?:H\.?265|H265|HEVC|x\.?265|x\.?264|H\.?264|AVC|DDP|DD\+|AAC|AC3|DTS|FLAC|DV|DoVi|HDR)(?:$|[^A-Za-z0-9])`,
+			`(?:^|[^A-Za-z0-9])WEB[\s._\-]+(?:H[._\-]?265|H265|HEVC|x[._\-]?265|x[._\-]?264|H[._\-]?264|AVC|DDP|DD\+|AAC|AC3|DTS|FLAC|DV|DoVi|HDR)(?:$|[^A-Za-z0-9])`,
 	)
-	reDVBDEncode = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:x\.?265|BDRip|BRRip|mUHD|Encode)(?:$|[^A-Za-z0-9])`)
-	reDVBluRay   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])Blu-?Ray(?:$|[^A-Za-z0-9])`)
-	reDVHEVC     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:HEVC|H\.?265)(?:$|[^A-Za-z0-9])`)
-	reDVCompFull = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:COMPLETE|FULL)(?:$|[^A-Za-z0-9])`)
-	reDVBDDisc   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:BD66|BD100|BD50|BD25|BDMV|MiniBD)(?:$|[^A-Za-z0-9])`)
-	reDVBDGuard  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Blu-?Ray|BDMV|BD66|BD100)(?:$|[^A-Za-z0-9])`)
 
 	// 显式 Profile / 层级标记（严格绑定 DV/杜比/Profile/dvhe/BL+ 上下文，防止 P5 / Mel Gibson / 双层巴士误伤）
 	reDVExplicitP8 = regexp.MustCompile(
-		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*8(?:\.[014])?|dv(?:he|h1)\.08(?:\.[0-9A-F]{2})?)(?:$|[^A-Za-z0-9])|` +
+		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*8(?:\.[014])?|dv(?:he|h1)[._\-]08(?:[._\-][0-9A-F]{2})?)(?:$|[^A-Za-z0-9])|` +
 			`(?:(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[\s._\-]*Vision)|杜比(?:[视視]界)?)[\s._/\-]*P8(?:\.[014])?(?:$|[^A-Za-z0-9])|` +
 			`(?:^|[^A-Za-z0-9])P8(?:\.[014])?[\s._/\-]*(?:DV|DoVi|杜比)|` +
 			`(?:单层|單層)[\s._/\-]*(?:杜比|DV|DoVi)|` +
 			`(?:杜比(?:[视視]界)?|(?:^|[^A-Za-z0-9])(?:DV|DoVi))[\s._/\-]*(?:单层|單層)`,
 	)
 	reDVExplicitP7 = regexp.MustCompile(
-		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*7(?:\.6)?|dv(?:he|h1)\.07(?:\.[0-9A-F]{2})?|BL\+EL\+RPU)(?:$|[^A-Za-z0-9])|` +
+		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*7(?:\.6)?|dv(?:he|h1)[._\-]07(?:[._\-][0-9A-F]{2})?|BL\+EL\+RPU)(?:$|[^A-Za-z0-9])|` +
 			`(?:(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[\s._\-]*Vision)|杜比(?:[视視]界)?)[\s._/\-]*(?:P7(?:\.6)?|FEL|MEL)(?:$|[^A-Za-z0-9])|` +
 			`(?:^|[^A-Za-z0-9])(?:P7(?:\.6)?|FEL|MEL)[\s._/\-]*(?:DV|DoVi|杜比|BL\+EL)|` +
 			`(?:双层|雙層)[\s._/\-]*(?:杜比|DV|DoVi)|` +
 			`(?:杜比(?:[视視]界)?|(?:^|[^A-Za-z0-9])(?:DV|DoVi))[\s._/\-]*(?:双层|雙層)`,
 	)
 	reDVExplicitP5 = regexp.MustCompile(
-		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*5(?:\.0)?|dv(?:he|h1)\.05(?:\.[0-9A-F]{2})?)(?:$|[^A-Za-z0-9])|` +
+		`(?i)(?:^|[^A-Za-z0-9])(?:Profile[\s._\-]*5(?:\.0)?|dv(?:he|h1)[._\-]05(?:[._\-][0-9A-F]{2})?)(?:$|[^A-Za-z0-9])|` +
 			`(?:(?:^|[^A-Za-z0-9])(?:DV|DoVi|Dolby[\s._\-]*Vision)|杜比(?:[视視]界)?)[\s._/\-]*P5(?:\.0)?(?:$|[^A-Za-z0-9])|` +
 			`(?:^|[^A-Za-z0-9])P5(?:\.0)?[\s._/\-]*(?:DV|DoVi|杜比)`,
 	)
@@ -80,15 +72,14 @@ func ClassifyDVProfile(title, description string, negated domain.NegatedFeatures
 	if !dvPrefilterHit(title) && !dvPrefilterHit(description) {
 		return DVNone
 	}
-	combined := title
-	if description != "" {
-		if title != "" {
-			combined = title + " " + description
-		} else {
-			combined = description
-		}
+	cleanDesc := sanitizeSubtitleForFeatureScan(description)
+	scanText := joinTitleDesc(title, cleanDesc)
+	titleBits, titleExt := scanTokensExt(title)
+	var descBits, descExt uint64
+	if cleanDesc != "" {
+		descBits, descExt = scanTokensExt(cleanDesc)
 	}
-	return classifyDVProfileWithBits(combined, scanCombinedTokens(combined), negated)
+	return classifyDVProfileWithMeta(scanText, titleBits, titleExt, titleBits|descBits, titleExt|descExt, negated)
 }
 
 func classifyDVProfileCombined(combined string, negated domain.NegatedFeatures) DVProfile {
@@ -96,10 +87,11 @@ func classifyDVProfileCombined(combined string, negated domain.NegatedFeatures) 
 	if negated.NoDV || !dvPrefilterHit(combined) {
 		return DVNone
 	}
-	return classifyDVProfileWithBits(combined, scanCombinedTokens(combined), negated)
+	bits, ext := scanTokensExt(combined)
+	return classifyDVProfileWithMeta(combined, bits, ext, bits, ext, negated)
 }
 
-func classifyDVProfileWithBits(combined string, bits uint64, negated domain.NegatedFeatures) DVProfile {
+func classifyDVProfileWithMeta(combined string, titleBits, titleExt, bits, ext uint64, negated domain.NegatedFeatures) DVProfile {
 	if negated.NoDV || (bits&(ftDV|ftDolbyWord|ftHasDolbyZH)) == 0 {
 		return DVNone
 	}
@@ -141,6 +133,7 @@ func classifyDVProfileWithBits(combined string, bits uint64, negated domain.Nega
 
 	// 隐式片源+动态范围推导（直接由单遍扫描位图 O(1) 位运算判别，绝大多数场景零正则调用）
 	hasWeb := (bits&(ftPureWebDL|ftWebRip)) != 0 || ((bits&ftWebWord) != 0 && reDVWebSource.MatchString(combined))
+	hasTitleWeb := (titleBits&(ftPureWebDL|ftWebRip)) != 0 || ((titleBits&ftWebWord) != 0 && reDVWebSource.MatchString(combined))
 	hasHDR := false
 	if !negated.NoHDR {
 		if !hasNegZH {
@@ -154,28 +147,33 @@ func classifyDVProfileWithBits(combined string, bits uint64, negated domain.Nega
 		}
 	}
 	hasHybrid := (bits & ftHybrid) != 0
-	hasRemux := (bits & ftRemux) != 0
-	hasBDEncode := (bits & ftBDEncode) != 0
-	hasBluRay := (bits & ftBluRay) != 0
-	hasHEVC := (bits & ftHEVCOnly) != 0
-	hasCompFull := (bits & ftCompFull) != 0
-	hasBDDisc := (bits & ftBDDisc) != 0
-	hasBDGuard := (bits & ftBDGuard) != 0
+	hasRemux := (titleBits&ftRemux) != 0 || (!negated.NoRemux && (bits&ftRemux) != 0)
+	hasBluRayAV1 := (bits&ftBluRay) != 0 && (bits&ftAV1) != 0 && !isExplicitBDDisc(bits, ext)
+	hasBDEncode := (bits&ftBDEncode) != 0 || hasBluRayAV1
+	hasHDTV := (bits & ftHDTV) != 0
+	hasDVD := (bits&ftDVD) != 0 || (ext&(ftExtDVDDisc|ftExtDVDRip|ftExtHDDVD|ftExtTVRip|ftExtHDRip)) != 0
+	// 与 compiler.go 同源：强原盘介质统一覆盖 BDMV/BD25/BD50/BD66/BD100 与 BluRay+ISO（排除 DVD.ISO 与 MiniBD/BDRip）
+	hasBDDisc := isExplicitBDDisc(bits, ext) && (bits&ftBDRipAll) == 0 && !hasBluRayAV1
+	hasTitleBDGuard := (titleBits&ftBDGuard) != 0 || isExplicitBDDisc(titleBits, titleExt)
+	hasBDGuard := hasTitleBDGuard
+	if !hasTitleWeb {
+		hasBDGuard = hasBDGuard || (bits&ftBDGuard) != 0 || hasBDDisc
+	}
+	isBlurayDisc := isBlurayDiscWithTitle(titleBits, titleExt, bits, ext, negated.NoRemux)
 
 	// DVP8 分支：
 	//   - WEB + HDR 且非 REMUX
 	//   - WEB + HYBRID 且非 REMUX
-	//   - 蓝光重编码（x265/BDRip/BRRip/mUHD/Encode）且非 WEB、非 REMUX
+	//   - 蓝光重编码（x265/x264/BDRip/BRRip/UHDBDRip/UHDBRRip/MiniBD/Hi10P/Ma10p/Ma10/mUHD/Encode/BluRay+AV1）且非 WEB、非 REMUX、非原盘、非 HDTV、非 DVD/HDDVD/TVRip/HDRip
 	isP8 := (hasWeb && hasHDR && !hasRemux) ||
 		(hasWeb && hasHybrid && !hasRemux) ||
-		(hasBDEncode && !hasWeb && !hasRemux)
+		(hasBDEncode && !hasWeb && !hasRemux && !hasBDDisc && !hasHDTV && !hasDVD)
 
 	// DVP7 分支：
 	//   - 非 Hybrid 且非 WEB 的 REMUX
-	//   - 非 Hybrid/非 REMUX/非重编码/非 WEB 的 UHD/BluRay + (HEVC/H265 | COMPLETE/FULL)
-	//   - 非 Hybrid/非 REMUX/非重编码/非 WEB 的 BD66/BD100/BD50/BD25/BDMV/MiniBD 原盘
+	//   - 非 Hybrid / 非 WEB / 非 REMUX 且与 compiler.go 100% 同源的真蓝光原盘判定
 	isP7 := (hasRemux && !hasHybrid && !hasWeb) ||
-		(!hasHybrid && !hasRemux && !hasBDEncode && !hasWeb && ((hasBluRay && (hasHEVC || hasCompFull)) || hasBDDisc))
+		(!hasHybrid && !hasWeb && !hasRemux && isBlurayDisc)
 
 	// DVP5 分支：
 	//   - WEB 且无 HDR、非 Hybrid、非 REMUX、非 BD 原盘守卫
@@ -245,13 +243,14 @@ func dvExplicitP7Hint(s string) bool {
 }
 
 func dvExplicitP5Hint(s string) bool {
-	if containsFold(s, "profile") || containsFold(s, "dvhe.05") || containsFold(s, "dvh1.05") {
+	if containsFold(s, "profile") || containsFold(s, "dvhe.05") || containsFold(s, "dvhe-05") || containsFold(s, "dvhe_05") ||
+		containsFold(s, "dvh1.05") || containsFold(s, "dvh1-05") || containsFold(s, "dvh1_05") {
 		return true
 	}
-	// 排除 DDP5.1 中的 "p5" 误触发，消除 90%+ 流媒体种子的无效正则回溯
 	for i := 0; i+1 < len(s); i++ {
-		if (s[i] == 'p' || s[i] == 'P') && s[i+1] == '5' {
-			if i == 0 || (s[i-1] != 'd' && s[i-1] != 'D') {
+		if (s[i] == 'p' || s[i] == 'P') && s[i+1] == '5' && (i+2 == len(s) || !isASCIIAlphaNumFilter(s[i+2])) {
+			if i == 0 || !isASCIIAlphaNumFilter(s[i-1]) ||
+				(i >= 2 && (s[i-2] == 'd' || s[i-2] == 'D') && (s[i-1] == 'v' || s[i-1] == 'V')) {
 				return true
 			}
 		}
@@ -325,7 +324,10 @@ func hasNegZHTrigger(text string) bool {
 				return true
 			}
 		case 0xE7:
-			if text[i+1] == 0x84 && text[i+2] == 0xA1 {
+			// 無(E784A1) 缺(E7BCBA) 禁(E7A681)
+			if (text[i+1] == 0x84 && text[i+2] == 0xA1) ||
+				(text[i+1] == 0xBC && text[i+2] == 0xBA) ||
+				(text[i+1] == 0xA6 && text[i+2] == 0x81) {
 				return true
 			}
 		case 0xE9:

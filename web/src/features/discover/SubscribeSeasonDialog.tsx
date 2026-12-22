@@ -29,6 +29,11 @@ import {
   fetchCreatedSubscribeForEdit,
   useOpenEditAfterAddSubscribe,
 } from '@/features/subscribe/subscribePreferences'
+import {
+  extractSubscribeApprovalPending,
+  showSubscribeApprovalNotice,
+  type SubscribeApprovalNotice,
+} from '@/features/subscribe/SubscribeApprovalNotice'
 
 export type SeasonSubscribeMode = 'normal' | 'best_version' | 'best_version_full'
 
@@ -431,6 +436,8 @@ export function SubscribeSeasonDialog({
       let added = 0
       let updated = 0
       let removed = 0
+      const pendingApprovalSeasons: number[] = []
+      let pendingApprovalMeta: SubscribeApprovalNotice | null = null
       let firstCreated: { id: number; fallback: Omit<SubscribeItem, 'id'> } | null = null
 
       for (const sn of visibleNums) {
@@ -460,10 +467,23 @@ export function SubscribeSeasonDialog({
             vote: media.vote_average,
             description: stripHtmlToPlainText(seasonMeta?.overview || media.overview) || undefined,
           }
-          const res = await api.post<{ success?: boolean; message?: string; data?: { id?: number } }>(
+          const res = await api.post<{ success?: boolean; message?: string; data?: Record<string, unknown> }>(
             'subscribe/',
             payload,
           )
+          const pendingApproval = extractSubscribeApprovalPending(res, {
+            title: payload.name,
+            year: payload.year,
+            mediaType: '电视剧',
+            season: sn,
+          })
+          if (pendingApproval) {
+            pendingApprovalSeasons.push(sn)
+            if (!pendingApprovalMeta) {
+              pendingApprovalMeta = pendingApproval
+            }
+            continue
+          }
           assertApiSuccess(res, `第 ${sn} 季订阅失败`)
           const createdId = extractCreatedSubscribeId(res)
           if (createdId && !firstCreated) {
@@ -491,9 +511,15 @@ export function SubscribeSeasonDialog({
         }
       }
 
-      if (added + updated + removed === 0) {
+      if (pendingApprovalMeta && pendingApprovalSeasons.length > 0) {
+        showSubscribeApprovalNotice({
+          ...pendingApprovalMeta,
+          seasons: pendingApprovalSeasons,
+        })
+      }
+      if (added + updated + removed === 0 && pendingApprovalSeasons.length === 0) {
         toast.info('订阅选择未发生变化')
-      } else {
+      } else if (added + updated + removed > 0) {
         const parts: string[] = []
         if (added > 0) parts.push(`新增 ${added} 季`)
         if (updated > 0) parts.push(`更新 ${updated} 季`)

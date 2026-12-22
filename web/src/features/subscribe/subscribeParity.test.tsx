@@ -1,5 +1,5 @@
 import React from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -13,6 +13,7 @@ import { SubscribeFormDialog } from './SubscribeFormDialog'
 import { SubscribeVersionsDialog } from './SubscribeVersionsDialog'
 import { SubscribeFilesDialog } from './SubscribeFilesDialog'
 import { SubscribeDecisionDialog } from './SubscribeDecisionDialog'
+import { useAuthStore } from '@/stores/authStore'
 
 function renderWithProviders(ui: React.ReactElement) {
   const qc = new QueryClient({
@@ -28,9 +29,18 @@ function renderWithProviders(ui: React.ReactElement) {
   )
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    token: 'tok-parity-admin',
+    hydrated: true,
+    user: { id: 1, name: 'admin', is_active: true, is_superuser: true },
+  })
+})
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  useAuthStore.setState({ token: null, user: null, hydrated: false })
 })
 
 describe('老 Neo 订阅卡片点击行为 & 编辑弹窗布局对标回归测试', () => {

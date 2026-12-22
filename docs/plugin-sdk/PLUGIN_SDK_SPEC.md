@@ -236,11 +236,147 @@ ui:
 | `POST /_internal/hook/subscribe` | 可选。同步订阅拦截（800ms 硬超时熔断放行） |
 | `POST /_internal/hook/tmdb-metadata` | 可选。TMDB 原始 JSON 改写，单插件最多 30s，异常保留上游数据 |
 | `POST /_internal/hook/media-correction` | 可选。搜索、订阅与整理资源季集范围修正，单插件最多 30s |
+| `POST /_internal/hook/transfer-rename` | 可选。同步链式整理重命名 Hook（800ms 硬超时熔断跳过，对应 `hooks: [transfer.rename]` 与能力标识 `hook.transfer_rename.v1`） |
+| `POST /_internal/hook/episode-remap` | 可选。同步批量季集映射修正 Hook（单批 `max(HookTimeout, 2s)` 超时熔断跳过，详见 4.1 节） |
 | `POST /action/workflow/{action_id}` | 声明 `workflow_actions` 时必需（可通过 `workflow_actions[].action` 覆盖路径）。在插件 `HandleAction` 中处理，接收 `{"action_id":"...","params":{...},"context":{...}}`，返回 JSON 对象 |
 | `POST /action/mcp/{tool_name}` | 声明 `mcp_tools` 时必需（可通过 `mcp_tools[].action` 覆盖路径）。在插件 `HandleAction` 中处理，接收 MCP 工具 `arguments` JSON 并透传 `X-MP-Actor`/`X-MP-Role`，返回结构化 JSON 结果 |
 | `POST /action/{export_action}` | 声明 `exports` 时必需。跨插件 RPC 入口（经 `HandleAction` 路由），请求头含 `X-MP-Caller-Plugin` 与 `X-MP-Call-Depth` |
 | `ANY /action/{path...}` | 兼容传统 JSON Action 路由（由 `/api/v1/plugin/{id}/action/{path...}` 转发） |
 | `ANY /_proxy/{rest...}` | `http_proxy.enabled: true` 时的透明流式反代入口（支持 `multipart/form-data`、Range、文件下载等） |
+
+### 4.1 同步 Hook 契约：`episode.remap`（`POST /_internal/hook/episode-remap`）
+
+`episode.remap` 用于在搜索、RSS、订阅与整理链路中，由外挂插件对剧集/番剧的季号与集号进行批量同步修正（如将连续放送番剧的绝对集号重映射到目标季集，或拆分跨季合集包）。
+
+> **声明方式与权限模型**：
+> - 插件仅需在 `manifest.yaml` 的 `hooks` 中声明 `episode.remap`（沿用现有 `manifest.hooks` 机制，**无需且不存在**额外 `hook:episode.remap` 权限项）；若插件内部需要调用宿主元数据或下载上下文能力桥，再按最小权限原则单独声明对应只读权限（如 `metadata:read`、`downloader:read`）。
+> - 宿主通过 `InitRequest.host_features` 与 `GET /host/v1/capabilities` 宣告能力标识 `hook.episode_remap.v1`（Go SDK 常量 `pluginsdk.HostFeatureEpisodeRemapHook`）。
+> - 若同期使用 `transfer.rename`（`POST /_internal/hook/transfer-rename`，能力标识 `hook.transfer_rename.v1`），两者同样遵循 `manifest.hooks` 声明、按 `manifest.order` 升序链式执行与超时熔断跳过原则。
+
+#### 批量请求体：`EpisodeRemapRequest`
+
+```json
+{
+  "scene": "transfer",
+  "items": [
+    {
+      "index": 0,
+      "title": "Sample.Anime.S01E13.1080p.WEB-DL.mkv",
+      "subtitle": "第13话",
+      "path": "/downloads/Sample.Anime.S01E13.1080p.WEB-DL.mkv",
+      "media_type": "电视剧",
+      "tmdb_id": 12345,
+      "tvdb_id": 67890,
+      "imdb_id": "tt1234567",
+      "douban_id": "34567890",
+      "bangumi_id": "400001",
+      "media_title": "示例番剧",
+      "year": "2025",
+      "subscribe_id": 42,
+      "target_season": 2,
+      "episode_group": "",
+      "publish_time": "2025-04-06T12:00:00Z",
+      "begin_season": 1,
+      "end_season": 1,
+      "season_list": [1],
+      "begin_episode": 13,
+      "end_episode": 13,
+      "episode_list": [13],
+      "total_episode": 1
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `scene` | `string` | 触发场景枚举（空值时宿主默认按 `"search"` 处理）：<br>- `"search"`：主动搜索候选解析阶段<br>- `"rss"`：RSS 定时刷新候选解析阶段<br>- `"subscribe"`：订阅搜索、订阅匹配与追更阶段<br>- `"transfer"`：自动整理、手动整理、整理预览、目录监控整理、工作流整理与 MCP 整理阶段<br>- `"recognize"`：独立识别阶段（协议保留枚举） |
+| `items` | `EpisodeRemapItem[]` | 待修正候选/文件列表（宿主单批最多发送 `200` 条，超量自动分片串行请求） |
+| `items[].index` | `int` | 批次内条目的唯一索引，响应体必须原样回传用于精确回写 |
+| `items[].title` | `string` | 原始种子标题或待整理文件名 |
+| `items[].subtitle` | `string` | 可选，种子副标题或上下文提示 |
+| `items[].path` | `string` | 可选，整理场景下的待整理源路径 |
+| `items[].media_type` | `string` | 可选，规范媒体类型（如 `电视剧` / `电影`） |
+| `items[].tmdb_id` / `tvdb_id` | `int` | 可选，已识别的 TMDB / TVDB 数值 ID |
+| `items[].imdb_id` / `douban_id` / `bangumi_id` | `string` | 可选，已识别的 IMDb / 豆瓣 / Bangumi 标识 |
+| `items[].media_title` / `year` | `string` | 可选，已识别标准作品名与首播年份 |
+| `items[].subscribe_id` | `int64` | 可选，关联订阅 ID |
+| `items[].target_season` | `*int` | 可选，当前订阅或整理请求的目标季号（支持 `0` 表示特别篇） |
+| `items[].episode_group` | `string` | 可选，关联剧集组 ID |
+| `items[].publish_time` | `string` | 可选，种子或候选发布时间 |
+| `items[].begin_season` / `end_season` / `season_list` | `*int` / `int[]` | 可选，宿主当前已解析的起始季、结束季与季列表 |
+| `items[].begin_episode` / `end_episode` / `episode_list` | `*int` / `int[]` | 可选，宿主当前已解析的起始集、结束集与集列表 |
+| `items[].total_episode` | `int` | 可选，宿主当前统计的总集数 |
+
+#### 批量响应体：`EpisodeRemapResponse`
+
+```json
+{
+  "results": [
+    {
+      "index": 0,
+      "updated": true,
+      "source": "MyEpisodeRemapPlugin",
+      "begin_season": 2,
+      "end_season": 2,
+      "season_list": [2],
+      "begin_episode": 1,
+      "end_episode": 1,
+      "episode_list": [1],
+      "total_episode": 1,
+      "segments": [
+        { "season": 2, "episodes": [1] }
+      ],
+      "skip": false
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `results` | `EpisodeRemapResult[]` | 仅需返回实际修正的条目；未修正条目可省略或设置 `updated: false` |
+| `results[].index` | `int` | 对应请求中的 `items[].index`；未命中或 `updated: false` 时宿主自动忽略 |
+| `results[].updated` | `bool` | 是否应用本次修正 |
+| `results[].source` | `string` | 可选，修正来源标识（留空时宿主自动补填为插件 `manifest.id`） |
+| `results[].begin_season` / `end_season` / `season_list` | `*int` / `int[]` | 修正后的季号范围或季列表（宿主自动双向互推归一化） |
+| `results[].begin_episode` / `end_episode` / `episode_list` | `*int` / `int[]` | 修正后的集号范围或集列表（宿主自动双向互推归一化） |
+| `results[].total_episode` | `*int` | 可选，修正后的总集数（未显式提供时按归一化 `episode_list` 或 `segments` 总集数自动推导） |
+| `results[].segments` | `EpisodeRemapSegment[]` | 可选，跨季结构化片段（每项 `{season, episodes[]}`，如 S01E01-E24 拆分为 S01E01-E12 与 S02E01-E12）；存在有效 `segments` 时优先级高于标量字段，若存在 `target_season` 且命中某片段则收敛到目标季，同时保留完整跨季映射表 |
+| `results[].skip` | `bool` | 可选，为 `true` 时表示跳过该候选（如订阅/搜索链路主动排除不匹配的错季候选） |
+
+#### 宿主执行语义、超时熔断、链式叠加与防二次偏移规则
+
+1. **零开销快路径**：无运行中声明 `episode.remap` 的插件时，宿主 O(1) 直接返回空结果，不发起任何 UDS I/O。
+2. **分片与超时预算**：宿主按单批上限 `200` 条自动分片调用，单批超时预算为 `max(HookTimeout, 2s)`（宿主默认 `HookTimeout = 800ms`，故默认单批硬超时 `2s`），并始终尊重上游 `ctx` 截止时间。
+3. **失败静默回退**：单插件超时、UDS 通信失败、返回非 `2xx`、`404`/`405` 或解析异常时，宿主仅写入 `WARN` 日志并立即熔断跳过该插件（保留上游已完成修正），绝不阻塞搜索/RSS/订阅/整理主流程；Go SDK `pluginsdk.EpisodeRemapPlugin` 返回 `err != nil` 时同样静默返回空 `EpisodeRemapResponse{}`。
+4. **数值护栏与归一化（`NormalizeEpisodeRemapResult`）**：季号与集号允许 `0`（S00/E00 特别篇），硬上限 `5000`；负数或越界数值自动清洗丢弃，所有字段均无有效变更时回退为 `updated: false`。
+5. **多插件链式执行与部分字段叠加（`MergeEpisodeRemapResult`）**：
+   - 多插件按 `manifest.order` 升序、同序按 `manifest.id` 字典序稳定串行执行；
+   - 上游插件产生有效修正后，宿主立即将最新季集回写到当前批输入上下文并透传给下游插件；
+   - 若下游插件仅修正集维度（或仅修正季维度），宿主通过 `MergeEpisodeRemapResult` 自动继承上游已修正的另一维度，防止下游部分修正覆盖丢失上游成果；若下游返回 `skip: true` 或非空 `segments`，则以下游决策为准并保留非空 `source`。
+6. **防 `EpisodeOffset` 二次偏移**：经 `episode.remap` 插件修正的候选/文件会被标记 `EpisodeRemapped = true`；在订阅匹配与自动整理链路中，已修正的条目会自动跳过订阅配置的 `EpisodeOffset` 偏移公式，避免插件修正后再被二次偏移导致集号错位。
+
+Go SDK 服务端接入示例：
+
+```go
+func (p *MyPlugin) OnEpisodeRemap(ctx context.Context, req pluginsdk.EpisodeRemapRequest) (pluginsdk.EpisodeRemapResponse, error) {
+	var results []pluginsdk.EpisodeRemapResult
+	for _, item := range req.Items {
+		if item.TMDBID == 12345 && item.BeginEpisode != nil && *item.BeginEpisode > 12 {
+			s := 2
+			e := *item.BeginEpisode - 12
+			results = append(results, pluginsdk.EpisodeRemapResult{
+				Index:        item.Index,
+				Updated:      true,
+				BeginSeason:  &s,
+				BeginEpisode: &e,
+			})
+		}
+	}
+	return pluginsdk.EpisodeRemapResponse{Results: results}, nil
+}
+```
 
 ---
 
@@ -252,7 +388,7 @@ ui:
 
 | 端点 | Go SDK 方法 | 所需权限 | 说明 |
 |---|---|---|---|
-| `GET /host/v1/capabilities` | `HostClient.GetHostCapabilities` / `HasHostFeature` | 无（仅需合法 `X-Plugin-Token`） | 返回当前宿主 `core_version`、`api_version`、已装配的 `features` 特性标识清单（如 `site.fetch.api.v1`、`subscribe.skip_notify.v1`、`library.lite.v1`、`ui.esm_css.v1`）以及本插件当前已获授权的 `granted_permissions`。宿主同时会在 `POST /_internal/init` 的 `InitRequest.host_features` 中预先下发同一清单。对不支持该端点的老版本宿主，`GetHostCapabilities` 返回包装 `ErrUnsupportedCapability` 的错误，`HasHostFeature` 自动降级返回 `false`，使插件可在不抬高 `min_core_version` 的前提下优雅降级可选能力。 |
+| `GET /host/v1/capabilities` | `HostClient.GetHostCapabilities` / `HasHostFeature` | 无（仅需合法 `X-Plugin-Token`） | 返回当前宿主 `core_version`、`api_version`、已装配的 `features` 特性标识清单（如 `hook.episode_remap.v1`、`hook.transfer_rename.v1`、`metadata.tmdb_episodes.v1`、`download.context.v1`、`site.fetch.api.v1`、`subscribe.skip_notify.v1`、`library.lite.v1`、`ui.esm_css.v1`）以及本插件当前已获授权的 `granted_permissions`。宿主同时会在 `POST /_internal/init` 的 `InitRequest.host_features` 中预先下发同一清单。对不支持该端点的老版本宿主，`GetHostCapabilities` 返回包装 `ErrUnsupportedCapability` 的错误，`HasHostFeature` 自动降级返回 `false`，使插件可在不抬高 `min_core_version` 的前提下优雅降级可选能力。 |
 
 ### 5.1 存储、KV 与配置
 
@@ -279,6 +415,7 @@ ui:
 |---|---|---|
 | `POST /host/v1/media/recognize` | `media:recognize` | 调用宿主 NeoLex v2 识别文件名/路径/标题，返回结构化解析结果与匹配媒体信息 |
 | `GET /host/v1/metadata/tmdb/{type}/{id}` | `metadata:read` | `type` 取 `movie` 或 `tv`，复用宿主 TMDB 缓存与代理，不返回 TMDB API Key |
+| `GET /host/v1/metadata/tmdb/tv/{id}/episodes` | `metadata:read` | 逐集 TMDB TV 只读查询（能力标识 `metadata.tmdb_episodes.v1`）。支持可选 `?season=<n>`（非负整数，支持 `season=0` 特别篇；省略时返回全剧各季，最多 50 季、并发上限 4 且单季错误隔离记入 `partial_errors`）与可选 `?language=<lang>`。复用宿主 TMDB 缓存与代理，返回脱敏公开元数据（`tmdb_id`、`name`、`original_name`、`season`、`total_seasons`、`truncated`、`seasons[]`、`episodes[]` 含 `id`/`season_number`/`episode_number`/`name`/`air_date`/`overview`/`runtime`/`still_path`/`vote_average`），严禁暴露 TMDB API Key 或上游代理凭据。错误码：`400`（非法 `id`/`season`）、`403`（未授权 `metadata:read`）、`404`（不存在）、`503`（元数据网关不可用）。 |
 | `GET /host/v1/transfer/history?since_id=0&limit=50` | `transfer:read` | 按单调递增 `id > since_id` 游标分页查询整理历史（含 `id`、`src`、`dest`、`dest_storage`、`date`、`download_hash`、`tmdbid`、`title`、`seasons`、`episodes`、`status`），供事件漏收补偿 |
 | `GET /host/v1/transfer/safety-index` | `transfer:read` | 分页获取已成功整理的本地安全记录 |
 | `GET /host/v1/sites` | `site:read` | 返回脱敏站点列表（`id`、`name`、`domain`、`is_active`），**严禁包含 Cookie、UA、Token、代理** |
@@ -292,6 +429,7 @@ ui:
 | 端点 | 所需权限 | 说明 |
 |---|---|---|
 | `GET /host/v1/downloaders` | `downloader:read` | 下载器任务与空间快照 |
+| `GET /host/v1/download/context?hash=<download_hash>` | `downloader:read` | 按 `hash` 精确查询单条脱敏下载上下文（能力标识 `download.context.v1`，禁止无 `hash` 全表导出）。`hash` 必填且限 `1~128` 位 `[A-Za-z0-9_-]`，复用宿主 `downloadhistory`（兼容 SQLite 与 PostgreSQL 17）。仅白名单返回 `download_hash`、`title`、`year`、`type`、`tmdbid`、`seasons`、`episodes`、`torrent_name`、`torrent_description`、`date`、`created_at`、`media_category`；自动对标题/描述中夹带的 `passkey=`/`authkey=`/`token=`/`sign=`/`cookie=` 等凭据与私有下载链接做掩码脱敏；**严禁返回**宿主机本地路径（`path`/`src`/`dest`）、下载器名称/地址/密码、私有站点域名/URL、种子下载链接及任何凭据明文。错误码：`400`（缺失或非法 `hash`）、`403`（未授权 `downloader:read`）、`404`（查无记录）、`503`（下载上下文网关未配置） |
 | `POST /host/v1/downloaders/delete` | `downloader:write` | 删除指定种子 |
 | `GET /host/v1/subscribes` | `subscribe:read` | 查询活跃订阅 |
 | `POST /host/v1/subscribes/{exists\|add\|history\|delete}` | `subscribe:read` / `subscribe:write` | 订阅查重、提交、归档与清理 |
@@ -299,6 +437,84 @@ ui:
 | `POST /host/v1/notify/{send\|edit\|tg-approvers}` | `notify:send` | 发送/编辑通知与校验 TG 审批人 |
 | `POST /host/v1/events/emit` | `event:emit` | 向宿主 EventBus 广播事件 |
 | `POST /host/v1/plugins/{target}/call/{action}` | `plugin:call:<target>` | 跨插件 RPC；校验被调方 `exports` 白名单；宿主注入 `X-MP-Caller-Plugin`；调用深度上限 `4`；单次超时 `30s` |
+
+#### 5.4.1 Go SDK 只读上下文调用示例（TMDB 逐集与脱敏下载上下文）
+
+```go
+// 1. 查询 TMDB TV 逐集（需 manifest.permissions 声明并获授权 metadata:read）
+season := 1
+epResp, err := host.GetTMDBTVEpisodes(ctx, 12345, &season) // 传入 nil 获取全剧各季逐集
+if err == nil {
+	for _, ep := range epResp.Episodes {
+		_ = fmt.Sprintf("S%02dE%02d %s (%s)", ep.SeasonNumber, ep.EpisodeNumber, ep.Name, ep.AirDate)
+	}
+}
+
+// 2. 按 download_hash 查询脱敏下载上下文（需 manifest.permissions 声明并获授权 downloader:read）
+dlCtx, err := host.GetDownloadContext(ctx, "0123456789abcdef0123456789abcdef01234567")
+if err == nil {
+	_ = fmt.Sprintf("%s | %s (%s)", dlCtx.TorrentName, dlCtx.TorrentDescription, dlCtx.Date)
+}
+```
+
+`GET /host/v1/metadata/tmdb/tv/{id}/episodes` 响应示例：
+
+```json
+{
+  "tmdb_id": 12345,
+  "name": "示例番剧",
+  "original_name": "Sample Anime",
+  "total_seasons": 2,
+  "seasons": [
+    {
+      "season_number": 1,
+      "name": "第 1 季",
+      "air_date": "2025-01-05",
+      "episode_count": 12,
+      "episodes": [
+        {
+          "id": 9001,
+          "season_number": 1,
+          "episode_number": 1,
+          "name": "第 1 话",
+          "air_date": "2025-01-05",
+          "overview": "首播简介",
+          "runtime": 24
+        }
+      ]
+    }
+  ],
+  "episodes": [
+    {
+      "id": 9001,
+      "season_number": 1,
+      "episode_number": 1,
+      "name": "第 1 话",
+      "air_date": "2025-01-05",
+      "overview": "首播简介",
+      "runtime": 24
+    }
+  ]
+}
+```
+
+`GET /host/v1/download/context?hash=...` 响应示例：
+
+```json
+{
+  "download_hash": "0123456789abcdef0123456789abcdef01234567",
+  "title": "示例番剧",
+  "year": "2025",
+  "type": "电视剧",
+  "tmdbid": 12345,
+  "seasons": "S01",
+  "episodes": "E13",
+  "torrent_name": "[SubGroup] Sample Anime - 13 [1080p].mkv",
+  "torrent_description": "第13话 简繁日内封字幕",
+  "date": "2025-04-06 20:00:00",
+  "created_at": "2025-04-06 20:00:00"
+}
+```
 
 ### 5.5 轻量只读媒体库聚合、文件目标与沙箱安全封面
 
@@ -420,6 +636,7 @@ export interface PluginMountContext {
 - **官方 Bridge 客户端 SDK 与设计令牌自动同步**：宿主在 `/api/v1/plugin/bridge.js` 提供零构建依赖的客户端脚本（同源源码与 TS 类型定义见 `docs/plugin-sdk/bridge.js` 与 `docs/plugin-sdk/bridge.d.ts`）。引入后会自动发送 `ready`、挂载 `ResizeObserver` 持续上报 `resize`（消除加载超时遮罩），并暴露 `window.mpPluginBridge`（`fetch` / `signUrl` / `toast` / `navigate` / `getTheme` / `getTokens` / `openLogModal` / `onThemeChange`）。
   - 宿主在握手初始化与每次明暗主题/强调色切换时，会自动通过 `postMessage` 将主站 `web/src/design-system/tokens.css` 当前生效的全部 CSS 自定义属性（`--bg-*`、`--fg-*`、`--border-*`、`--accent-*`、`--status-*`、`--tone-*` 等）推送至沙箱 iframe。
   - 客户端 `bridge.js` 对变量名（仅限 `--[a-z0-9-]+`）与样式值执行严格白名单校验后，直接通过 `document.documentElement.style.setProperty(...)` 写入根节点并同步更新 `document.documentElement.dataset.theme` 与 `document.documentElement.style.colorScheme`（严禁注入 `<style>` HTML 或放宽 `sandbox`），社区插件**零改动**即可直接使用 `var(--bg-surface)`、`var(--fg-primary)`、`var(--border-hairline)` 等主站语义令牌；Canvas/图表类插件亦可调用 `bridge.getTokens()` 同步获取当前生效令牌的浅拷贝。
+  - **面板可用高度**：宿主通过同一通道下发 `--mp-panel-available-height`（像素值），表示从 iframe 顶部到页面内容区底部的剩余高度，随窗口和布局变化更新。需要铺满内容区的插件可在内容根节点使用 `min-block-size: var(--mp-panel-available-height, 0px)`，允许详情按内容继续展开。若需从长详情缩回列表，使用 `ResizeObserver` 观察内容根节点并通过 `bridge.reportHeight` 上报实测高度，避免把 iframe 自身高度作为内容下限。
   - **兼容旧版宿主建议**：若插件需向下兼容尚未下发 `tokens` 或未暴露 `getTheme` / `getTokens` 的旧版宿主，建议对方法做特性探测（`typeof bridge?.getTheme === 'function'`、`typeof bridge?.getTokens === 'function'`）并为异步调用附加 `.catch(...)` 兜底，同时在插件 CSS 中保留基础回退色值（如 `color: var(--fg-primary, #181a22)`）。
 - **`postMessage` 协议**（双向 `mp-plugin-bridge` v1 通道）：
   - iframe -> 宿主请求：`{ channel: 'mp-plugin-bridge', version: 1, type: 'request', id, method: 'fetch' | 'signUrl' | 'toast' | 'navigate' | 'getTheme' | 'getTokens' | 'openLogModal', payload }`

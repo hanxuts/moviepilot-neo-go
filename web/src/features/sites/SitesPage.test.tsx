@@ -26,6 +26,7 @@ import { api } from '@/lib/api/client'
 import { useAuthStore } from '@/stores/authStore'
 import type { SiteItem } from '@/lib/api/types'
 import { SiteCard } from './SiteCard'
+import { SiteEditDialog } from './SiteEditDialog'
 import { SiteTableView } from './SiteTableView'
 import { SiteResourceDialog } from './SiteResourceDialog'
 import SitesPage from './SitesPage'
@@ -453,5 +454,241 @@ describe('Batch UI 3：SitesPage 单屏唯一主按钮、空态内联按钮与 S
     const hostLink = screen.getByRole('link', { name: SAFE_SITE.domain })
     expect(hostLink.className).toContain('mp-touch-target')
     expect(hostLink.className).toContain('min-h-[24px]')
+  })
+})
+
+describe('Issue #239：站点列表轻量优先级微标与快捷调序可发现性', () => {
+  const TEST_SITE_A: SiteItem = {
+    id: 201,
+    name: 'TestSiteA',
+    domain: 'a.example.com',
+    url: 'https://a.example.com',
+    pri: 1,
+    is_active: true,
+  }
+  const TEST_SITE_B: SiteItem = {
+    id: 202,
+    name: 'TestSiteB',
+    domain: 'b.example.com',
+    url: 'https://b.example.com',
+    pri: 2,
+    is_active: true,
+  }
+  const TEST_SITE_C: SiteItem = {
+    id: 203,
+    name: 'TestSiteC',
+    domain: 'c.example.com',
+    url: 'https://c.example.com',
+    pri: 3,
+    is_active: true,
+  }
+
+  function mockOrderedSites(initial: SiteItem[]) {
+    let current = initial
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === 'site/') return current
+      if (path === 'site/statistic') return []
+      if (path === 'site/userdata/latest') return []
+      if (path.startsWith('site/icon/')) return { icon: '' }
+      return []
+    })
+    vi.mocked(api.post).mockImplementation(async (path: string, body?: unknown) => {
+      if (path === 'site/priorities' && Array.isArray(body)) {
+        const priMap = new Map<number, number>(
+          body.map((item: { id: number; pri: number }) => [item.id, item.pri]),
+        )
+        current = current.map(s => ({ ...s, pri: priMap.get(s.id) ?? s.pri }))
+        return { success: true }
+      }
+      return { success: true }
+    })
+  }
+
+  it('站点列表按 pri 升序渲染，且默认卡片视图即展示 tabular-nums 轻量优先级微标', async () => {
+    // 故意乱序返回，验证渲染按 pri 升序排列
+    mockOrderedSites([TEST_SITE_C, TEST_SITE_A, TEST_SITE_B])
+
+    const qc = createQueryClient()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/sites']}>
+          <SitesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('TestSiteA')).toBeInTheDocument()
+      expect(screen.getByText('TestSiteB')).toBeInTheDocument()
+      expect(screen.getByText('TestSiteC')).toBeInTheDocument()
+    })
+
+    const articles = Array.from(container.querySelectorAll('article'))
+    expect(articles).toHaveLength(3)
+    expect(articles[0]).toHaveTextContent('TestSiteA')
+    expect(articles[0]).toHaveTextContent('#1')
+    expect(articles[1]).toHaveTextContent('TestSiteB')
+    expect(articles[1]).toHaveTextContent('#2')
+    expect(articles[2]).toHaveTextContent('TestSiteC')
+    expect(articles[2]).toHaveTextContent('#3')
+
+    const badge1 = screen.getByLabelText('优先级 1')
+    expect(badge1).toHaveTextContent('#1')
+    expect(badge1.className).toContain('tabular-nums')
+    expect(badge1.getAttribute('title')).toContain('数值越小越优先')
+  })
+
+  it('快捷上移/下移与拖拽重排后，优先级微标实时同步更新并提交 POST site/priorities', async () => {
+    mockOrderedSites([TEST_SITE_A, TEST_SITE_B, TEST_SITE_C])
+
+    const qc = createQueryClient()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/sites']}>
+          <SitesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('TestSiteA')).toBeInTheDocument()
+    })
+
+    // 进入调序模式
+    const sortBtn = screen.getByRole('button', { name: '调整优先级' })
+    fireEvent.click(sortBtn)
+
+    expect(screen.getByText(/拖动卡片或使用上移\/下移按钮可调整优先级/)).toBeInTheDocument()
+    expect(screen.getByLabelText('将 TestSiteA 优先级前移')).toBeDisabled()
+    expect(screen.getByLabelText('将 TestSiteC 优先级后移')).toBeDisabled()
+
+    // 点击 TestSiteB 前移 -> B 变为 #1，A 变为 #2，C 保持 #3
+    fireEvent.click(screen.getByLabelText('将 TestSiteB 优先级前移'))
+
+    await waitFor(() => {
+      expect(vi.mocked(api.post)).toHaveBeenCalledWith('site/priorities', [
+        { id: TEST_SITE_B.id, pri: 1 },
+        { id: TEST_SITE_A.id, pri: 2 },
+        { id: TEST_SITE_C.id, pri: 3 },
+      ])
+    })
+
+    await waitFor(() => {
+      const articles = Array.from(container.querySelectorAll('article'))
+      expect(articles[0]).toHaveTextContent('TestSiteB')
+      expect(articles[0]).toHaveTextContent('#1')
+      expect(articles[1]).toHaveTextContent('TestSiteA')
+      expect(articles[1]).toHaveTextContent('#2')
+      expect(articles[2]).toHaveTextContent('TestSiteC')
+      expect(articles[2]).toHaveTextContent('#3')
+    })
+
+    // 拖拽 TestSiteC 到第一项（TestSiteB）位置 -> C 变为 #1，B 变为 #2，A 变为 #3
+    const draggables = Array.from(container.querySelectorAll<HTMLElement>('[draggable="true"]'))
+    expect(draggables).toHaveLength(3)
+    const dataTransfer = { effectAllowed: 'none' }
+    fireEvent.dragStart(draggables[2], { dataTransfer })
+    fireEvent.dragOver(draggables[0], { dataTransfer })
+    fireEvent.drop(draggables[0], { dataTransfer })
+    fireEvent.dragEnd(draggables[2])
+
+    await waitFor(() => {
+      expect(vi.mocked(api.post)).toHaveBeenLastCalledWith('site/priorities', [
+        { id: TEST_SITE_C.id, pri: 1 },
+        { id: TEST_SITE_B.id, pri: 2 },
+        { id: TEST_SITE_A.id, pri: 3 },
+      ])
+    })
+
+    await waitFor(() => {
+      const articles = Array.from(container.querySelectorAll('article'))
+      expect(articles[0]).toHaveTextContent('TestSiteC')
+      expect(articles[0]).toHaveTextContent('#1')
+      expect(articles[1]).toHaveTextContent('TestSiteB')
+      expect(articles[1]).toHaveTextContent('#2')
+      expect(articles[2]).toHaveTextContent('TestSiteA')
+      expect(articles[2]).toHaveTextContent('#3')
+    })
+  })
+
+  it('筛选/搜索态下暂停拖拽并给出清晰无歧义提示，清空筛选后可恢复调序；表格视图同步支持微标与调序', async () => {
+    mockOrderedSites([TEST_SITE_A, TEST_SITE_B, TEST_SITE_C])
+
+    const qc = createQueryClient()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/sites']}>
+          <SitesPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('TestSiteA')).toBeInTheDocument()
+    })
+
+    // 进入调序模式后输入搜索词 -> 明确提示拖拽暂停且禁用按钮
+    fireEvent.click(screen.getByRole('button', { name: '调整优先级' }))
+    const searchInput = screen.getByLabelText('搜索站点或域名')
+    fireEvent.change(searchInput, { target: { value: 'TestSiteB' } })
+
+    expect(screen.getByText(/当前处于搜索或筛选状态，拖拽与快捷调序已暂停/)).toBeInTheDocument()
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(0)
+    expect(screen.getByLabelText('将 TestSiteB 优先级前移')).toBeDisabled()
+    expect(screen.getByLabelText('将 TestSiteB 优先级后移')).toBeDisabled()
+
+    // 点击「清空筛选」恢复全量列表与调序能力
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(3)
+    expect(screen.getByLabelText('将 TestSiteB 优先级前移')).not.toBeDisabled()
+
+    // 切换表格视图：展示 #1/#2/#3 微标并可通过按钮调序
+    fireEvent.click(screen.getByRole('radio', { name: '表格' }))
+    expect(screen.getByText(/拖动行或使用上移\/下移按钮可调整优先级/)).toBeInTheDocument()
+    const rows = Array.from(container.querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent('#1')
+    expect(rows[0]).toHaveTextContent('TestSiteA')
+
+    fireEvent.click(screen.getByLabelText('将 TestSiteB 优先级前移'))
+    await waitFor(() => {
+      expect(vi.mocked(api.post)).toHaveBeenCalledWith('site/priorities', [
+        { id: TEST_SITE_B.id, pri: 1 },
+        { id: TEST_SITE_A.id, pri: 2 },
+        { id: TEST_SITE_C.id, pri: 3 },
+      ])
+    })
+
+    await waitFor(() => {
+      const updatedRows = Array.from(container.querySelectorAll('tbody tr'))
+      expect(updatedRows[0]).toHaveTextContent('#1')
+      expect(updatedRows[0]).toHaveTextContent('TestSiteB')
+      expect(updatedRows[1]).toHaveTextContent('#2')
+      expect(updatedRows[1]).toHaveTextContent('TestSiteA')
+    })
+  })
+})
+
+describe('SiteEditDialog API 令牌引导提示', () => {
+  it('切换到 API 令牌 Tab 时展示极简辅助说明，Cookie Tab 不展示', () => {
+    const noop = () => {}
+    render(
+      <SiteEditDialog
+        editing={{ name: 'M-Team', url: 'https://kp.m-team.cc/', pri: 1, is_active: true }}
+        downloaders={[]}
+        saving={false}
+        onChange={noop}
+        onClose={noop}
+        onSave={noop}
+      />,
+    )
+
+    expect(screen.queryByText(/多数 API 站点只需填写其中一项/)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: 'API 令牌' }))
+    expect(
+      screen.getByText(
+        '多数 API 站点只需填写其中一项（如 M-Team 仅填 API Key，Authorization Token 留空）；若无法直连 API 接口，可开启下方「使用代理」。',
+      ),
+    ).toBeInTheDocument()
   })
 })

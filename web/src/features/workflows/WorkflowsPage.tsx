@@ -2609,10 +2609,10 @@ export default function WorkflowsPage() {
             const overflowSteps = Math.max(0, preview.total - visibleSteps.length)
 
             return (
-              <div key={wf.id} className="mp-hover-area">
+              <div key={wf.id} className="mp-hover-area h-full">
                 <article
                   className={cn(
-                    'mp-card mp-hover-lift relative min-h-[188px] flex flex-col overflow-hidden focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/40',
+                    'mp-card mp-hover-lift relative h-full min-h-[188px] flex flex-col overflow-hidden focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/40',
                     isPaused && 'opacity-85',
                   )}
                 >
@@ -2776,31 +2776,32 @@ export default function WorkflowsPage() {
                     )}
                   </div>
 
-                  {/* 底部：简洁运行统计 + 高频快捷操作（启停 / 立即执行 / 编排画布） */}
-                  <div className="mt-auto px-4 pb-3.5 pt-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1 text-xs">
-                      {isRunning ? (
-                        <span className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium">
-                          <Activity className="h-3 w-3 animate-pulse shrink-0" />
-                          <span className="truncate">{wf.current_action || '正在执行节点...'}</span>
+                  {/* 运行统计独立行：避免窄卡下执行次数与右侧开关/操作按钮重叠 */}
+                  <div className="px-4 pt-2 pb-2 text-xs min-w-0 overflow-hidden">
+                    {isRunning ? (
+                      <span className="flex items-center gap-1 text-[var(--accent-text)] font-medium min-w-0">
+                        <Activity className="h-3 w-3 animate-pulse shrink-0" />
+                        <span className="truncate">{wf.current_action || '正在执行节点...'}</span>
+                      </span>
+                    ) : st.code === 'F' && wf.result ? (
+                      <span title={wf.result} className="text-[var(--status-err)] truncate block mp-privacy">
+                        {wf.result}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2 text-[var(--fg-muted)] tabular-nums min-w-0">
+                        <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                          <History className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{wf.last_time ? formatRelativeTime(wf.last_time) : '从未执行'}</span>
                         </span>
-                      ) : st.code === 'F' && wf.result ? (
-                        <span className="text-[var(--status-err)] truncate block mp-privacy">
-                          {wf.result}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-2 text-[var(--fg-muted)] tabular-nums">
-                          <span className="inline-flex items-center gap-1 truncate">
-                            <History className="h-3 w-3 shrink-0" />
-                            {wf.last_time ? formatRelativeTime(wf.last_time) : '从未执行'}
-                          </span>
-                          <span className="opacity-40">·</span>
-                          <span className="tabular-nums shrink-0">{wf.run_count ?? 0} 次</span>
-                        </span>
-                      )}
-                    </div>
+                        <span className="opacity-40 shrink-0">·</span>
+                        <span className="tabular-nums shrink-0">{wf.run_count ?? 0} 次</span>
+                      </div>
+                    )}
+                  </div>
 
-                    <div className="relative z-10 flex items-center gap-1.5 min-h-[28px] shrink-0">
+                  {/* 底部操作栏：发丝分隔，左启停开关 + 右快捷动作，任何宽度零重叠 */}
+                  <div className="mt-auto mx-4 py-3 border-t border-[var(--mp-hairline)] flex items-center justify-between gap-2">
+                    <div className="relative z-10 flex items-center gap-2 shrink-0">
                       <Switch
                         checked={!isPaused}
                         disabled={isWfBusy}
@@ -2812,7 +2813,9 @@ export default function WorkflowsPage() {
                           runActionMut.mutate({ id: wf.id, op: checked ? 'start' : 'pause' })
                         }}
                       />
+                    </div>
 
+                    <div className="relative z-10 flex items-center gap-2 min-h-[28px] shrink-0">
                       <button
                         type="button"
                         disabled={isWfBusy}
@@ -2822,7 +2825,7 @@ export default function WorkflowsPage() {
                         }}
                         title="立即运行"
                         aria-label={`立即执行：${wf.name}`}
-                        className="h-9 px-2.5 sm:h-[26px] sm:px-2 rounded-[7px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] hover:text-[var(--status-ok)] hover:bg-[var(--status-ok-soft)] mp-text-ui font-medium inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="h-9 px-2 sm:h-[26px] sm:px-2 rounded-[7px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] hover:text-[var(--status-ok)] hover:bg-[var(--status-ok-soft)] mp-text-ui font-medium inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                       >
                         <Play className="h-3 w-3 shrink-0" />
                         <span>立即运行</span>
@@ -2832,7 +2835,7 @@ export default function WorkflowsPage() {
                         type="button"
                         onClick={() => openCanvasEditor(wf)}
                         title="编辑画布"
-                        className="h-9 px-2.5 sm:h-[26px] sm:px-2 rounded-[7px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] mp-text-ui font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-9 px-2 sm:h-[26px] sm:px-2 rounded-[7px] bg-[var(--tile-bg)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-hover-bg)] mp-text-ui font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <Sliders className="h-3 w-3 shrink-0" />
                         <span>编辑画布</span>

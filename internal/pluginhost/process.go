@@ -128,12 +128,36 @@ var allowedPluginHostEnvKeys = []string{
 	"COMSPEC",
 }
 
+// pluginSoftGoMemLimitMB 根据插件声明的进程组 RSS 看门狗上限推导保守的 Go 软内存上限（MiB），
+// 防止轻量插件在宿主机大内存环境下无约束扩张堆导致多个插件子进程合计常驻过高。
+func pluginSoftGoMemLimitMB(maxMemoryMB int) int {
+	if maxMemoryMB <= 0 {
+		maxMemoryMB = pluginsdk.DefaultMaxMemoryMB
+	}
+	soft := maxMemoryMB / 8
+	if soft < 32 {
+		soft = 32
+	}
+	if soft > 128 {
+		soft = 128
+	}
+	// 当插件显式声明极小配额时，软上限不超过硬配额的 75%（下限 16MiB）。
+	hardCap := (maxMemoryMB * 3) / 4
+	if hardCap < 16 {
+		hardCap = 16
+	}
+	if soft > hardCap {
+		soft = hardCap
+	}
+	return soft
+}
+
 func buildPluginChildEnv(
 	manifest pluginsdk.Manifest,
 	sockPath, hostSocketPath, token, pluginDir, dataDir, tempDir, coreVersion string,
 	resolvedBins map[string]string,
 ) []string {
-	env := make([]string, 0, len(allowedPluginHostEnvKeys)+16+len(resolvedBins))
+	env := make([]string, 0, len(allowedPluginHostEnvKeys)+18+len(resolvedBins))
 	for _, k := range allowedPluginHostEnvKeys {
 		if v := os.Getenv(k); v != "" {
 			env = append(env, k+"="+v)
@@ -142,7 +166,10 @@ func buildPluginChildEnv(
 	if tempDir != "" {
 		env = append(env, "TMPDIR="+tempDir, "TEMP="+tempDir, "TMP="+tempDir)
 	}
+	softMemMB := pluginSoftGoMemLimitMB(manifest.EffectiveMaxMemoryMB())
 	env = append(env,
+		fmt.Sprintf("GOMEMLIMIT=%dMiB", softMemMB),
+		"GOGC=50",
 		pluginsdk.EnvPluginID+"="+manifest.ID,
 		pluginsdk.EnvPluginSocket+"="+sockPath,
 		pluginsdk.EnvHostSocket+"="+hostSocketPath,

@@ -217,6 +217,7 @@ func (d *DB) loadUserSnapshot(ctx context.Context) (*userCacheSnapshot, error) {
 	defer rows.Close()
 	byID := make(map[int64]*User, 8)
 	byName := make(map[string]*User, 8)
+	byLowerName := make(map[string]*User, 8)
 	var cnt int64
 	for rows.Next() {
 		u, err := scanUser(rows)
@@ -226,13 +227,21 @@ func (d *DB) loadUserSnapshot(ctx context.Context) (*userCacheSnapshot, error) {
 		byID[u.ID] = u
 		if u.Name != "" {
 			byName[u.Name] = u
+			low := strings.ToLower(strings.TrimSpace(u.Name))
+			if low != "" {
+				prev, exists := byLowerName[low]
+				// 同名大小写历史脏数据并存时，优先保留超管或已禁用记录，防止活跃普通号掩盖安全态
+				if !exists || (u.IsSuperuser && !prev.IsSuperuser) || (!u.IsActive && prev.IsActive && !prev.IsSuperuser) {
+					byLowerName[low] = u
+				}
+			}
 		}
 		cnt++
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	snap := &userCacheSnapshot{byID: byID, byName: byName, count: cnt}
+	snap := &userCacheSnapshot{byID: byID, byName: byName, byLowerName: byLowerName, count: cnt}
 	// 原子校验读取期间未发生写失效，防止并发写期间读到的旧快照永久写回缓存
 	d.userCacheMu.Lock()
 	if d.userCacheGen.Load() == genBefore {
@@ -251,13 +260,37 @@ func (d *DB) GetUserByID(ctx context.Context, id int64) (*User, error) {
 	return cloneUser(snap.byID[id]), nil
 }
 
-// GetUserByName 按用户名查询用户（命中进程内原子快照缓存，写操作自动失效）。
+// GetUserByName 按用户名精确查询用户（命中进程内原子快照缓存，写操作自动失效）。
 func (d *DB) GetUserByName(ctx context.Context, name string) (*User, error) {
 	snap, err := d.loadUserSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return cloneUser(snap.byName[name]), nil
+}
+
+// GetUserByNameFold 按用户名大小写不敏感查询用户（优先命中精确名，再按小写名折半查重），
+// 用于登录鉴权与外部辅助认证建号防重，防止大小写差异绕过本地禁用/超管保护。
+func (d *DB) GetUserByNameFold(ctx context.Context, name string) (*User, error) {
+	snap, err := d.loadUserSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, nil
+	}
+	low := strings.ToLower(trimmed)
+	if u := snap.byLowerName[low]; u != nil {
+		// 若存在同名不同大小写的禁用或超管记录，优先返回该安全敏感记录
+		if u.IsSuperuser || !u.IsActive {
+			return cloneUser(u), nil
+		}
+	}
+	if u := snap.byName[trimmed]; u != nil {
+		return cloneUser(u), nil
+	}
+	return cloneUser(snap.byLowerName[low]), nil
 }
 
 // CountUsers 返回当前用户总数（命中进程内原子快照缓存）。

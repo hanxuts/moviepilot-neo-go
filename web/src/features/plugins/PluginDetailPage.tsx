@@ -7,16 +7,17 @@ import {
   History,
   MoreHorizontal,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
   RotateCw,
   ScrollText,
   ShieldAlert,
+  ShieldCheck,
   Terminal,
   Trash2,
 } from 'lucide-react'
 import {
-  Badge,
   Button,
   ConfirmDialog,
   DangerConfirmDialog,
@@ -30,7 +31,10 @@ import {
   QueryErrorState,
   Skeleton,
   StatusDot,
-  Switch,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
   cn,
   toast,
 } from '@/design-system'
@@ -38,7 +42,7 @@ import { api } from '@/lib/api/client'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { getInstalledPlugin, isPluginPendingGrant, isPluginUIESMAuthorized, rollbackPlugin } from '@/api/plugins'
 import { DeclarativeRenderer, type DeclarativeSchema } from '@/plugin-runtime/DeclarativeRenderer'
-import { EsmPluginMount } from '@/plugin-runtime/EsmPluginMount'
+import { EsmPluginMount, usesSandboxIframe } from '@/plugin-runtime/EsmPluginMount'
 import { useUIStore } from '@/stores/uiStore'
 import { PluginPermissionDialog } from './PluginPermissionDialog'
 import { PluginTrustBadge } from './PluginTrustBadge'
@@ -55,6 +59,7 @@ export default function PluginDetailPage() {
   const [rollbackOpen, setRollbackOpen] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
   const [uninstallOpen, setUninstallOpen] = useState(false)
+  const [panelRevision, setPanelRevision] = useState(0)
 
   // 切换插件详情路由时立即关闭页面内弹窗，避免跨插件误触发确认操作
   useEffect(() => {
@@ -92,10 +97,10 @@ export default function PluginDetailPage() {
   const toggleMut = useMutation({
     mutationFn: async (running: boolean) => {
       const res = await api.post(`plugin/${encodeURIComponent(pluginId)}/${running ? 'stop' : 'start'}`)
-      return assertApiSuccess(res, running ? '停用插件失败，请稍后重试' : '启用插件失败，请查看插件日志后重试')
+      return assertApiSuccess(res, running ? '停止插件进程失败，请稍后重试' : '启动插件进程失败，请查看插件日志后重试')
     },
     onSuccess: (_, running) => {
-      toast.success(running ? '插件进程已停用' : '插件进程已启动')
+      toast.success(running ? '插件进程已停止' : '插件进程已启动')
       void queryClient.invalidateQueries({ queryKey: ['plugin'] })
     },
     onError: (err, running) =>
@@ -103,8 +108,8 @@ export default function PluginDetailPage() {
         err instanceof Error
           ? err.message
           : running
-            ? '停用插件失败，请稍后重试'
-            : '启用插件失败，请查看插件日志后重试',
+            ? '停止插件进程失败，请稍后重试'
+            : '启动插件进程失败，请查看插件日志后重试',
       ),
   })
 
@@ -161,12 +166,31 @@ export default function PluginDetailPage() {
 
   const title = schema?.title || plugin?.name || pluginId
   const isActive = Boolean(plugin?.running)
-  const isBusinessDisabled = Boolean(plugin && plugin.running && !plugin.enabled)
+  const isEnabled = Boolean(plugin?.running && plugin?.enabled)
   const pendingGrant = Boolean(plugin && isPluginPendingGrant(plugin))
+  const statusLabel = plugin?.missing_binaries.length
+    ? '依赖缺失'
+    : plugin?.health === 'circuit_open'
+      ? '已熔断'
+      : pendingGrant
+        ? '待授权'
+        : plugin?.health === 'degraded'
+          ? '降级'
+          : isEnabled
+            ? '已启用'
+            : isActive
+              ? '未启用'
+              : '已停止'
+  const sandboxPanel = useCustomMount && usesSandboxIframe(pluginId, plugin?.trust_level, mountProtocol)
+  const refreshPanel = () => {
+    setPanelRevision(value => value + 1)
+    void metaQ.refetch()
+    void pageSchemaQ.refetch()
+  }
 
   return (
     <div className="space-y-4">
-      {/* 极简轻盈单行页头 */}
+      {/* 极简轻盈单行页头：取消外层进程开关套娃与重复提示横幅，由插件内部总开关统一控制 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <Button
@@ -180,17 +204,24 @@ export default function PluginDetailPage() {
           </Button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0 flex-wrap">
-              <StatusDot
-                status={
-                  plugin?.missing_binaries.length || plugin?.health === 'circuit_open'
-                    ? 'err'
-                    : pendingGrant || plugin?.health === 'degraded' || isBusinessDisabled
-                      ? 'warn'
-                      : isActive
-                        ? 'ok'
-                        : 'idle'
-                }
-              />
+              <span
+                title={statusLabel}
+                aria-label={`插件状态：${statusLabel}`}
+                data-plugin-status={statusLabel}
+                className="inline-flex items-center shrink-0"
+              >
+                <StatusDot
+                  status={
+                    plugin?.missing_binaries.length || plugin?.health === 'circuit_open'
+                      ? 'err'
+                      : pendingGrant || plugin?.health === 'degraded'
+                        ? 'warn'
+                        : isEnabled
+                          ? 'ok'
+                          : 'idle'
+                  }
+                />
+              </span>
               <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg-primary)] truncate">
                 {title}
               </h1>
@@ -200,27 +231,37 @@ export default function PluginDetailPage() {
                 </span>
               )}
               {plugin && <PluginTrustBadge level={plugin.trust_level} author={plugin.publisher || plugin.author} />}
-              {isBusinessDisabled && (
-                <Badge tone="warn" className="shrink-0" title="插件进程已运行以便访问配置界面，但插件内启用开关尚未开启">
-                  已运行 · 未启用
-                </Badge>
-              )}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {plugin && (
-            <label className="inline-flex items-center gap-2 min-h-[36px] sm:h-8 px-2.5 rounded-lg bg-[var(--tile-bg)] text-xs text-[var(--fg-secondary)] cursor-pointer select-none">
-              <span>{isActive ? (plugin.enabled ? '运行中' : '已运行 · 未启用') : '已停用'}</span>
-              <Switch
-                aria-label={`切换 ${title} 进程启停`}
-                checked={isActive}
-                disabled={toggleMut.isPending}
-                className="mp-touch-target h-6 sm:h-5"
-                onCheckedChange={() => toggleMut.mutate(isActive)}
-              />
-            </label>
+          {useCustomMount && (
+            <TooltipProvider delayDuration={200} disableHoverableContent>
+              {sandboxPanel && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      role="img"
+                      tabIndex={0}
+                      aria-label="沙箱隔离运行中"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--status-ok)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                    >
+                      <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>沙箱隔离运行中：插件无法读取主站登录态与本地存储。</TooltipContent>
+                </Tooltip>
+              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button size="icon" variant="ghost" onClick={refreshPanel} aria-label="刷新插件界面">
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>刷新插件界面，重新挂载当前面板。</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
           )}
 
           <Button size="sm" variant="ghost" onClick={() => openLogModal({ scope: `plugin:${pluginId}` })}>
@@ -248,12 +289,22 @@ export default function PluginDetailPage() {
                 <RotateCw className={cn('h-3.5 w-3.5', reloadMut.isPending && 'animate-spin')} />
                 热重载插件
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => {
-                  void metaQ.refetch()
-                  void pageSchemaQ.refetch()
-                }}
-              >
+              {plugin && (
+                <DropdownMenuItem
+                  disabled={toggleMut.isPending}
+                  onSelect={() => toggleMut.mutate(isActive)}
+                >
+                  {isActive ? <Power className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  {toggleMut.isPending
+                    ? isActive
+                      ? '停止中...'
+                      : '启动中...'
+                    : isActive
+                      ? '停止进程'
+                      : '启动进程'}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={refreshPanel}>
                 <RefreshCw className={cn('h-3.5 w-3.5', (metaQ.isFetching || pageSchemaQ.isFetching) && 'animate-spin')} />
                 刷新界面
               </DropdownMenuItem>
@@ -346,12 +397,6 @@ export default function PluginDetailPage() {
         </InlineNote>
       )}
 
-      {isBusinessDisabled && (
-        <InlineNote tone="warn" icon={<AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />}>
-          插件进程已运行，但启用开关尚未开启；请在下方配置中开启启用开关并保存，Hook 与后台功能才会生效。
-        </InlineNote>
-      )}
-
       {uiEsmBlocked && plugin && (
         <InlineNote tone="warn" icon={<ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />}>
           <div className="flex flex-wrap items-center justify-between gap-2 w-full">
@@ -383,9 +428,27 @@ export default function PluginDetailPage() {
             }}
             retrying={metaQ.isFetching}
           />
+        ) : plugin && !isActive ? (
+          <div className="mp-card">
+            <EmptyState
+              title="插件进程已停止"
+              description="启动插件进程后即可加载其管理面板与配置"
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={toggleMut.isPending}
+                  onClick={() => toggleMut.mutate(false)}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  启动进程
+                </Button>
+              }
+            />
+          </div>
         ) : useCustomMount ? (
           <EsmPluginMount
-            key={pluginId}
+            key={`${pluginId}:${panelRevision}`}
             pluginId={pluginId}
             esmUrl={rawEsmEntry}
             esmCss={rawEsmCss}
@@ -422,23 +485,7 @@ export default function PluginDetailPage() {
           />
         ) : (
           <div className="mp-card">
-            {plugin && !isActive ? (
-              <EmptyState
-                title="插件已停用"
-                description="启用插件后即可初始化并加载其专属管理面板与功能"
-                action={
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={toggleMut.isPending}
-                    onClick={() => toggleMut.mutate(false)}
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    启用插件
-                  </Button>
-                }
-              />
-            ) : uiEsmBlocked ? (
+            {uiEsmBlocked ? (
               <EmptyState
                 title="自定义前端界面已拦截"
                 description={

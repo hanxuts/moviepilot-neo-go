@@ -235,8 +235,12 @@ func TestBatchH09_Loop406_TelegramSubFilterShortKeyAndBounds(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	testCli := notify.NewTelegramClient(notify.TelegramConfig{DefaultChatID: "10001"})
 	rt := &tgBotRuntime{
-		deps: TelegramBotDeps{SubscribeRepo: subRepo},
+		deps: TelegramBotDeps{
+			SubscribeRepo:  subRepo,
+			ClientProvider: func() *notify.TelegramClient { return testCli },
+		},
 		nowFn: func() time.Time {
 			return now
 		},

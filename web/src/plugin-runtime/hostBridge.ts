@@ -60,6 +60,7 @@ import { createFetchSSE } from '@/lib/api/sse'
 import { useAuthStore } from '@/stores/authStore'
 import { useUIStore, type ThemeMode } from '@/stores/uiStore'
 import { collectHostDesignTokens } from './designTokens'
+import { observePanelViewport, panelViewportHeight } from './panelViewport'
 
 export const pluginIconRegistry = {
   Activity,
@@ -572,6 +573,7 @@ export function attachCommunityIframeBridge(
   iframe: HTMLIFrameElement,
   ctx: PluginMountContext,
   options: {
+    onReady?: () => void
     onResize?: (height: number) => void
   } = {},
 ): () => void {
@@ -584,6 +586,10 @@ export function attachCommunityIframeBridge(
     }
   }
 
+  const panelTokens = (theme: PluginTheme) => ({
+    ...collectHostDesignTokens(theme),
+    '--mp-panel-available-height': panelViewportHeight(iframe) + 'px',
+  })
   const pushTheme = (theme: PluginTheme) => {
     postToIframe({
       channel: MP_PLUGIN_BRIDGE_CHANNEL,
@@ -591,10 +597,11 @@ export function attachCommunityIframeBridge(
       type: 'theme',
       theme,
       colorScheme: theme,
-      tokens: collectHostDesignTokens(theme),
+      tokens: panelTokens(theme),
     })
   }
 
+  const stopViewport = observePanelViewport(iframe, () => pushTheme(ctx.getTheme()))
   const unsubTheme = ctx.onThemeChange(pushTheme)
   let lastTheme = useUIStore.getState().theme
   let lastAccent = useUIStore.getState().accentColor
@@ -621,6 +628,7 @@ export function attachCommunityIframeBridge(
 
     if (msg.type === 'ready') {
       pushTheme(ctx.getTheme())
+      options.onReady?.()
       return
     }
 
@@ -739,7 +747,7 @@ export function attachCommunityIframeBridge(
           reply(true, {
             theme,
             colorScheme: theme,
-            tokens: collectHostDesignTokens(theme),
+            tokens: panelTokens(theme),
           })
           return
         }
@@ -749,7 +757,7 @@ export function attachCommunityIframeBridge(
           reply(true, {
             theme,
             colorScheme: theme,
-            tokens: collectHostDesignTokens(theme),
+            tokens: panelTokens(theme),
           })
           return
         }
@@ -782,6 +790,7 @@ export function attachCommunityIframeBridge(
   return () => {
     window.removeEventListener('message', handleMessage)
     iframe.removeEventListener('load', handleLoad)
+    stopViewport()
     unsubTheme()
     unsubAccent()
   }

@@ -245,8 +245,9 @@ describe('SubscribePage 与 Go 后端契约对齐验证', () => {
     expect(await screen.findByText('葬送的芙莉莲')).toBeInTheDocument()
 
     fireEvent.keyDown(screen.getByRole('button', { name: '订阅工具菜单' }), { key: 'Enter' })
-    expect(await screen.findByRole('menuitem', { name: /默认订阅规则/ })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: /订阅历史/ })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: /刷新订阅/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /默认订阅规则/ })).not.toBeInTheDocument()
     expect(getSpy).not.toHaveBeenCalledWith('subscribe/refresh')
   })
 

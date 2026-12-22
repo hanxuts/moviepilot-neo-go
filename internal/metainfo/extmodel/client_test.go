@@ -488,6 +488,145 @@ func TestProbeCapabilitiesRejects404FalsePositiveAndNonTSLM(t *testing.T) {
 	})
 }
 
+func TestV21CrossContractAlignmentAndMergeGuards(t *testing.T) {
+	// 1. P0-1: 前导空白导致的偏移错位不得静默覆写篡改，可定位时应回退至真实偏移，无法定位时丢弃
+	titleWithLead := "   Breaking.Bad.S01E01.1080p-GRP"
+	aligned := alignRuneSpans(titleWithLead, "", []EntitySpan{
+		{Label: "TITLE_EN", Start: 0, End: 12, Text: "Breaking.Bad", Source: "title"},
+		{Label: "YEAR", Start: 0, End: 4, Text: "nonexistent", Source: "title"},
+	})
+	if len(aligned) != 1 || aligned[0].Text != "Breaking.Bad" || aligned[0].Start != 3 || aligned[0].End != 15 {
+		t.Fatalf("alignRuneSpans 未正确防护偏移错位: %+v", aligned)
+	}
+
+	// 2. P0-2 & P0-3: YEAR 拒收残片 "26)"；title 优先于 subtitle；先到先得防后段覆写；
+	//    多段 SEASON 聚合 S01+S03 -> S01-S03；"全25集" 仅写 TotalEpisode；TITLE_ALT 兜底 ENName；LANG_TAG 写入 SubtitleTags；中文季数
+	pm := &domain.ParsedMedia{TitleConfidence: 0.70}
+	pred := &Prediction{
+		Protocol:   "tslm_v2",
+		Confidence: 0.94,
+		Entities: []EntitySpan{
+			{Label: "PIX", Start: 10, End: 15, Text: "2160p", Source: "subtitle"},
+			{Label: "SOURCE", Start: 16, End: 22, Text: "BluRay", Source: "subtitle"},
+			{Label: "EPISODE", Start: 0, End: 4, Text: "全25集", Source: "subtitle"},
+			{Label: "SEASON", Start: 23, End: 26, Text: "第三季", Source: "subtitle"},
+			{Label: "LANG_TAG", Start: 27, End: 29, Text: "简繁", Source: "subtitle"},
+			{Label: "TITLE_CN", Start: 0, End: 5, Text: "新网球王子", Source: "title"},
+			{Label: "TITLE_CN", Start: 6, End: 11, Text: "成员选拔赛", Source: "title"},
+			{Label: "TITLE_ALT", Start: 12, End: 32, Text: "Juuou Mujin Dandivine", Source: "title"},
+			{Label: "YEAR", Start: 33, End: 36, Text: "26)", Source: "title"},
+			{Label: "SEASON", Start: 37, End: 40, Text: "S01", Source: "title"},
+			{Label: "SEASON", Start: 41, End: 44, Text: "S03", Source: "title"},
+			{Label: "PIX", Start: 45, End: 50, Text: "1080p", Source: "title"},
+			{Label: "SOURCE", Start: 51, End: 57, Text: "WEB-DL", Source: "title"},
+		},
+	}
+	mergePredictionIntoMedia(pm, pred, true)
+
+	if pm.CNName != "新网球王子" {
+		t.Fatalf("TITLE_CN 应先到先得防止后段碎片覆写, got %q", pm.CNName)
+	}
+	if pm.ENName != "Juuou Mujin Dandivine" {
+		t.Fatalf("TITLE_ALT 应在 ENName 为空时兜底写入, got %q", pm.ENName)
+	}
+	if pm.Year != "" {
+		t.Fatalf("残片年份 \"26)\" 应被拒绝, got %q", pm.Year)
+	}
+	if pm.BeginSeason == nil || *pm.BeginSeason != 1 || pm.EndSeason == nil || *pm.EndSeason != 3 || pm.TotalSeason != 3 {
+		t.Fatalf("多段 SEASON 应聚合成 S01-S03 (total=3), got begin=%v end=%v total=%d", pm.BeginSeason, pm.EndSeason, pm.TotalSeason)
+	}
+	if pm.BeginEpisode != nil || pm.TotalEpisode != 25 {
+		t.Fatalf("\"全25集\" 应仅设置 TotalEpisode=25 不写 BeginEpisode, got begin=%v total=%d", pm.BeginEpisode, pm.TotalEpisode)
+	}
+	if pm.ResourcePix != "1080p" || pm.ResourceType != "WEB-DL" {
+		t.Fatalf("title 技术参数不应被 subtitle 覆写, got pix=%q type=%q", pm.ResourcePix, pm.ResourceType)
+	}
+	if len(pm.SubtitleTags) != 1 || pm.SubtitleTags[0] != "简繁" {
+		t.Fatalf("LANG_TAG 应追加至 SubtitleTags, got %+v", pm.SubtitleTags)
+	}
+
+	// 3. 中文季数独立验证
+	pmCN := &domain.ParsedMedia{}
+	mergePredictionIntoMedia(pmCN, &Prediction{
+		Protocol: "tslm_v2",
+		Entities: []EntitySpan{
+			{Label: "SEASON", Start: 0, End: 3, Text: "第十二季", Source: "subtitle"},
+			{Label: "YEAR", Start: 4, End: 10, Text: "(2026)", Source: "title"},
+		},
+	}, true)
+	if pmCN.BeginSeason == nil || *pmCN.BeginSeason != 12 || pmCN.Year != "2026" {
+		t.Fatalf("中文季数与括号年份解析异常: season=%v year=%q", pmCN.BeginSeason, pmCN.Year)
+	}
+
+	// 4. P2-1: getCache 深拷贝 Entities 切片，外部原地修改不得污染缓存
+	client := NewClient(Config{Endpoint: "http://127.0.0.1:1"})
+	client.putCache("k1", &Prediction{
+		Protocol: "tslm_v2",
+		Entities: []EntitySpan{{Label: "YEAR", Text: "2024"}},
+	})
+	got1 := client.getCache("k1")
+	got1.Entities[0].Text = "9999"
+	got2 := client.getCache("k1")
+	if got2.Entities[0].Text != "2024" {
+		t.Fatalf("getCache 未深拷贝 Entities 切片导致缓存被污染: got %q", got2.Entities[0].Text)
+	}
+}
+
+func TestShouldFallbackToExtModelHardCaseRouting(t *testing.T) {
+	neolex := metainfo.NewEngine(metainfo.ParseOptions{})
+	ctx := context.Background()
+
+	// 1. 标准高置信 0day / PT 种子不应触发兜底（保持 10µs 纯词法快路径）
+	standardCases := []struct{ title, sub string }{
+		{"Breaking.Bad.S01E01.1080p.BluRay.x264-GROUP", ""},
+		{"Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HEVC-FraMeSToR", "沙丘2 简繁特效字幕"},
+	}
+	for _, tc := range standardCases {
+		pm, _ := neolex.Parse(ctx, tc.title, tc.sub, nil, false)
+		if shouldFallbackToExtModel(tc.title, tc.sub, false, pm, 0.85) {
+			t.Fatalf("标准高置信种子不应触发 TSLM 兜底: title=%q pm=%+v", tc.title, pm)
+		}
+	}
+
+	// 2. NeoLex 过度自信但存在真实短板的难例必须精准触发 TSLM 兜底
+	hardCases := []struct {
+		name, title, sub string
+	}{
+		{"粘连BDRip1080p与未知类型", "[LoliHouse] 22/7 / Nanabun no Nijuuni [BDRip1080p HEVC-10bit FLAC AAC]", ""},
+		{"数字歧义片名", "1883.S01E01-E10.2021.1080p.AMZN.WEB-DL.DDP5.1.H264-NTb", ""},
+		{"长中文副标题缺失CNName", "Some.Rare.Show.2024.1080p.WEB-DL.H264-GRP", "这是一段很长的野生站点中文副标题描述信息含演员导演简介"},
+	}
+	for _, tc := range hardCases {
+		pm, _ := neolex.Parse(ctx, tc.title, tc.sub, nil, false)
+		if !shouldFallbackToExtModel(tc.title, tc.sub, false, pm, 0.85) {
+			t.Fatalf("难例 [%s] 应触发 TSLM 兜底: title=%q pm=%+v", tc.name, tc.title, pm)
+		}
+	}
+
+	// 3. 验证 NeoLex 原生已能识别分数片名 22/7 与粘连 BDRip1080p，且兜底模式可清洗超长污染 SubtitleCNName
+	pm227, err := neolex.Parse(ctx, "[LoliHouse] 22/7 / Nanabun no Nijuuni [BDRip1080p HEVC-10bit FLAC AAC]", "", nil, false)
+	if err != nil || pm227.CNName != "22/7" || pm227.ENName != "Nanabun No Nijuuni" || pm227.ResourceType != "BDRIP" || pm227.ResourcePix != "1080p" {
+		t.Fatalf("NeoLex 分数片名 22/7 或粘连 BDRip1080p 解析异常: err=%v pm=%+v", err, pm227)
+	}
+
+	polluted := &domain.ParsedMedia{
+		Title:           "Some Rare Show",
+		ENName:          "Some Rare Show",
+		SubtitleCNName:  "某个冷门剧集 第一季 主演张三李四王五 导演赵六 豆瓣高分悬疑剧",
+		TitleConfidence: 0.92,
+	}
+	mergePredictionIntoMedia(polluted, &Prediction{
+		Protocol:   "tslm_v2",
+		Confidence: 0.95,
+		Entities: []EntitySpan{
+			{Label: "TITLE_CN", Text: "某个冷门剧集", Confidence: 0.96, Source: "subtitle"},
+		},
+	}, false)
+	if polluted.CNName != "某个冷门剧集" || polluted.SubtitleCNName != "某个冷门剧集" || polluted.Title != "某个冷门剧集" {
+		t.Fatalf("兜底融合应清洗超长污染 SubtitleCNName: %+v", polluted)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if len(sub) > 0 && !containsStr(s, sub) {

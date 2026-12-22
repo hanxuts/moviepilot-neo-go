@@ -1133,6 +1133,78 @@ describe('阶段 D1: 插件 URL 安全隔离、Shadow DOM 挂载与 community if
       await expect(Promise.resolve(sdk.lucide)).resolves.toBe(sdk.lucide)
       expect(warnSpy).toHaveBeenCalledTimes(2)
     })
+
+    it('社区沙箱在已登录态预先经 /api/v1/plugin/assets-sign 换取免 Cookie 签名 URL，并在收到 ready 或签发失败时稳妥处理', async () => {
+      const prevToken = useAuthStore.getState().token
+      useAuthStore.setState({ token: 'jwt-mobile-webkit-token' })
+      const postSpy = vi
+        .spyOn(api, 'post')
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            url: '/api/v1/plugin/assets-signed/tok-xyz/CloudflareSpeedTest/ui/panel.html?v=1.0.0',
+          },
+        })
+        .mockRejectedValueOnce(new Error('404 legacy host'))
+
+      try {
+        const { container, unmount } = render(
+          <EsmPluginMount
+            pluginId="CloudflareSpeedTest"
+            trustLevel="community"
+            iframeUrl="/api/v1/plugin/assets/CloudflareSpeedTest/ui/panel.html"
+            assetsVersion="1.0.0"
+          />,
+        )
+
+        const iframe = container.querySelector('iframe[data-plugin-iframe="CloudflareSpeedTest"]') as HTMLIFrameElement
+        expect(iframe).not.toBeNull()
+        await waitFor(() => {
+          expect(iframe.getAttribute('src')).toBe(
+            '/api/v1/plugin/assets-signed/tok-xyz/CloudflareSpeedTest/ui/panel.html?v=1.0.0',
+          )
+        })
+        expect(postSpy).toHaveBeenCalledWith('plugin/assets-sign', {
+          plugin_id: 'CloudflareSpeedTest',
+          path: '/api/v1/plugin/assets/CloudflareSpeedTest/ui/panel.html?v=1.0.0',
+        })
+
+        // 模拟沙箱发送 ready，即使未触发 iframe onLoad 也能立即消除骨架屏
+        const fakeWin = { postMessage: vi.fn() }
+        Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin as unknown as Window,
+            data: { channel: MP_PLUGIN_BRIDGE_CHANNEL, version: 1, type: 'ready' },
+          }),
+        )
+        await waitFor(() => {
+          expect(screen.queryByTestId('community-iframe-skeleton')).toBeNull()
+        })
+        unmount()
+
+        // 兼容旧版宿主（assets-sign 失败）自动回退原 /api/v1/plugin/assets/...
+        const { container: cFallback } = render(
+          <EsmPluginMount
+            pluginId="CloudflareSpeedTest"
+            trustLevel="community"
+            iframeUrl="/api/v1/plugin/assets/CloudflareSpeedTest/ui/panel.html"
+            assetsVersion="1.0.0"
+          />,
+        )
+        const iframeFallback = cFallback.querySelector(
+          'iframe[data-plugin-iframe="CloudflareSpeedTest"]',
+        ) as HTMLIFrameElement
+        await waitFor(() => {
+          expect(iframeFallback.getAttribute('src')).toBe(
+            '/api/v1/plugin/assets/CloudflareSpeedTest/ui/panel.html?v=1.0.0',
+          )
+        })
+      } finally {
+        postSpy.mockRestore()
+        useAuthStore.setState({ token: prevToken })
+      }
+    })
   })
 
   describe('独立插件仓零主程序耦合（非硬编码官方插件 + 自包含样式表）', () => {

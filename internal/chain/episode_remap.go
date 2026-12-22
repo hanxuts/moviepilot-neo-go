@@ -47,9 +47,14 @@ func ApplyTransferEpisodeRemap(
 		Items: []domain.EpisodeRemapItemInput{item},
 	})
 	for _, r := range out.Results {
-		if r.Index == 0 && r.Updated {
-			return domain.ApplyEpisodeRemap(parsed, r, targetSeason), true
+		if r.Index != 0 || !r.Updated || r.Skip {
+			continue
 		}
+		remappedParsed := domain.ApplyEpisodeRemap(parsed, r, targetSeason)
+		if remappedParsed != nil && remappedParsed != parsed && remappedParsed.EpisodeRemapped {
+			return remappedParsed, true
+		}
+		return parsed, false
 	}
 	return parsed, false
 }

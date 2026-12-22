@@ -107,8 +107,8 @@ func (rt *tgBotRuntime) client() *notify.TelegramClient {
 
 func (rt *tgBotRuntime) isAdmin(from *notify.TelegramUser) bool {
 	cli := rt.client()
-	if cli == nil {
-		return true
+	if cli == nil || from == nil {
+		return false
 	}
 	return cli.IsAdminUser(from)
 }
@@ -116,7 +116,7 @@ func (rt *tgBotRuntime) isAdmin(from *notify.TelegramUser) bool {
 func (rt *tgBotRuntime) isAdminUserID(userID, username string) bool {
 	id, err := strconv.ParseInt(strings.TrimSpace(userID), 10, 64)
 	if err != nil || id == 0 {
-		return rt.isAdmin(nil)
+		return false
 	}
 	return rt.isAdmin(&notify.TelegramUser{ID: id, Username: username})
 }
@@ -598,28 +598,52 @@ func (rt *tgBotRuntime) handleCallback(ctx context.Context, cb *notify.TelegramC
 		return rt.handleTransferRetryCallback(ctx, cb, data, &fromCopy)
 	}
 
-	// 7. 其余回调透传给 EventBus + PluginHost
+	// 7. 其余回调透传给 EventBus / PluginHost（完整兼容 [PLUGIN]<PluginID>|<ActionText> 插件按钮协议）
+	actionText := data
+	pluginID := ""
+	if strings.HasPrefix(data, "[PLUGIN]") {
+		rest := strings.TrimPrefix(data, "[PLUGIN]")
+		if sep := strings.IndexByte(rest, '|'); sep > 0 {
+			pluginID = strings.TrimSpace(rest[:sep])
+			actionText = strings.TrimSpace(rest[sep+1:])
+		}
+	}
+	sourceName := "telegram"
+	if cli := rt.client(); cli != nil && strings.TrimSpace(cli.Name()) != "" {
+		sourceName = strings.TrimSpace(cli.Name())
+	}
 	payload := map[string]any{
 		"channel":       "telegram",
+		"source":        sourceName,
 		"callback_id":   cb.ID,
 		"callback_data": data,
-		"text":          data,
+		"text":          actionText,
 		"userid":        strconv.FormatInt(cb.From.ID, 10),
 		"username":      cb.From.Username,
 	}
+	if pluginID != "" {
+		payload["plugin_id"] = pluginID
+	}
 	if cb.Message != nil {
-		payload["message_id"] = strconv.FormatInt(cb.Message.MessageID, 10)
-		payload["chat_id"] = strconv.FormatInt(cb.Message.Chat.ID, 10)
+		msgIDStr := strconv.FormatInt(cb.Message.MessageID, 10)
+		chatIDStr := strconv.FormatInt(cb.Message.Chat.ID, 10)
+		payload["message_id"] = msgIDStr
+		payload["original_message_id"] = msgIDStr
+		payload["chat_id"] = chatIDStr
+		payload["original_chat_id"] = chatIDStr
 	}
 	if rt.deps.Bus != nil {
+		// PluginMgr.BindEventBus 已订阅 L1 EventBus 并异步扇出至目标插件，避免 Bus + DispatchEvent 双重投递
 		rt.deps.Bus.Publish(ctx, domain.EventMessageAction, payload)
-	}
-	if rt.deps.PluginMgr != nil {
+	} else if rt.deps.PluginMgr != nil {
 		rt.deps.PluginMgr.DispatchEvent(ctx, pluginsdk.PluginEvent{
 			Type:    string(domain.EventMessageAction),
-			Source:  "telegram",
+			Source:  sourceName,
 			Payload: payload,
 		})
+	}
+	if pluginID != "" {
+		return &notify.CallbackResponse{ToastText: "正在处理操作…"}, nil
 	}
 	return &notify.CallbackResponse{ToastText: "指令已接收"}, nil
 }

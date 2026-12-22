@@ -269,6 +269,174 @@ func shouldWriteRecognizePosCache(tmdbConfigured bool, hasExplicitNonTMDBID bool
 	return len(errs) == 0
 }
 
+// shouldWriteRecognizePosCacheForQuery 在基础正缓存守卫之上增加纯名识别异年防毒化检查：
+// 当通过纯片名识别且请求带明确 4 位年份，但合并结果与目标年份相差 >= 2 年且既非 TV 续季/长番跨年也不命中任意季首播年时，
+// 拒绝写入 24h 长效正缓存，防止错配结果整天污染整理与订阅。
+func shouldWriteRecognizePosCacheForQuery(tmdbConfigured bool, hasExplicitNonTMDBID bool, q ScrapeQuery, merged *domain.MediaInfo, seasons []SeasonAirCalendar, errs map[string]string, ctx context.Context) (bool, string) {
+	if !shouldWriteRecognizePosCache(tmdbConfigured, hasExplicitNonTMDBID, merged, errs, ctx) {
+		return false, "base_guard"
+	}
+	// 显式外部 ID 指定或未传年份时不触发异年拦截
+	if q.TMDBID > 0 || hasExplicitNonTMDBID || strings.TrimSpace(q.IMDBID) != "" {
+		return true, ""
+	}
+	qYearStr := extractYearStr(q.Year)
+	mYearStr := extractYearStr(merged.Year)
+	if qYearStr == "" || mYearStr == "" {
+		return true, ""
+	}
+	qY, errQ := strconv.Atoi(qYearStr)
+	mY, errM := strconv.Atoi(mYearStr)
+	if errQ != nil || errM != nil {
+		return true, ""
+	}
+	diff := qY - mY
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff <= 1 {
+		return true, ""
+	}
+	if merged.Type == domain.MediaTypeTV {
+		// 续季（S02+）或长番高集号（>=20）晚于首播年属于正常跨年播映
+		if (q.Season > 1 || q.Episode >= 20) && qY >= mY {
+			return true, ""
+		}
+		// 检查目标季或已知季首播年是否与请求年份接近
+		for _, sc := range seasons {
+			syStr := extractYearStr(sc.AirDate)
+			if syStr == "" {
+				continue
+			}
+			if sy, err := strconv.Atoi(syStr); err == nil {
+				sd := qY - sy
+				if sd < 0 {
+					sd = -sd
+				}
+				if sd <= 1 {
+					return true, ""
+				}
+			}
+		}
+		if merged.Extra != nil {
+			if syMap, ok := merged.Extra["season_years"].(map[int]string); ok {
+				for _, rawY := range syMap {
+					if sy, err := strconv.Atoi(extractYearStr(rawY)); err == nil {
+						sd := qY - sy
+						if sd < 0 {
+							sd = -sd
+						}
+						if sd <= 1 {
+							return true, ""
+						}
+					}
+				}
+			}
+		}
+	}
+	return false, "year_mismatch"
+}
+
+// scoreTMDBProbeCandidate 对显式 TMDBID 双路探测（movie vs tv）的候选结果进行标题+年份+词法提示综合打分，
+// 解决剧场版/电影名含「第2话/Chapter 2」等被词法误猜为 TV 且同 ID 恰有 TV 条目时的跨类型撞车。
+func scoreTMDBProbeCandidate(q ScrapeQuery, res *TMDBDetailResult, candType domain.MediaType) int {
+	if res == nil {
+		return -10000
+	}
+	m := &res.Media
+	score := 0
+
+	// 1. 标题归一化匹配分（权重最高）
+	qNames := make([]string, 0, 5)
+	for _, raw := range []string{q.Title, q.CNName, q.ENName, q.SubtitleCNName, q.OriginalTitle} {
+		if k := normRecognizeTitle(raw); k != "" {
+			qNames = append(qNames, k)
+		}
+	}
+	cNames := make([]string, 0, 8)
+	for _, raw := range []string{m.Title, m.EnTitle, m.OriginalTitle} {
+		if k := normTitleKey(raw); k != "" {
+			cNames = append(cNames, k)
+		}
+	}
+	if m.Extra != nil {
+		if list, ok := m.Extra["names"].([]string); ok {
+			for _, raw := range list {
+				if k := normTitleKey(raw); k != "" {
+					cNames = append(cNames, k)
+				}
+			}
+		}
+	}
+	bestTitleScore := 0
+	for _, qn := range qNames {
+		qLen := len([]rune(qn))
+		for _, cn := range cNames {
+			if qn == cn {
+				bestTitleScore = 100
+				break
+			}
+			cLen := len([]rune(cn))
+			if qLen >= 3 && cLen >= 3 && (strings.Contains(qn, cn) || strings.Contains(cn, qn)) {
+				if bestTitleScore < 60 {
+					bestTitleScore = 60
+				}
+			}
+		}
+		if bestTitleScore == 100 {
+			break
+		}
+	}
+	score += bestTitleScore
+
+	// 2. 年份匹配分
+	if qYearStr := extractYearStr(q.Year); qYearStr != "" {
+		if qY, errQ := strconv.Atoi(qYearStr); errQ == nil {
+			matchedYear := false
+			if mY, errM := strconv.Atoi(extractYearStr(m.Year)); errM == nil {
+				d := qY - mY
+				if d < 0 {
+					d = -d
+				}
+				switch {
+				case d == 0:
+					score += 35
+					matchedYear = true
+				case d == 1:
+					score += 15
+					matchedYear = true
+				case candType == domain.MediaTypeTV && q.Season > 1 && qY >= mY:
+					score += 10
+					matchedYear = true
+				default:
+					score -= 20
+				}
+			}
+			if !matchedYear && candType == domain.MediaTypeTV {
+				for _, ep := range res.Calendar {
+					if extractYearStr(ep.AirDate) == qYearStr {
+						score += 25
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 3. 词法弱提示分（仅在标题/年份无法区分时兜底，绝不压过标题+年份证据）
+	if candType == domain.MediaTypeTV {
+		if q.Season > 0 {
+			score += 12
+		} else if q.Episode > 0 {
+			score += 6
+		}
+	}
+	if q.MediaType == candType {
+		score += 5
+	}
+	return score
+}
+
 func (a *Aggregator) scrapeUncached(
 	ctx context.Context,
 	q ScrapeQuery,
@@ -318,9 +486,9 @@ func (a *Aggregator) scrapeUncached(
 		}
 	}
 
-	// 若显式给了 TMDBID 但 MediaType 未知，并行试探 movie + tv 择优（采用轻量模式避免拉取全量演职员/推荐/日历）
+	// 若显式给了 TMDBID 且 MediaType 未知或仅由词法推测（未在锚点显式指定 type），并行试探 movie + tv 择优（轻量模式）
 	probedTMDB := false
-	if a.tmdb != nil && a.tmdb.IsConfigured() && q.TMDBID > 0 && (q.MediaType == "" || q.MediaType == domain.MediaTypeUnknown) {
+	if a.tmdb != nil && a.tmdb.IsConfigured() && q.TMDBID > 0 && (q.MediaType == "" || q.MediaType == domain.MediaTypeUnknown || q.TypeFromLexicalHint) {
 		var mvRes, tvRes *TMDBDetailResult
 		var probeWG sync.WaitGroup
 		probeWG.Add(2)
@@ -344,11 +512,21 @@ func (a *Aggregator) scrapeUncached(
 		case tvRes != nil && mvRes == nil:
 			q.MediaType = domain.MediaTypeTV
 		case mvRes != nil && tvRes != nil:
-			// 均存在时用年份/季号消歧
-			if q.Season > 0 || (q.Year != "" && tvRes.Media.Year == extractYearStr(q.Year) && mvRes.Media.Year != extractYearStr(q.Year)) {
-				q.MediaType = domain.MediaTypeTV
-			} else {
+			mvScore := scoreTMDBProbeCandidate(q, mvRes, domain.MediaTypeMovie)
+			tvScore := scoreTMDBProbeCandidate(q, tvRes, domain.MediaTypeTV)
+			switch {
+			case mvScore > tvScore:
 				q.MediaType = domain.MediaTypeMovie
+			case tvScore > mvScore:
+				q.MediaType = domain.MediaTypeTV
+			default:
+				if q.MediaType != "" && q.MediaType != domain.MediaTypeUnknown {
+					// 同分保持原有类型提示
+				} else if q.Season > 0 {
+					q.MediaType = domain.MediaTypeTV
+				} else {
+					q.MediaType = domain.MediaTypeMovie
+				}
 			}
 		}
 	}
@@ -698,8 +876,16 @@ func (a *Aggregator) scrapeUncached(
 		result.Errors = errs
 	}
 	if isRecognizeCache && a.recogCache != nil {
-		if shouldWriteRecognizePosCache(tmdbConfigured, hasExplicitNonTMDBID, merged, errs, ctx) {
+		if okWrite, skipReason := shouldWriteRecognizePosCacheForQuery(tmdbConfigured, hasExplicitNonTMDBID, q, merged, result.Seasons, errs, ctx); okWrite {
 			a.recogCache.set(recogKey, cloneScrapeResult(result), recognizePosCacheTTL)
+		} else if skipReason == "year_mismatch" && a.logger != nil {
+			a.logger.WarnContext(ctx, fmt.Sprintf("元数据纯名识别年份偏差较大，已跳过写入 24h 正缓存：%s（请求年 %s / 命中年 %s）", merged.Title, extractYearStr(q.Year), extractYearStr(merged.Year)),
+				"query", queryLabel,
+				"title", merged.Title,
+				"tmdb_id", merged.TMDBID,
+				"query_year", extractYearStr(q.Year),
+				"matched_year", extractYearStr(merged.Year),
+			)
 		}
 	} else if !isRecognizeCache && a.detailCache != nil && len(errs) == 0 && !tmdbCalPartialErr {
 		ttl := tmdbDetailCacheTTL

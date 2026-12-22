@@ -2370,7 +2370,13 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, pluginID, r
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	info, err := os.Stat(realFile)
+	asset, err := os.Open(realFile)
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	defer asset.Close()
+	info, err := asset.Stat()
 	if err != nil || info.IsDir() {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -2443,11 +2449,10 @@ func (m *Manager) ServeAsset(w http.ResponseWriter, r *http.Request, pluginID, r
 	} else {
 		w.Header().Set("Cache-Control", "private, no-cache")
 	}
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	http.ServeFile(w, r, realFile)
+	// ServeFile canonicalizes URLs ending in /index.html to ./, but plugin
+	// asset URLs identify individual files and do not expose directory indexes.
+	// ServeContent keeps the URL intact and handles conditional/range requests.
+	http.ServeContent(w, r, info.Name(), info.ModTime(), asset)
 }
 
 type cronFlightEntry struct {

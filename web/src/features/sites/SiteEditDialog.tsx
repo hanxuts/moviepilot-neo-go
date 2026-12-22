@@ -466,63 +466,68 @@ export function SiteEditDialog({
                       </div>
                     </div>
                   ) : (
-                    <div key="site-auth-api" className="grid grid-cols-1 sm:grid-cols-2 gap-3 mp-anim-tab-in">
-                      <div>
-                        <Label htmlFor={`${formId}-token`}>Authorization Token</Label>
-                        <div className="relative">
-                          <Input
-                            id={`${formId}-token`}
-                            type="text"
-                            value={editing.token || ''}
-                            onChange={e => onChange({ ...editing, token: e.target.value })}
-                            placeholder="Bearer ..."
-                            className={cn('font-mono text-xs mp-privacy', editing.token && 'pr-8')}
-                          />
-                          {editing.token && (
-                            <button
-                              type="button"
-                              title="复制 Token"
-                              aria-label="复制 Token"
-                              onClick={async () => {
-                                const ok = await copyTextToClipboard(editing.token || '')
-                                if (ok) toast.info('已复制 Token')
-                                else toast.error('复制 Token 失败，请手动选中复制')
-                              }}
-                              className={INLINE_COPY_BTN_CLS}
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                    <div key="site-auth-api" className="space-y-3 mp-anim-tab-in">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <Label htmlFor={`${formId}-token`}>Authorization Token</Label>
+                          <div className="relative">
+                            <Input
+                              id={`${formId}-token`}
+                              type="text"
+                              value={editing.token || ''}
+                              onChange={e => onChange({ ...editing, token: e.target.value })}
+                              placeholder="Bearer ..."
+                              className={cn('font-mono text-xs mp-privacy', editing.token && 'pr-8')}
+                            />
+                            {editing.token && (
+                              <button
+                                type="button"
+                                title="复制 Token"
+                                aria-label="复制 Token"
+                                onClick={async () => {
+                                  const ok = await copyTextToClipboard(editing.token || '')
+                                  if (ok) toast.info('已复制 Token')
+                                  else toast.error('复制 Token 失败，请手动选中复制')
+                                }}
+                                className={INLINE_COPY_BTN_CLS}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <Label htmlFor={`${formId}-apikey`}>API Key</Label>
+                          <div className="relative">
+                            <Input
+                              id={`${formId}-apikey`}
+                              type="text"
+                              value={editing.apikey || ''}
+                              onChange={e => onChange({ ...editing, apikey: e.target.value })}
+                              placeholder="x-api-key"
+                              className={cn('font-mono text-xs mp-privacy', editing.apikey && 'pr-8')}
+                            />
+                            {editing.apikey && (
+                              <button
+                                type="button"
+                                title="复制 API Key"
+                                aria-label="复制 API Key"
+                                onClick={async () => {
+                                  const ok = await copyTextToClipboard(editing.apikey || '')
+                                  if (ok) toast.info('已复制 API Key')
+                                  else toast.error('复制 API Key 失败，请手动选中复制')
+                                }}
+                                className={INLINE_COPY_BTN_CLS}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
-                      <div>
-                        <Label htmlFor={`${formId}-apikey`}>API Key</Label>
-                        <div className="relative">
-                          <Input
-                            id={`${formId}-apikey`}
-                            type="text"
-                            value={editing.apikey || ''}
-                            onChange={e => onChange({ ...editing, apikey: e.target.value })}
-                            placeholder="x-api-key"
-                            className={cn('font-mono text-xs mp-privacy', editing.apikey && 'pr-8')}
-                          />
-                          {editing.apikey && (
-                            <button
-                              type="button"
-                              title="复制 API Key"
-                              aria-label="复制 API Key"
-                              onClick={async () => {
-                                const ok = await copyTextToClipboard(editing.apikey || '')
-                                if (ok) toast.info('已复制 API Key')
-                                else toast.error('复制 API Key 失败，请手动选中复制')
-                              }}
-                              className={INLINE_COPY_BTN_CLS}
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                      <p className="text-xs leading-relaxed text-[var(--fg-muted)]">
+                        多数 API 站点只需填写其中一项（如 M-Team 仅填 API Key，Authorization Token 留空）；若无法直连 API 接口，可开启下方「使用代理」。
+                      </p>
                     </div>
                   )}
                 </div>

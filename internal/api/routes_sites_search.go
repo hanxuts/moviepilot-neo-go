@@ -1058,7 +1058,7 @@ func (s *Server) handleTestSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	ok := s.deps.SiteChain.TestSiteLiveness(r.Context(), indexer.RuntimeSiteConfig{
+	ok, detail := s.deps.SiteChain.TestSiteLivenessDetailed(r.Context(), indexer.RuntimeSiteConfig{
 		ID: site.ID, Name: site.Name, Domain: site.Domain, URL: site.URL,
 		RSS: site.RSS, Cookie: site.Cookie, UA: site.UA, APIKey: site.APIKey, Token: site.Token,
 		Proxy: site.Proxy != 0, Render: site.Render != 0, Public: site.Public != 0,
@@ -1101,19 +1101,24 @@ func (s *Server) handleTestSite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, APIResponse{Success: true, Message: "站点连接正常"})
 		return
 	}
+	failMsg := "站点测活失败或凭证已失效"
+	if detail != "" {
+		failMsg = "站点测活失败或凭证已失效：" + detail
+	}
 	if s.deps.DB != nil && statDomain != "" {
-		_ = s.deps.DB.RecordSiteStatistic(r.Context(), statDomain, false, elapsedSec, "站点测活失败或凭证已失效")
+		_ = s.deps.DB.RecordSiteStatistic(r.Context(), statDomain, false, elapsedSec, failMsg)
 	}
 	if s.deps.Logs != nil {
 		s.deps.Logs.Logger(domain.ScopeSearch).WarnContext(r.Context(), "手动测活站点失败或凭证已失效",
 			"site_id", site.ID,
 			"site", site.Domain,
 			"name", site.Name,
+			"reason", detail,
 			"elapsed_ms", elapsedMs,
 			"actor", actorFromContext(r.Context()),
 		)
 	}
-	writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: "站点测活失败或凭证已失效"})
+	writeJSON(w, http.StatusOK, APIResponse{Success: false, Message: failMsg})
 }
 
 type siteStatisticAPIItem struct {

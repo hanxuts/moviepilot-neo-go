@@ -33,6 +33,8 @@ import {
   SUBSCRIBE_OPEN_EDIT_AFTER_ADD_KEY,
   clearLocalOpenEditAfterAdd,
 } from './subscribePreferences'
+import { clearSubscribeApprovalNotice, SubscribeApprovalModal } from './SubscribeApprovalNotice'
+import { useAuthStore } from '@/stores/authStore'
 
 function createClient() {
   return new QueryClient({
@@ -322,5 +324,78 @@ describe('添加订阅后是否自动弹出编辑详情偏好设置与全站交�
     })
     expect(onOpenEditFalse).not.toHaveBeenCalled()
     expect(getSpy).not.toHaveBeenCalledWith('subscribe/88')
+  })
+
+  it('普通成员点击订阅强制跳过编辑弹窗直接按默认提交，被拦截审批时弹出醒目居中提示卡而非错误 Toast', async () => {
+    clearSubscribeApprovalNotice()
+    useAuthStore.setState({
+      token: 'member-jwt',
+      user: { id: 9, name: 'Nest', nickname: 'Nest', is_superuser: false },
+      hydrated: true,
+    })
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      success: false,
+      message: '已提交订阅审批，等待管理员审核',
+      data: {
+        pending_approval: true,
+        request_id: 'b673d6fcc730',
+        title: '复仇者联盟5',
+        year: '2026',
+        type: '电影',
+        reason: '已提交订阅审批，等待管理员审核',
+      },
+    } as any)
+    vi.spyOn(api, 'get').mockImplementation((async (url: string) => {
+      if (url.startsWith('media/tmdb%3A1003596')) {
+        return {
+          tmdb_id: 1003596,
+          title: '复仇者联盟5',
+          year: '2026',
+          type: '电影',
+          poster_path: '/avengers5.jpg',
+          overview: '终局之战之后的新纪元。',
+          vote_average: 8.6,
+        }
+      }
+      if (url === 'subscribe/') return []
+      return []
+    }) as any)
+
+    try {
+      renderWithApp(
+        <>
+          <Routes>
+            <Route path="/media/:id" element={<MediaDetailPage />} />
+          </Routes>
+          <SubscribeApprovalModal />
+        </>,
+        ['/media/tmdb%3A1003596?type=%E7%94%B5%E5%BD%B1'],
+      )
+
+      const heroSubBtn = await screen.findByRole('button', { name: '订阅' })
+      fireEvent.click(heroSubBtn)
+
+      await waitFor(() => {
+        expect(postSpy).toHaveBeenCalledWith(
+          'subscribe/',
+          expect.objectContaining({
+            name: '复仇者联盟5',
+            type: '电影',
+            tmdbid: 1003596,
+          }),
+        )
+      })
+
+      // 未弹出「新建订阅」编辑表单，而是展示醒目的「已提交订阅申请」居中审批提示弹窗
+      expect(screen.queryByText('新建订阅')).toBeNull()
+      const approvalCard = await screen.findByTestId('subscribe-approval-modal')
+      expect(approvalCard).toHaveTextContent('等待管理员审核')
+      expect(approvalCard).toHaveTextContent('复仇者联盟5 (2026)')
+      expect(approvalCard).toHaveTextContent('b673d6fcc730')
+      expect(useToastStore.getState().items.some(t => t.tone === 'err')).toBe(false)
+    } finally {
+      clearSubscribeApprovalNotice()
+      useAuthStore.setState({ token: null, user: null, hydrated: false })
+    }
   })
 })

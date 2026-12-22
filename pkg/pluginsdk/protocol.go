@@ -54,6 +54,8 @@ const (
 	HostFeatureTransferSafetyPaging = "transfer.safety_index.paging.v1"
 	HostFeatureTransferRenameHook   = "hook.transfer_rename.v1"
 	HostFeatureEpisodeRemapHook     = "hook.episode_remap.v1"
+	HostFeatureTMDBTVEpisodes       = "metadata.tmdb_episodes.v1"
+	HostFeatureDownloadContext      = "download.context.v1"
 	HostFeatureNetFetch             = "net.fetch.v1"
 	HostFeatureStorageBridge        = "storage.bridge.v1"
 	HostFeatureMediaRecognize       = "media.recognize.v1"
@@ -781,6 +783,60 @@ type TMDBMetadataResponse struct {
 	NumberOfSeasons int              `json:"number_of_seasons,omitempty"`
 	Seasons         []map[string]any `json:"seasons,omitempty"`
 	Raw             map[string]any   `json:"raw,omitempty"`
+}
+
+// TMDBEpisodeItem 描述 TMDB TV 单集公开元数据（严禁包含 API Key 或代理凭据）。
+type TMDBEpisodeItem struct {
+	ID            int     `json:"id,omitempty"`
+	SeasonNumber  int     `json:"season_number"`
+	EpisodeNumber int     `json:"episode_number"`
+	Name          string  `json:"name,omitempty"`
+	Overview      string  `json:"overview,omitempty"`
+	AirDate       string  `json:"air_date,omitempty"`
+	Runtime       int     `json:"runtime,omitempty"`
+	StillPath     string  `json:"still_path,omitempty"`
+	VoteAverage   float64 `json:"vote_average,omitempty"`
+}
+
+// TMDBSeasonEpisodes 描述 TMDB TV 单季摘要及其逐集列表。
+type TMDBSeasonEpisodes struct {
+	SeasonNumber int               `json:"season_number"`
+	Name         string            `json:"name,omitempty"`
+	Overview     string            `json:"overview,omitempty"`
+	AirDate      string            `json:"air_date,omitempty"`
+	PosterPath   string            `json:"poster_path,omitempty"`
+	EpisodeCount int               `json:"episode_count"`
+	Episodes     []TMDBEpisodeItem `json:"episodes"`
+}
+
+// TMDBTVEpisodesResponse 是 GET /host/v1/metadata/tmdb/tv/{id}/episodes 的脱敏只读响应。
+type TMDBTVEpisodesResponse struct {
+	TMDBID        int                  `json:"tmdb_id"`
+	Name          string               `json:"name,omitempty"`
+	OriginalName  string               `json:"original_name,omitempty"`
+	Season        *int                 `json:"season,omitempty"`
+	TotalSeasons  int                  `json:"total_seasons,omitempty"`
+	Truncated     bool                 `json:"truncated,omitempty"`
+	Seasons       []TMDBSeasonEpisodes `json:"seasons"`
+	Episodes      []TMDBEpisodeItem    `json:"episodes"`
+	PartialErrors map[string]string    `json:"partial_errors,omitempty"`
+}
+
+// DownloadContextResponse 是 GET /host/v1/download/context?hash=... 的严格脱敏只读下载上下文响应。
+// 仅白名单返回安全上下文，严禁暴露宿主机本地路径、下载器信息、私有站点域名/URL、种子下载链接及任何凭据明文。
+type DownloadContextResponse struct {
+	DownloadHash       string `json:"download_hash"`
+	Title              string `json:"title,omitempty"`
+	Year               string `json:"year,omitempty"`
+	Type               string `json:"type,omitempty"`
+	TMDBID             int    `json:"tmdbid,omitempty"`
+	Seasons            string `json:"seasons,omitempty"`
+	Episodes           string `json:"episodes,omitempty"`
+	TorrentName        string `json:"torrent_name,omitempty"`
+	TorrentDescription string `json:"torrent_description,omitempty"`
+	Date               string `json:"date,omitempty"`
+	CreatedAt          string `json:"created_at,omitempty"`
+	MediaCategory      string `json:"media_category,omitempty"`
 }
 
 // MediaExistsRequest 查询媒体库（Emby/Jellyfin/本地快照/近期整理）是否已存在影片或缺失集数。
