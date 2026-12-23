@@ -119,4 +119,44 @@ func TestMPv3Guardrail_ExtraWordsDirectivesAndCrossFieldOffset(t *testing.T) {
 	if pmNoDouble.BeginEpisode == nil || *pmNoDouble.BeginEpisode != 13 {
 		t.Fatalf("主标题已偏移时应保持 BeginEpisode=13 且不二次偏移，实际 %+v", pmNoDouble.BeginEpisode)
 	}
+
+	// 6. 实盘回归：不相关作品的复合规则（A => B && S01 <> 2025 >> EP+104）左侧替换未命中时，
+	// 严禁退化用右侧前定位 S01 误伤《吞噬星空》副标题 第01-88集；同时后定位不满足时亦不得误偏。
+	compoundWords := []string{
+		"@no-global",
+		`(?:百炼成神\.)?Apotheosis\.S03 => Apotheosis{[tmdbid=213791;type=tv]}.S01 && S01 <> 2025 >> EP+104`,
+		`Yasei.no.Last.Boss.ga.Arawareta.S02(?=.*ADWeb) => Yasei.no.Last.Boss.ga.Arawareta.S01 && S01 <> 2026 >> EP+12`,
+		`S01 <> 2025 >> EP+50`,
+	}
+	pmSwallowed, err := eng.ParseWithExtra(
+		ctx,
+		"Swallowed Star S01 2020 2160p WEB-DL H265 AAC-HHWEB",
+		"吞噬星空 | 第01-88集 | 4K | 类型:科幻/动画 | 主演:赵乾景/黄进泽/张若瑜/谢莹/宋国庆",
+		nil,
+		compoundWords,
+	)
+	if err != nil {
+		t.Fatalf("ParseWithExtra 失败: %v", err)
+	}
+	if pmSwallowed.BeginEpisode == nil || *pmSwallowed.BeginEpisode != 1 || pmSwallowed.EndEpisode == nil || *pmSwallowed.EndEpisode != 88 {
+		t.Fatalf("吞噬星空不应被无关复合规则/年份不符偏移规则误偏，期望 E01-E88，实际 SE=%q ApplyWords=%v", pmSwallowed.SeasonEpisode, pmSwallowed.ApplyWords)
+	}
+	if len(pmSwallowed.ApplyWords) != 0 {
+		t.Fatalf("吞噬星空不应命中无关复合规则，实际 ApplyWords=%v", pmSwallowed.ApplyWords)
+	}
+
+	// 7. 正向回归：真正命中左侧替换与主标题后定位（2025）时，副标题 第01-12集 仍应准确偏移为 E105-E116
+	pmApotheosis, err := eng.ParseWithExtra(
+		ctx,
+		"Apotheosis.S03 2025 2160p WEB-DL H265-ADWeb",
+		"百炼成神 | 第01-12集 | 4K",
+		nil,
+		compoundWords[:3],
+	)
+	if err != nil {
+		t.Fatalf("ParseWithExtra 失败: %v", err)
+	}
+	if pmApotheosis.BeginEpisode == nil || *pmApotheosis.BeginEpisode != 105 || pmApotheosis.EndEpisode == nil || *pmApotheosis.EndEpisode != 116 {
+		t.Fatalf("百炼成神命中复合规则期望偏移为 E105-E116，实际 SE=%q ApplyWords=%v", pmApotheosis.SeasonEpisode, pmApotheosis.ApplyWords)
+	}
 }

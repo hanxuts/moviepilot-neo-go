@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -40,9 +40,16 @@ import {
 } from '@/design-system'
 import { api } from '@/lib/api/client'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
-import { getInstalledPlugin, isPluginPendingGrant, isPluginUIESMAuthorized, rollbackPlugin } from '@/api/plugins'
+import {
+  getInstalledPlugin,
+  getMemberPluginView,
+  isPluginPendingGrant,
+  isPluginUIESMAuthorized,
+  rollbackPlugin,
+} from '@/api/plugins'
 import { DeclarativeRenderer, type DeclarativeSchema } from '@/plugin-runtime/DeclarativeRenderer'
 import { EsmPluginMount, usesSandboxIframe } from '@/plugin-runtime/EsmPluginMount'
+import { useAuthStore } from '@/stores/authStore'
 import { useUIStore } from '@/stores/uiStore'
 import { PluginPermissionDialog } from './PluginPermissionDialog'
 import { PluginTrustBadge } from './PluginTrustBadge'
@@ -53,6 +60,8 @@ export default function PluginDetailPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const openLogModal = useUIStore(s => s.openLogModal)
+  const user = useAuthStore(s => s.user)
+  const isSuperuser = user ? Boolean(user.is_superuser) : true
   const pluginId = decodeURIComponent(id)
 
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
@@ -70,15 +79,16 @@ export default function PluginDetailPage() {
   }, [pluginId])
 
   const metaQ = useQuery({
-    queryKey: ['plugin', 'detail', pluginId],
-    queryFn: () => getInstalledPlugin(pluginId),
+    queryKey: ['plugin', isSuperuser ? 'detail' : 'member-view', pluginId],
+    queryFn: () => (isSuperuser ? getInstalledPlugin(pluginId) : getMemberPluginView(pluginId)),
     enabled: Boolean(pluginId),
+    retry: isSuperuser ? undefined : false,
   })
 
   const pageSchemaQ = useQuery({
     queryKey: ['plugin', 'page', pluginId],
     queryFn: () => api.get<DeclarativeSchema | { data?: DeclarativeSchema }>(`plugin/page/${encodeURIComponent(pluginId)}`),
-    enabled: Boolean(pluginId),
+    enabled: Boolean(pluginId) && isSuperuser,
     retry: false,
   })
 
@@ -185,7 +195,34 @@ export default function PluginDetailPage() {
   const refreshPanel = () => {
     setPanelRevision(value => value + 1)
     void metaQ.refetch()
-    void pageSchemaQ.refetch()
+    if (isSuperuser) {
+      void pageSchemaQ.refetch()
+    }
+  }
+
+  // 普通家庭成员视角：未获授权插件静默重定向至推荐页（零 403 Toast）；已授权插件隐藏运维顶栏，呈现无干扰全画布个人报告
+  if (!isSuperuser) {
+    if (metaQ.isLoading) {
+      return <Skeleton className="h-72 w-full rounded-xl" />
+    }
+    if (metaQ.isError || !plugin || !isActive || !useCustomMount) {
+      return <Navigate to="/recommend" replace />
+    }
+    return (
+      <div className="w-full min-w-0">
+        <EsmPluginMount
+          key={`${pluginId}:${panelRevision}`}
+          pluginId={pluginId}
+          esmUrl={rawEsmEntry}
+          esmCss={rawEsmCss}
+          iframeUrl={rawIframeEntry}
+          trustLevel={plugin.trust_level}
+          mountProtocol={mountProtocol}
+          uiEsmAuthorized={uiEsmAuthorized}
+          assetsVersion={plugin.assets_version || plugin.version}
+        />
+      </div>
+    )
   }
 
   return (

@@ -1505,15 +1505,18 @@ func (s *Server) handleMediaRecognizeFile(w http.ResponseWriter, r *http.Request
 			Type:      domain.MediaTypeUnknown,
 		}
 	}
+	extMode := s.currentExtModelMode()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":    true,
-		"path":       rawPath,
-		"meta_info":  parsed,
-		"media_info": media,
+		"success":        true,
+		"path":           rawPath,
+		"ext_model_mode": extMode,
+		"meta_info":      parsed,
+		"media_info":     media,
 		"data": map[string]any{
-			"path":       rawPath,
-			"meta_info":  parsed,
-			"media_info": media,
+			"path":           rawPath,
+			"ext_model_mode": extMode,
+			"meta_info":      parsed,
+			"media_info":     media,
 		},
 	})
 }

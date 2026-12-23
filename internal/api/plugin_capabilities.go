@@ -140,6 +140,12 @@ func NewFullPluginCapabilities(deps PluginCapabilitiesDeps) pluginhost.Capabilit
 	caps.WorkflowRefs = &pluginWorkflowRefAdapter{
 		db: deps.DB,
 	}
+	caps.AnnualStats = &pluginAnnualStatsAdapter{
+		db:         deps.DB,
+		ms:         deps.MediaServer,
+		tmdb:       deps.TMDB,
+		signSecret: deps.StreamSignSecret,
+	}
 	return caps
 }
 

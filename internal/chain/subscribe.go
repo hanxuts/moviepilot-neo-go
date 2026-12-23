@@ -3507,11 +3507,45 @@ func (c *SubscribeChain) executeSubscribeSearchWithOpts(
 		if shouldUseBestVersionScene(sub, "", sub.BestVersion, sub.HoldForBestVersion) {
 			searchScene = "best_version"
 		}
+		var requireEpisodes []int
+		if sub.Type == domain.MediaTypeTV {
+			// 开启洗版时不传入固定缺失集早停阈值，避免低画质单语种先覆盖缺集导致跳过另一语种高画质主别名
+			hasBestVersion := sub.BestVersion
+			for _, plan := range versionPlans {
+				if plan.BestVersion {
+					hasBestVersion = true
+					break
+				}
+			}
+			if !hasBestVersion {
+				reqSet := make(map[int]struct{}, len(targetEpisodes))
+				for _, ep := range targetEpisodes {
+					if ep > 0 {
+						reqSet[ep] = struct{}{}
+					}
+				}
+				for _, plan := range versionPlans {
+					for ep := range plan.MissingSet {
+						if ep > 0 {
+							reqSet[ep] = struct{}{}
+						}
+					}
+				}
+				if len(reqSet) > 0 {
+					requireEpisodes = make([]int, 0, len(reqSet))
+					for ep := range reqSet {
+						requireEpisodes = append(requireEpisodes, ep)
+					}
+					sort.Ints(requireEpisodes)
+				}
+			}
+		}
 		searchParams := SearchChainParams{
 			Keywords:           buildSubscribeKeywords(sub),
 			MediaType:          sub.Type,
 			MediaCategory:      searchMedia.Category,
 			Season:             seasonPtr,
+			RequireEpisodes:    requireEpisodes,
 			SiteIDs:            siteIDs,
 			FilterProfileName:  profileName,
 			FilterProfileNames: sub.FilterGroups,
@@ -3523,6 +3557,7 @@ func (c *SubscribeChain) executeSubscribeSearchWithOpts(
 			BypassCache:       strings.EqualFold(strings.TrimSpace(trigger), "force"),
 			Media:             searchMedia,
 			SubscribeID:       sub.ID,
+			ExtraCustomWords:  parseSubscribeCustomWords(sub.CustomWords),
 			EpisodeGroup:      subEpisodeGroupString(sub),
 			EpisodeRemapScene: "subscribe",
 			EpisodeRemapHook:  c.deps.EpisodeRemapHook,
@@ -7305,6 +7340,13 @@ func isTransientCancellationFailure(ctx context.Context, reason string) bool {
 		"too many requests",
 		"http 429",
 		"获取路径锁失败",
+		"oss error",
+		"accessdenied",
+		"client.timeout exceeded",
+		"awaiting headers",
+		"上传二次认证失败",
+		"初始化上传失败",
+		"无法确认远端文件状态",
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -10620,6 +10662,11 @@ func compileRSSCustomWordFilter(raw string) (alwaysRun bool, patterns []*regexp.
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		// @no-global / @isolated 需绕过全局词表缓存隔离解析；@global 可能承接全局前置改名级联触发后续规则，
+		// 均不可按字面正则预筛跳过，必须保守强制走 ParseWithExtra。
+		if strings.EqualFold(line, "@no-global") || strings.EqualFold(line, "@isolated") || strings.EqualFold(line, "@global") {
+			return true, nil
 		}
 		var lhs string
 		if idx := strings.Index(line, "=>"); idx >= 0 {

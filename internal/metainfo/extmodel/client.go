@@ -153,6 +153,7 @@ type cacheEntry struct {
 
 // Client 封装 TSLM v1/v2 HTTP 通信、能力探测、LRU 缓存、singleflight 去重与 3 次失败 60s 熔断器。
 type Client struct {
+	cfgMu sync.RWMutex
 	cfg   Config
 	sf    singleflight.Group
 	capSF singleflight.Group
@@ -193,7 +194,33 @@ func NewClient(cfg Config) *Client {
 
 // Config 返回当前客户端配置快照。
 func (c *Client) Config() Config {
-	return c.cfg
+	c.cfgMu.RLock()
+	cfg := c.cfg
+	c.cfgMu.RUnlock()
+	return cfg
+}
+
+// UpdateConfig 线程安全地热更新外置 TSLM 网关配置；当网关地址或令牌变化时自动重置能力探测缓存与熔断器。
+func (c *Client) UpdateConfig(cfg Config) {
+	if c == nil {
+		return
+	}
+	next := cfg.withDefaults()
+	c.cfgMu.Lock()
+	prev := c.cfg
+	c.cfg = next
+	c.cfgMu.Unlock()
+
+	if prev.Endpoint != next.Endpoint || prev.BearerToken != next.BearerToken {
+		c.capMu.Lock()
+		c.caps = nil
+		c.capsDone = false
+		c.capMu.Unlock()
+	}
+	c.cbMu.Lock()
+	c.consecFails = 0
+	c.circuitOpenTo = time.Time{}
+	c.cbMu.Unlock()
 }
 
 func drainAndClose(body io.ReadCloser) {
@@ -247,16 +274,17 @@ func truncateRunes(s string, maxLen int) string {
 // ProbeCapabilities 探测远端模型服务能力（GET /api/capabilities）；
 // 若返回 404，会继续以 POST /api/predict 实测校验是否为有效 TSLM v1 服务，避免任意 404 路由被误判为连通。
 func (c *Client) ProbeCapabilities(ctx context.Context) (*Capabilities, error) {
-	if err := validateEndpoint(c.cfg.Endpoint); err != nil {
+	cfg := c.Config()
+	if err := validateEndpoint(cfg.Endpoint); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.Endpoint+"/api/capabilities", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Endpoint+"/api/capabilities", nil)
 	if err != nil {
 		return nil, err
 	}
-	c.attachHeaders(req)
+	c.attachHeadersWith(req, cfg.BearerToken)
 
-	resp, err := c.cfg.HTTPClient.Do(req)
+	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
 		c.recordFailure()
 		return nil, err
@@ -348,18 +376,19 @@ func hasValidProbeEntity(spans []EntitySpan) bool {
 }
 
 func (c *Client) probeV1Predict(ctx context.Context) (*Capabilities, error) {
+	cfg := c.Config()
 	const sampleTitle = "The.Matrix.1999.1080p.BluRay.x264-GRP"
 	body, _ := json.Marshal(v1PredictReq{
 		Text:  sampleTitle,
 		Title: sampleTitle,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint+"/api/predict", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint+"/api/predict", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	c.attachHeaders(req)
+	c.attachHeadersWith(req, cfg.BearerToken)
 
-	resp, err := c.cfg.HTTPClient.Do(req)
+	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("extmodel: /api/capabilities 返回 404，降级探测 /api/predict 失败: %w", err)
 	}
@@ -456,11 +485,12 @@ func (c *Client) isCircuitOpen() bool {
 }
 
 func (c *Client) recordFailure() {
+	cfg := c.Config()
 	c.failures.Add(1)
 	c.cbMu.Lock()
 	c.consecFails++
-	if c.consecFails >= c.cfg.CircuitThreshold {
-		c.circuitOpenTo = c.nowFn().Add(c.cfg.CircuitCooldown)
+	if c.consecFails >= cfg.CircuitThreshold {
+		c.circuitOpenTo = c.nowFn().Add(cfg.CircuitCooldown)
 	}
 	c.cbMu.Unlock()
 }
@@ -510,9 +540,10 @@ func (c *Client) putCache(key string, pred *Prediction) {
 		c.cacheList.MoveToBack(elem)
 		return
 	}
+	maxEntries := c.Config().CacheMaxEntries
 	elem := c.cacheList.PushBack(cacheEntry{key: key, pred: &copied})
 	c.cacheMap[key] = elem
-	for c.cacheList.Len() > c.cfg.CacheMaxEntries {
+	for c.cacheList.Len() > maxEntries {
 		front := c.cacheList.Front()
 		if front == nil {
 			break
@@ -525,7 +556,7 @@ func (c *Client) putCache(key string, pred *Prediction) {
 
 // Predict 单条预测（自动走缓存 + singleflight 去重 + 熔断保护）。
 func (c *Client) Predict(ctx context.Context, title, subtitle string) (*Prediction, error) {
-	if c.cfg.Endpoint == "" {
+	if c.Config().Endpoint == "" {
 		return nil, errors.New("extmodel: endpoint not configured")
 	}
 	if c.isCircuitOpen() {
@@ -580,7 +611,8 @@ func (c *Client) PredictBatch(ctx context.Context, items []domain.RecognizeInput
 	if len(items) == 0 {
 		return nil, nil
 	}
-	if c.cfg.Endpoint == "" {
+	cfg := c.Config()
+	if cfg.Endpoint == "" {
 		return nil, errors.New("extmodel: endpoint not configured")
 	}
 	if c.isCircuitOpen() {
@@ -608,7 +640,7 @@ func (c *Client) PredictBatch(ctx context.Context, items []domain.RecognizeInput
 	}
 
 	if caps.SupportsV2 {
-		batchSize := c.cfg.BatchSize
+		batchSize := cfg.BatchSize
 		if caps.MaxBatchSize > 0 && caps.MaxBatchSize < batchSize {
 			batchSize = caps.MaxBatchSize
 		}
@@ -640,9 +672,13 @@ func (c *Client) PredictBatch(ctx context.Context, items []domain.RecognizeInput
 }
 
 func (c *Client) attachHeaders(req *http.Request) {
+	c.attachHeadersWith(req, c.Config().BearerToken)
+}
+
+func (c *Client) attachHeadersWith(req *http.Request, token string) {
 	req.Header.Set("Content-Type", "application/json")
-	if c.cfg.BearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.BearerToken)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 }
 
@@ -660,19 +696,20 @@ type v1PredictResp struct {
 }
 
 func (c *Client) callV1Single(ctx context.Context, title, subtitle, modelHash string) (*Prediction, error) {
+	cfg := c.Config()
 	c.reqs.Add(1)
 	body, _ := json.Marshal(v1PredictReq{
 		Text:     title,
 		Title:    title,
 		Subtitle: subtitle,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint+"/api/predict", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint+"/api/predict", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	c.attachHeaders(req)
+	c.attachHeadersWith(req, cfg.BearerToken)
 
-	resp, err := c.cfg.HTTPClient.Do(req)
+	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
 		c.recordFailure()
 		return nil, err
@@ -727,19 +764,20 @@ type v2BatchResp struct {
 }
 
 func (c *Client) callV2Batch(ctx context.Context, items []domain.RecognizeInput, modelHash string) ([]*Prediction, error) {
+	cfg := c.Config()
 	c.reqs.Add(1)
 	reqBody := v2BatchReq{Items: make([]v2BatchItem, len(items))}
 	for i, it := range items {
 		reqBody.Items[i] = v2BatchItem{Title: it.Title, Subtitle: it.Subtitle}
 	}
 	body, _ := json.Marshal(reqBody)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint+"/api/v2/predict/batch", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Endpoint+"/api/v2/predict/batch", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	c.attachHeaders(req)
+	c.attachHeadersWith(req, cfg.BearerToken)
 
-	resp, err := c.cfg.HTTPClient.Do(req)
+	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
 		c.recordFailure()
 		return nil, err
@@ -990,12 +1028,22 @@ func (h *HybridRecognizer) ParseWithExtra(ctx context.Context, title, subtitle s
 	return h.applyExtModel(ctx, title, subtitle, false, base, err)
 }
 
+// ParseWithExtraFull 在保留 dirChain / isFile / labels 的同时叠加额外自定义识别词，供 .torrent 预检与自动整理链路调用。
+func (h *HybridRecognizer) ParseWithExtraFull(ctx context.Context, title, subtitle string, dirChain []string, isFile bool, labels []string, extraCustomWords []string) (*domain.ParsedMedia, error) {
+	base, err := h.neolex.ParseWithExtraFull(ctx, title, subtitle, dirChain, isFile, labels, extraCustomWords)
+	return h.applyExtModel(ctx, title, subtitle, isFile, base, err)
+}
+
 func (h *HybridRecognizer) applyExtModel(ctx context.Context, title, subtitle string, isFile bool, base *domain.ParsedMedia, err error) (*domain.ParsedMedia, error) {
-	if err != nil || h.client == nil || h.client.cfg.Mode == ModeOff || h.client.cfg.Endpoint == "" {
+	if err != nil || h.client == nil {
+		return base, err
+	}
+	cfg := h.client.Config()
+	if cfg.Mode == ModeOff || cfg.Endpoint == "" {
 		return base, err
 	}
 
-	mode := h.client.cfg.Mode
+	mode := cfg.Mode
 	switch mode {
 	case ModeShadowCompare:
 		// 影子模式：有界异步比对记录 Diff 指标，严禁阻塞主链或改动线上返回结果
@@ -1003,7 +1051,7 @@ func (h *HybridRecognizer) applyExtModel(ctx context.Context, title, subtitle st
 		return base, nil
 
 	case ModeIngestAndFallback:
-		if !shouldFallbackToExtModel(title, subtitle, isFile, base, h.client.cfg.ConfidenceThreshold) {
+		if !shouldFallbackToExtModel(title, subtitle, isFile, base, cfg.ConfidenceThreshold) {
 			return base, nil
 		}
 		if pred, perr := h.client.Predict(ctx, title, subtitle); perr == nil && pred != nil {
@@ -1025,11 +1073,15 @@ func (h *HybridRecognizer) applyExtModel(ctx context.Context, title, subtitle st
 // ParseBatch 实现 domain.MediaRecognizer：在 batch_all / prefer_model 模式下启用 MicroBatch 批量外置模型预测。
 func (h *HybridRecognizer) ParseBatch(ctx context.Context, items []domain.RecognizeInput) ([]*domain.ParsedMedia, error) {
 	bases, err := h.neolex.ParseBatch(ctx, items)
-	if err != nil || h.client == nil || h.client.cfg.Mode == ModeOff || h.client.cfg.Endpoint == "" {
+	if err != nil || h.client == nil {
+		return bases, err
+	}
+	cfg := h.client.Config()
+	if cfg.Mode == ModeOff || cfg.Endpoint == "" {
 		return bases, err
 	}
 
-	mode := h.client.cfg.Mode
+	mode := cfg.Mode
 	switch mode {
 	case ModeBatchAll, ModePreferModel:
 		preds, perr := h.client.PredictBatch(ctx, items)
@@ -1052,7 +1104,7 @@ func (h *HybridRecognizer) ParseBatch(ctx context.Context, items []domain.Recogn
 		var needIdx []int
 		var needItems []domain.RecognizeInput
 		for i, pm := range bases {
-			if shouldFallbackToExtModel(items[i].Title, items[i].Subtitle, items[i].IsFile, pm, h.client.cfg.ConfidenceThreshold) {
+			if shouldFallbackToExtModel(items[i].Title, items[i].Subtitle, items[i].IsFile, pm, cfg.ConfidenceThreshold) {
 				needIdx = append(needIdx, i)
 				needItems = append(needItems, items[i])
 			}
@@ -1231,7 +1283,17 @@ func intPtrEqual(a, b *int) bool {
 // 4. "全N集"/"共N集" 仅写入 TotalEpisode，绝不误判为单集 BeginEpisode=N；
 // 5. TITLE_ALT 在 ENName 为空时兜底写入；LANG_TAG 归入 SubtitleTags/AudioTags（去重）。
 func mergePredictionIntoMedia(pm *domain.ParsedMedia, pred *Prediction, preferModel bool) {
-	if pm == nil || pred == nil || len(pred.Entities) == 0 {
+	if pm == nil || pred == nil {
+		return
+	}
+	pm.ExtModelUsed = true
+	if pred.Protocol != "" {
+		pm.ExtModelProtocol = pred.Protocol
+	}
+	if pred.ModelHash != "" {
+		pm.ExtModelHash = pred.ModelHash
+	}
+	if len(pred.Entities) == 0 {
 		return
 	}
 	ordered := make([]EntitySpan, len(pred.Entities))
@@ -1451,6 +1513,7 @@ func mergePredictionIntoMedia(pm *domain.ParsedMedia, pred *Prediction, preferMo
 	}
 
 	if applied {
+		pm.ExtModelApplied = true
 		if preferModel {
 			pm.SourceEngine = pred.Protocol
 		} else {

@@ -68,6 +68,11 @@ import { api } from '@/lib/api/client'
 import { assertApiSuccess } from '@/lib/api/assertSuccess'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { stripHtmlToPlainText } from '@/lib/plainText'
+import {
+  resolveRecognizeDialectBadge,
+  resolveRecognizeModelBadge,
+  resolveRecognizeTypeBadge,
+} from '@/lib/recognizeMetaDisplay'
 import type { MediaItem, ParsedMetaInfo } from '@/lib/api/types'
 import { extractRuleProfiles } from '@/features/search/searchSelection'
 import { CacheManagerModal, ModuleHealthCheckPanel, NetTestModal } from './NetTestAndCacheModals'
@@ -89,6 +94,7 @@ export type ActiveShortcutModal =
 
 interface RecognizeResponse {
   success?: boolean
+  ext_model_mode?: string
   meta_info?: ParsedMetaInfo & {
     org_string?: string
     original_name?: string
@@ -99,6 +105,10 @@ interface RecognizeResponse {
     dv_profile?: string
     overall_confidence?: number
     source_engine?: string
+    ext_model_used?: boolean
+    ext_model_applied?: boolean
+    ext_model_protocol?: string
+    ext_model_hash?: string
     edition?: string
     subtitle_tags?: string[]
     audio_tags?: string[]
@@ -107,6 +117,7 @@ interface RecognizeResponse {
   }
   media_info?: MediaItem | null
   data?: {
+    ext_model_mode?: string
     meta_info?: RecognizeResponse['meta_info']
     media_info?: MediaItem | null
   }
@@ -154,6 +165,7 @@ function RecognizeModal({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewCopied, setPreviewCopied] = useState(false)
   const previewSeqRef = useRef(0)
+  const resultPanelRef = useRef<HTMLDivElement | null>(null)
 
   const savableWords = useMemo(() => parseSavableCustomWordLines(customWords), [customWords])
 
@@ -183,11 +195,22 @@ function RecognizeModal({
         isfile: isFile ? 'true' : undefined,
       })
       assertApiSuccess(data, '名称识别失败')
-      return { data, cleanTitle, cleanSubtitle }
+      return { data, cleanTitle, cleanSubtitle, effectiveCustomWords }
     },
-    onSuccess: async ({ data, cleanTitle, cleanSubtitle }) => {
+    onSuccess: async ({ data, cleanTitle, cleanSubtitle, effectiveCustomWords }) => {
       setResult(data)
       setPreviewPath('')
+      // 移动端单列纵向排布时，识别完成后自动定位至结果区，避免停留在表单区看不到新结果
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        window.requestAnimationFrame(() => {
+          const el = resultPanelRef.current
+          if (el && typeof el.scrollIntoView === 'function') {
+            const reduced =
+              typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+          }
+        })
+      }
       const mInfo = data?.media_info || data?.data?.media_info
       const metaInfo = data?.meta_info || data?.data?.meta_info
       const filetype = mInfo?.type || metaInfo?.type
@@ -198,8 +221,10 @@ function RecognizeModal({
         const prev = await api.get<TransferNamePreviewResponse>('transfer/name', {
           filename: cleanTitle,
           subtitle: cleanSubtitle || undefined,
+          custom_words: effectiveCustomWords,
           filetype: filetype || undefined,
           tmdbid: tmdbid ? String(tmdbid) : undefined,
+          isfile: isFile ? 'true' : undefined,
         })
         if (previewSeqRef.current === reqSeq && prev?.data?.name) {
           setPreviewPath(prev.data.name)
@@ -214,6 +239,22 @@ function RecognizeModal({
     },
     onError: err => toast.error(err instanceof Error ? err.message : '名称识别失败'),
   })
+
+  const submitRecognize = () => {
+    if (!title.trim()) {
+      toast.warning('请输入要识别的标题或文件名')
+      return
+    }
+    if (recognizeMut.isPending) return
+    recognizeMut.mutate()
+  }
+
+  const handleShortcutKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault()
+      submitRecognize()
+    }
+  }
 
   const appendGlobalWordsMut = useMutation({
     mutationFn: async () => {
@@ -250,7 +291,11 @@ function RecognizeModal({
 
   const meta = result?.meta_info || result?.data?.meta_info
   const media = result?.media_info || result?.data?.media_info
+  const extModelMode = result?.ext_model_mode || result?.data?.ext_model_mode
   const appliedWords = Array.isArray(meta?.apply_words) ? meta.apply_words.filter(Boolean) : []
+  const modelBadge = useMemo(() => resolveRecognizeModelBadge(meta, extModelMode), [meta, extModelMode])
+  const dialectBadge = useMemo(() => resolveRecognizeDialectBadge(meta?.dialect), [meta?.dialect])
+  const typeBadge = useMemo(() => resolveRecognizeTypeBadge(meta?.type, media?.type), [meta?.type, media?.type])
 
   const seasonEpisodeText = (() => {
     if (!meta) return ''
@@ -294,6 +339,37 @@ function RecognizeModal({
     }
   }
 
+  const specTags = useMemo(() => {
+    if (!meta) return []
+    const raw = [
+      meta.resource_pix,
+      meta.resource_type,
+      meta.web_source,
+      meta.edition,
+      meta.video_encode,
+      meta.audio_encode,
+      meta.dynamic_range || meta.resource_effect,
+      meta.resource_team || meta.release_group,
+      meta.customization ? `占位:${meta.customization}` : undefined,
+      ...(meta.subtitle_tags || []),
+      ...(meta.audio_tags || []),
+    ]
+    const seen = new Set<string>()
+    if (meta.dv_profile) {
+      seen.add(meta.dv_profile.trim().toLowerCase())
+    }
+    const out: string[] = []
+    for (const item of raw) {
+      const cleaned = typeof item === 'string' ? item.trim() : ''
+      if (!cleaned) continue
+      const key = cleaned.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(cleaned)
+    }
+    return out
+  }, [meta])
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[65rem]">
@@ -305,26 +381,36 @@ function RecognizeModal({
           <DialogDescription>输入片名或文件名，实时预览识别与重命名路径</DialogDescription>
         </DialogHeader>
         <DialogBody className="p-0 flex-1 min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden">
-          <div className="flex flex-col lg:flex-row flex-1 min-h-0 lg:overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
-            {/* 左栏：输入与临时识别词 */}
+          <div className="flex flex-col lg:flex-row lg:flex-1 lg:min-h-0 lg:overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
+            {/* 左栏：输入与临时识别词（移动端 shrink-0 禁止纵向挤压溢出，桌面端独立滚动） */}
             <form
               onSubmit={e => {
                 e.preventDefault()
-                if (!title.trim()) {
-                  toast.warning('请输入要识别的标题或文件名')
-                  return
-                }
-                recognizeMut.mutate()
+                submitRecognize()
               }}
-              className="lg:w-[42%] lg:shrink-0 p-5 space-y-4 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))]"
+              className="shrink-0 lg:w-[42%] p-4 sm:p-5 space-y-4 lg:min-h-0 lg:overflow-y-auto"
             >
               <div>
-                <Label htmlFor="recognize-title">标题 / 文件名</Label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <Label htmlFor="recognize-title" className="mb-0">
+                    标题 / 文件名
+                  </Label>
+                  {title.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTitle('')}
+                      className="mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
                 <Textarea
                   id="recognize-title"
                   rows={2}
                   value={title}
                   onChange={e => setTitle(e.target.value)}
+                  onKeyDown={handleShortcutKeyDown}
                   placeholder="例如：[ANi] 葬送的芙莉莲 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4"
                 />
               </div>
@@ -335,12 +421,13 @@ function RecognizeModal({
                   id="recognize-subtitle"
                   value={subtitle}
                   onChange={e => setSubtitle(e.target.value)}
+                  onKeyDown={handleShortcutKeyDown}
                   placeholder="种子站副标题或目录备注"
                 />
               </div>
 
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <Label htmlFor="recognize-custom-words" className="mb-0">
                     临时自定义识别词
                   </Label>
@@ -360,12 +447,13 @@ function RecognizeModal({
                   rows={4}
                   value={customWords}
                   onChange={e => setCustomWords(e.target.value)}
+                  onKeyDown={handleShortcutKeyDown}
                   placeholder="可选，每行一条临时识别词，仅本次试跑生效"
                   className="font-mono text-xs leading-5"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
+              <div className="rounded-[9px] bg-[var(--surface-recessed)]/75 px-3 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--fg-secondary)] cursor-pointer select-none">
                   <Switch checked={mergeGlobalWords} onCheckedChange={setMergeGlobalWords} />
                   <span>叠加全局词表</span>
@@ -376,11 +464,12 @@ function RecognizeModal({
                 </label>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--mp-hairline)] flex-wrap">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
+                  className="w-full sm:w-auto"
                   disabled={savableWords.length === 0}
                   loading={appendGlobalWordsMut.isPending}
                   onClick={() => appendGlobalWordsMut.mutate()}
@@ -388,38 +477,73 @@ function RecognizeModal({
                   <Plus className="h-3.5 w-3.5" />
                   追加到全局词表
                 </Button>
-                <Button type="submit" variant="primary" size="sm" loading={recognizeMut.isPending}>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  loading={recognizeMut.isPending}
+                >
                   <Search className="h-3.5 w-3.5" />
                   开始识别
                 </Button>
               </div>
             </form>
 
-            {/* 右栏：Hero 卡片 + 识别前后对比 + 整理路径预览 */}
-            <div className="lg:flex-1 min-w-0 p-5 space-y-4 min-h-0 lg:overflow-y-auto lg:max-h-[min(76vh,calc(100dvh-130px))] bg-[var(--surface-recessed)]/45">
-              {!meta ? (
-                <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center gap-2 text-xs text-[var(--fg-muted)]">
-                  <ScanText className="h-8 w-8 opacity-45" />
-                  <p>在左侧输入标题后点击「开始识别」查看解析详情与重命名预览</p>
+            {/* 右栏：Hero 卡片 + 词法解析 + 识别前后对比 + 整理路径预览 */}
+            <div
+              ref={resultPanelRef}
+              className="shrink-0 lg:shrink lg:flex-1 min-w-0 p-4 sm:p-5 space-y-4 lg:min-h-0 lg:overflow-y-auto bg-[var(--surface-recessed)]/45"
+            >
+              {recognizeMut.isPending && !meta ? (
+                <div className="space-y-4" aria-busy="true" aria-label="正在识别名称">
+                  <Well padding="sm" className="flex items-center gap-3">
+                    <Skeleton className="w-[56px] h-[84px] rounded-lg shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <Skeleton className="h-4 w-2/3" />
+                      <Skeleton className="h-3 w-1/2" />
+                      <Skeleton className="h-3 w-full" />
+                    </div>
+                  </Well>
+                  <Well padding="sm" className="space-y-3">
+                    <Skeleton className="h-4 w-1/2" />
+                    <div className="flex flex-wrap gap-1.5">
+                      <Skeleton className="h-5 w-14 rounded-md" />
+                      <Skeleton className="h-5 w-20 rounded-md" />
+                      <Skeleton className="h-5 w-16 rounded-md" />
+                    </div>
+                  </Well>
+                  <Well padding="sm" className="space-y-2">
+                    <Skeleton className="h-3.5 w-24" />
+                    <Skeleton className="h-8 w-full rounded-lg" />
+                  </Well>
+                </div>
+              ) : !meta ? (
+                <div className="lg:h-full min-h-[168px] lg:min-h-[260px] flex flex-col items-center justify-center text-center gap-3 px-4 text-xs text-[var(--fg-muted)]">
+                  <div className="h-10 w-10 rounded-[10px] bg-[var(--tile-bg)] flex items-center justify-center text-[var(--fg-muted)]">
+                    <ScanText className="h-5 w-5" />
+                  </div>
+                  <p className="max-w-[34ch] leading-5">
+                    输入片名或文件名并点击「开始识别」，实时查看匹配媒体、词法拆解与重命名路径
+                  </p>
                 </div>
               ) : (
-                <>
-                  {/* 1. 媒体匹配 Hero 卡片 */}
+                <div className={cn('space-y-4 transition-opacity duration-150', recognizeMut.isPending && 'opacity-65')}>
+                  {/* 1. 媒体匹配 Hero 卡片（整卡语义化按钮，无嵌套 button，移动端零挤压） */}
                   {media && (
-                    <Well
-                      padding="none"
-                      interactive
+                    <button
+                      type="button"
                       onClick={openDetail}
-                      className="overflow-hidden relative cursor-pointer"
+                      className="group mp-tile w-full text-left overflow-hidden relative rounded-[10px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
                     >
                       {media.backdrop_path && (
-                        <div className="pointer-events-none absolute inset-0 opacity-20">
+                        <div className="pointer-events-none absolute inset-0 opacity-[0.14] dark:opacity-20">
                           <img src={media.backdrop_path} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
-                          <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-surface)] via-[var(--bg-surface)]/80 to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-surface)] via-[var(--bg-surface)]/90 to-[var(--bg-surface)]/55" />
                         </div>
                       )}
-                      <div className="relative p-4 flex items-center gap-3">
-                        <div className="w-[54px] h-[80px] rounded-[8px] overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)] shrink-0 flex items-center justify-center">
+                      <div className="relative p-4 flex items-start gap-3">
+                        <div className="w-[56px] h-[84px] rounded-lg overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)] shrink-0 flex items-center justify-center">
                           {media.poster_path ? (
                             <img src={media.poster_path} alt={media.title || ''} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : media.type === '电视剧' ? (
@@ -428,11 +552,17 @@ function RecognizeModal({
                             <Film className="h-5 w-5 text-[var(--fg-muted)]" />
                           )}
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold text-[var(--fg-primary)] truncate">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-sm font-semibold leading-snug text-[var(--fg-primary)] line-clamp-2">
                               {media.title}
                             </span>
+                            <span className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-md bg-[var(--tile-bg)] group-hover:bg-[var(--tile-hover-bg)] px-2 py-0.5 mp-text-ui font-medium text-[var(--fg-secondary)] group-hover:text-[var(--fg-primary)] transition-colors">
+                              <span>详情</span>
+                              <ArrowRight className="h-3 w-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             {media.year && (
                               <span className="text-xs text-[var(--fg-muted)] tabular-nums">({media.year})</span>
                             )}
@@ -442,94 +572,96 @@ function RecognizeModal({
                           {(() => {
                             const mediaOverview = stripHtmlToPlainText(media.overview)
                             return mediaOverview ? (
-                              <p className="mt-1 text-xs text-[var(--fg-secondary)] line-clamp-2 leading-5">
+                              <p className="text-xs text-[var(--fg-secondary)] line-clamp-2 leading-5">
                                 {mediaOverview}
                               </p>
                             ) : null
                           })()}
                         </div>
-                        <Button size="xs" variant="secondary" type="button" className="shrink-0">
-                          详情
-                          <ArrowRight className="h-3 w-3" />
-                        </Button>
                       </div>
-                    </Well>
+                    </button>
                   )}
 
-                  {/* 2. NeoLex v2 词法解析与保留字段 */}
+                  {/* 2. 词法/模型解析与保留字段 */}
                   <Well padding="sm" className="space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="space-y-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[14px] font-semibold text-[var(--fg-primary)]">
+                        <span className="text-[14px] font-semibold leading-snug text-[var(--fg-primary)]">
                           {meta.title || meta.cn_name || meta.en_name || '未提取片名'}
                         </span>
                         {meta.year && <Badge tone="neutral">{meta.year}</Badge>}
-                        {meta.type && <Badge tone="accent">{meta.type}</Badge>}
+                        {typeBadge && (
+                          <span title={typeBadge.tooltip}>
+                            <Badge tone={typeBadge.tone}>{typeBadge.label}</Badge>
+                          </span>
+                        )}
                         {seasonEpisodeText && <Badge tone="ok">{seasonEpisodeText}</Badge>}
                         {meta.content_variant && <Badge tone="warn">变体: {meta.content_variant}</Badge>}
                       </div>
-                      <div className="flex items-center gap-2 mp-text-ui text-[var(--fg-muted)] tabular-nums">
-                        {meta.dialect && <Badge tone="neutral">方言:{meta.dialect}</Badge>}
-                        {typeof meta.overall_confidence === 'number' && meta.overall_confidence > 0 && (
-                          <Badge tone="ok">置信 {(meta.overall_confidence * 100).toFixed(0)}%</Badge>
-                        )}
-                        {meta.dv_profile && <Badge tone="accent">{meta.dv_profile}</Badge>}
-                      </div>
+                      {(modelBadge || dialectBadge || (typeof meta.overall_confidence === 'number' && meta.overall_confidence > 0) || meta.dv_profile) && (
+                        <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
+                          {modelBadge && (
+                            <span title={modelBadge.tooltip}>
+                              <Badge tone={modelBadge.tone}>{modelBadge.label}</Badge>
+                            </span>
+                          )}
+                          {dialectBadge && (
+                            <span title={dialectBadge.tooltip}>
+                              <Badge tone="neutral">{dialectBadge.label}</Badge>
+                            </span>
+                          )}
+                          {typeof meta.overall_confidence === 'number' && meta.overall_confidence > 0 && (
+                            <Badge tone="ok">置信 {(meta.overall_confidence * 100).toFixed(0)}%</Badge>
+                          )}
+                          {meta.dv_profile && <Badge tone="accent">{meta.dv_profile}</Badge>}
+                        </div>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        meta.resource_pix,
-                        meta.resource_type,
-                        meta.web_source,
-                        meta.edition,
-                        meta.video_encode,
-                        meta.audio_encode,
-                        meta.dynamic_range || meta.resource_effect,
-                        meta.dv_profile,
-                        meta.resource_team || meta.release_group,
-                        meta.customization ? `占位:${meta.customization}` : undefined,
-                        ...(meta.subtitle_tags || []),
-                        ...(meta.audio_tags || []),
-                      ]
-                        .filter(Boolean)
-                        .map((tag, i) => (
+                    {specTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                        {specTags.map((tag, i) => (
                           <span
                             key={`${tag}-${i}`}
-                            className="inline-flex items-center h-5 px-1.5 rounded-[5px] bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-secondary)]"
+                            className="inline-flex items-center h-[22px] px-2 rounded-md bg-[var(--tile-bg)] mp-text-ui text-[var(--fg-secondary)]"
                           >
                             {tag}
                           </span>
                         ))}
-                    </div>
+                      </div>
+                    )}
                   </Well>
 
                   {/* 3. 识别前后对比与命中识别词 */}
-                  <Well padding="sm" className="space-y-2 text-xs">
+                  <Well padding="sm" className="space-y-3 text-xs">
                     <div className="font-semibold text-[var(--fg-primary)] flex items-center gap-1.5">
                       <Tag className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                       <span>识别前后对比</span>
                     </div>
-                    <div className="space-y-1.5 text-xs">
-                      <div className="flex items-start gap-2">
-                        <span className="text-[var(--fg-muted)] shrink-0 w-14">原始输入</span>
-                        <span className="font-mono text-[var(--fg-secondary)] break-all mp-privacy">{title.trim()}</span>
+                    <div className="space-y-2 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-3">
+                        <span className="mp-text-ui text-[var(--fg-muted)] shrink-0 sm:w-14">原始输入</span>
+                        <span className="font-mono text-xs leading-5 text-[var(--fg-secondary)] break-all mp-privacy">
+                          {title.trim()}
+                        </span>
                       </div>
-                      <div className="flex items-start gap-2">
-                        <span className="text-[var(--fg-muted)] shrink-0 w-14">清洗结果</span>
-                        <span className="font-mono text-[var(--fg-primary)] break-all mp-privacy">
+                      <div className="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-3">
+                        <span className="mp-text-ui text-[var(--fg-muted)] shrink-0 sm:w-14">清洗结果</span>
+                        <span className="font-mono text-xs leading-5 text-[var(--fg-primary)] break-all mp-privacy">
                           {meta.org_string || meta.title || '—'}
                         </span>
                       </div>
                     </div>
                     {appliedWords.length > 0 && (
-                      <div className="pt-2 border-t border-[var(--mp-hairline)] space-y-1">
-                        <div className="mp-text-ui text-[var(--fg-muted)]">命中识别词 ({appliedWords.length})</div>
+                      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                        <div className="mp-text-ui text-[var(--fg-muted)] tabular-nums">
+                          命中识别词 ({appliedWords.length})
+                        </div>
                         <div className="flex flex-wrap gap-1.5">
                           {appliedWords.map((w, idx) => (
                             <span
                               key={`${w}-${idx}`}
-                              className="inline-flex items-center px-2 py-0.5 rounded-[5px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono mp-text-ui"
+                              className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono mp-text-ui break-all"
                             >
                               {w}
                             </span>
@@ -554,16 +686,16 @@ function RecognizeModal({
                       )}
                     </div>
                     {previewLoading ? (
-                      <Skeleton className="h-8 w-full" />
+                      <Skeleton className="h-8 w-full rounded-lg" />
                     ) : previewPath ? (
-                      <div className="rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-2 font-mono text-xs text-[var(--fg-primary)] break-all mp-privacy">
+                      <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 font-mono text-xs leading-5 text-[var(--fg-primary)] break-all mp-privacy">
                         {previewPath}
                       </div>
                     ) : (
                       <div className="text-xs text-[var(--fg-muted)]">暂无可用的重命名路径预览</div>
                     )}
                   </Well>
-                </>
+                </div>
               )}
             </div>
           </div>

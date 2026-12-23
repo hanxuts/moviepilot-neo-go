@@ -33,6 +33,7 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown
   formUrlEncoded?: Record<string, string>
   skipAuthRedirect?: boolean
+  skipForbiddenToast?: boolean
   rawResponse?: boolean
 }
 
@@ -79,7 +80,7 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
 }
 
 export async function apiRequest<T = any>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { params, body, formUrlEncoded, skipAuthRedirect, rawResponse, headers: inputHeaders, ...init } = options
+  const { params, body, formUrlEncoded, skipAuthRedirect, skipForbiddenToast, rawResponse, headers: inputHeaders, ...init } = options
   const url = buildApiUrl(path, params)
   const token = useAuthStore.getState().token
   const headers = new Headers(inputHeaders)
@@ -124,10 +125,12 @@ export async function apiRequest<T = any>(path: string, options: RequestOptions 
 
   if (res.status === 403) {
     const msg = extractErrorMessage(payload, '权限不足，无法执行该操作')
-    const now = Date.now()
-    if (now - lastForbiddenToastAt > 3000) {
-      lastForbiddenToastAt = now
-      toast.warning(msg)
+    if (!skipForbiddenToast) {
+      const now = Date.now()
+      if (now - lastForbiddenToastAt > 3000) {
+        lastForbiddenToastAt = now
+        toast.warning(msg)
+      }
     }
     throw new ApiError(msg, 403, payload)
   }

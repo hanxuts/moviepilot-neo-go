@@ -191,6 +191,7 @@ html.dark {
   --z-popover: 70;
   --z-toast: 80;
   --z-system: 100;
+  --z-tooltip: 120;
 }
 
 /* 亮色模式：洁净素纸材质阶梯（1:1 复刻旧版亮色主题） */

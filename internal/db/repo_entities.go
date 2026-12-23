@@ -347,10 +347,124 @@ func (d *DB) UpsertSite(ctx context.Context, s *SiteRow) (*SiteRow, error) {
 	return s, nil
 }
 
-// DeleteSiteByID 删除站点。
+// DeleteSiteByID 删除站点，并同步从全局站点列表配置（RssSites / IndexerSites）剔除已删除站点 ID。
 func (d *DB) DeleteSiteByID(ctx context.Context, id int64) error {
-	_, err := d.Exec(ctx, `DELETE FROM site WHERE id = ?`, id)
-	return err
+	if _, err := d.Exec(ctx, `DELETE FROM site WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return d.pruneSiteIDFromConfigLists(ctx, id, "RssSites", "IndexerSites")
+}
+
+func parseConfigSiteID(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, v > 0
+	case int:
+		return int64(v), v > 0
+	case int32:
+		return int64(v), v > 0
+	case uint64:
+		if v > 0 && v <= math.MaxInt64 {
+			return int64(v), true
+		}
+	case float64:
+		if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) && math.Trunc(v) == v && v <= float64(math.MaxInt64) {
+			return int64(v), true
+		}
+	case json.Number:
+		s := strings.TrimSpace(v.String())
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			return n, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+			return int64(f), true
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func extractConfigSiteIDList(raw any) ([]int64, bool) {
+	switch arr := raw.(type) {
+	case []any:
+		out := make([]int64, 0, len(arr))
+		for _, item := range arr {
+			if id, ok := parseConfigSiteID(item); ok {
+				out = append(out, id)
+			}
+		}
+		return out, true
+	case []int64:
+		out := make([]int64, 0, len(arr))
+		for _, id := range arr {
+			if id > 0 {
+				out = append(out, id)
+			}
+		}
+		return out, true
+	case []int:
+		out := make([]int64, 0, len(arr))
+		for _, id := range arr {
+			if id > 0 {
+				out = append(out, int64(id))
+			}
+		}
+		return out, true
+	case []string:
+		out := make([]int64, 0, len(arr))
+		for _, s := range arr {
+			if id, ok := parseConfigSiteID(s); ok {
+				out = append(out, id)
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func (d *DB) pruneSiteIDFromConfigLists(ctx context.Context, deletedID int64, keys ...string) error {
+	if d == nil || deletedID <= 0 {
+		return nil
+	}
+	for _, key := range keys {
+		raw, ok, err := d.GetConfig(ctx, key)
+		if err != nil {
+			return err
+		}
+		// 未配置态直接跳过，绝不凭空写入 [] 破坏「未配置=全站」默认语义
+		if !ok || raw == nil {
+			continue
+		}
+		ids, isList := extractConfigSiteIDList(raw)
+		if !isList || len(ids) == 0 {
+			continue
+		}
+		filtered := make([]int64, 0, len(ids))
+		seen := make(map[int64]struct{}, len(ids))
+		removed := false
+		for _, sid := range ids {
+			if sid == deletedID {
+				removed = true
+				continue
+			}
+			if _, dup := seen[sid]; dup {
+				continue
+			}
+			seen[sid] = struct{}{}
+			filtered = append(filtered, sid)
+		}
+		if !removed {
+			continue
+		}
+		if err := d.SetConfig(ctx, key, filtered); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SiteStatisticRow 对应 sitestatistic 表。

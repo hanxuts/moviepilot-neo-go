@@ -243,7 +243,7 @@ function normalizeStringArray(raw: unknown): string[] {
   if (Array.isArray(raw)) {
     for (const item of raw) push(item)
   } else if (typeof raw === 'string' && raw.trim()) {
-    for (const part of raw.split(/[,，、/]/)) push(part)
+    for (const part of raw.split(/[,，、|｜;；]/)) push(part)
   }
   return out
 }

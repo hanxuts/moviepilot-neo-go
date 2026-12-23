@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/domain"
 )
@@ -106,7 +107,6 @@ var (
 	reAnimeBodyEpisodeWord = regexp.MustCompile(`(?i)(?:\s+-\s+|\s+)Episode[\s._\-]+0*(\d{1,4})(?:\s*[-~～–—]\s*0*(\d{1,4}))?(?:\s+.*)?$`)
 	reAnimeBodyBareEP      = regexp.MustCompile(`(?i)(?:\s+-\s+|\s+)EP0*(\d{1,4})(?:v\d{1,2})?(?:\s*[-~～–—]\s*(?:EP?)?0*(\d{1,4})(?:v\d{1,2})?)?(?:$|[\s\[【(（])`)
 	reAnimeBodyWeekEp      = regexp.MustCompile(`(?i)(?:\s+-\s+|\s+)Week\s*0*(\d{1,3})(?:\s*[-~～–—]\s*(?:Week\s*)?0*(\d{1,3}))?(?:$|[\s\[【(（])`)
-	reLeadingReleaseDate   = regexp.MustCompile(`^(?:19|20)\d{2}[._\-]\d{1,2}[._\-]\d{1,2}[\s._\-]+`)
 	reTrailingBareEpFile   = regexp.MustCompile(`^(.+?)\s+(0[1-9]|[1-9]\d{1,3})$`)
 	reAliasENOrdinalEnd    = regexp.MustCompile(`(?i)\s+([2-9]|1\d)(?:nd|rd|th)$`)
 	reAliasENSeasonCompact = regexp.MustCompile(`(?i)(?:\s+|)(?:Season[\s._\-]*0*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)[\s._\-]+Season)\s*$`)
@@ -300,17 +300,31 @@ func parseDialectASceneCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 		return ev
 	}
 
+	// 剥离行首括号日期/年份前缀（如 `(2022.02.25)Title`、`(2022)Title`、`（2022）Title`）或裸发布日期前缀
+	var leadingPrefixYear string
+	var leadingPrefixBracketed bool
+	if hasLeadingDatePrefixCandidate(work) {
+		if rest, y, bracketed, ok := splitLeadingDatePrefix(work); ok {
+			work = rest
+			leadingPrefixYear = y
+			leadingPrefixBracketed = bracketed
+		}
+	}
+
 	// 处理首括号包裹的 Scene 点分隔电影或单括号站点/发布组前缀（如 "[The.Shawshank...][中文字幕]" / "[YTS.MX] The Shawshank..." / "[dongdongdong】 A New Dawn..."）
 	var leadingPrefixGroup string
+	leadingStripped := false
 	if (strings.HasPrefix(work, "[") || strings.HasPrefix(work, "【")) && len(tree.Nodes) > 0 {
 		if strings.IndexByte(tree.Nodes[0].Inner, '.') > 0 && reBracketDotSceneMovie.MatchString(tree.Nodes[0].Inner) {
 			work = strings.TrimSpace(tree.Nodes[0].Inner)
+			leadingStripped = true
 		} else if len(tree.Nodes) == 1 && len(tree.Segments) == 1 {
 			prefixInner := strings.TrimSpace(tree.Nodes[0].Inner)
 			if prefixInner != "" && !strings.Contains(prefixInner, ".") {
 				leadingPrefixGroup = prefixInner
 			}
 			work = strings.TrimSpace(tree.Segments[0].Text)
+			leadingStripped = true
 		}
 	}
 
@@ -319,6 +333,7 @@ func parseDialectASceneCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 		if loc := reLeadingChannelPrefix.FindStringIndex(work); loc != nil && loc[1] < len(work) {
 			ev.WebSource = "CCTV"
 			work = strings.TrimSpace(work[loc[1]:])
+			leadingStripped = true
 		}
 	}
 
@@ -367,13 +382,12 @@ func parseDialectASceneCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 	}
 
 	// 提取完整技术区属性与官组（先在整个串上做右侧无损定位）
-	// 剥离行首发布日期前缀（如 `2022.8.2.Twelve.Monkeys.1995...`），仅当后方仍含字母/中文片名时剥离
-	if len(work) >= 10 && (work[0] == '1' || work[0] == '2') {
-		if loc := reLeadingReleaseDate.FindStringIndex(work); loc != nil && loc[1] < len(work) {
-			rest := strings.TrimSpace(work[loc[1]:])
-			if containsLatinLetter(rest) || containsChinese(rest) {
-				work = rest
-			}
+	// 若首括号/频道剥离后露出新的行首日期/年份前缀，再尝试一次 O(1) 快筛剥离
+	if leadingPrefixYear == "" && leadingStripped && hasLeadingDatePrefixCandidate(work) {
+		if rest, y, bracketed, ok := splitLeadingDatePrefix(work); ok {
+			work = rest
+			leadingPrefixYear = y
+			leadingPrefixBracketed = bracketed
 		}
 	}
 
@@ -407,7 +421,14 @@ func parseDialectASceneCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 		techScope = work
 	}
 	extractSeasonEpisodeFromScene(work, techScope, &ev)
-	extractYearFromScene(leftPart, techScope, &ev)
+	// 若已剥离行首括号日期/年份前缀且无右侧分水岭（如 `(2019)1917.mkv`），
+	// 避免把纯片名区首词（如 `1917`）当成年份回退提取覆盖前缀年份。
+	if !(leadingPrefixBracketed && leadingPrefixYear != "" && rightPart == "") {
+		extractYearFromScene(leftPart, techScope, &ev)
+	}
+	if leadingPrefixYear != "" && ev.Year == "" {
+		ev.Year = leadingPrefixYear
+	}
 	if !cfg.skipHeavyMeta {
 		extractTechSpecs(techScope, &ev)
 		extractReleaseGroupDualWithMatcher(work, cfg.groupMatcher, &ev)
@@ -436,6 +457,343 @@ func parseDialectASceneCfg(tree LexTree, _ string, cfg dialectParseCfg) dialectE
 		}
 	}
 	return ev
+}
+
+// hasLeadingDatePrefixCandidate 内联 O(1) 首字节快筛，确保 99%+ 常规标题零函数调用开销。
+func hasLeadingDatePrefixCandidate(s string) bool {
+	if len(s) < 6 {
+		return false
+	}
+	switch s[0] {
+	case '(', '[', 0xEF, 0xE3:
+		return true
+	case '1', '2':
+		return len(s) >= 10 && (s[4] == '.' || s[4] == '-' || s[4] == '_')
+	default:
+		return false
+	}
+}
+
+// splitLeadingDatePrefix 剥离行首括号日期/年份前缀或裸日期前缀（O(1) 首字节快筛、零正则、零分配）：
+//   - 括号形式：(YYYY.MM.DD) / (YYYY-MM-DD) / (YYYY_MM_DD) / (YYYY) 及全角（...）、[...]、【...】
+//   - 裸日期形式：YYYY.M.D / YYYY-MM-DD / YYYY_MM_DD + 分隔符（整合既有行首发布日期剥离逻辑）
+//
+// 返回剥离后的剩余串 rest、提取到的 4 位年份 year、是否为括号包裹前缀 bracketed 以及是否实际剥离 ok。
+func splitLeadingDatePrefix(s string) (rest, year string, bracketed, ok bool) {
+	trimmed := strings.TrimSpace(s)
+	n := len(trimmed)
+	if n < 6 {
+		return s, "", false, false
+	}
+	b0 := trimmed[0]
+	// O(1) 首字节快筛：仅 '(' / '[' / '（'(0xEF) / '【'(0xE3) / '1' / '2' 放行，99%+ 常规标题零开销返回
+	switch b0 {
+	case '(', '[', 0xEF, 0xE3:
+		var openLen int
+		var closeSym string
+		switch b0 {
+		case '(':
+			openLen = 1
+			closeSym = ")"
+		case '[':
+			openLen = 1
+			closeSym = "]"
+		case 0xEF:
+			if !strings.HasPrefix(trimmed, "（") {
+				return s, "", false, false
+			}
+			openLen = len("（")
+			closeSym = "）"
+		case 0xE3:
+			if !strings.HasPrefix(trimmed, "【") {
+				return s, "", false, false
+			}
+			openLen = len("【")
+			closeSym = "】"
+		}
+		// 仅在首部 16 字节窗口内查找匹配右括号（日期最长 10 字节 + 可选空白），保证严格 O(1)
+		searchEnd := openLen + 16
+		if searchEnd > n {
+			searchEnd = n
+		}
+		relClose := strings.Index(trimmed[openLen:searchEnd], closeSym)
+		if relClose < 0 {
+			return s, "", false, false
+		}
+		closeIdx := openLen + relClose
+		inner := strings.TrimSpace(trimmed[openLen:closeIdx])
+		y, valid := parseLeadingDateOrYearInner(inner)
+		if !valid {
+			return s, "", false, false
+		}
+		tail := strings.TrimLeft(trimmed[closeIdx+len(closeSym):], " \t._-")
+		if tail == "" {
+			return s, "", false, false
+		}
+		// 防误伤：剥离后紧接技术词或季集词（无片名前缀，如 `(2022).1080p.mkv`、`(2022) S01E01.mkv`）时不剥离
+		if isLeadingTechOrSeasonToken(tail) {
+			return s, "", false, false
+		}
+		// 括号前缀允许后方为含文字片名（拉丁/CJK/假名/韩文等）或纯数字片名（如 `(2019)1917.mkv` / `(2019)1917.1080p.mkv`）
+		if !containsTitleLetter(tail) && !hasLeadingNumericTitleToken(tail) {
+			return s, "", false, false
+		}
+		return tail, y, true, true
+
+	case '1', '2':
+		if n < 10 {
+			return s, "", false, false
+		}
+		y, tail, valid := parseLeadingBareDate(trimmed)
+		if !valid {
+			return s, "", false, false
+		}
+		if isLeadingTechOrSeasonToken(tail) || !containsTitleLetter(tail) {
+			return s, "", false, false
+		}
+		return tail, y, false, true
+
+	default:
+		return s, "", false, false
+	}
+}
+
+func parseLeadingDateOrYearInner(inner string) (string, bool) {
+	switch len(inner) {
+	case 4:
+		if isValidArchiveYear4(inner) {
+			return inner, true
+		}
+		return "", false
+	case 8, 9, 10:
+		y := inner[:4]
+		if !isValidArchiveYear4(y) {
+			return "", false
+		}
+		sep := inner[4]
+		if sep != '.' && sep != '-' && sep != '_' {
+			return "", false
+		}
+		mVal, nextIdx, ok := scan1Or2Digits(inner, 5)
+		if !ok || mVal < 1 || mVal > 12 || nextIdx >= len(inner) || inner[nextIdx] != sep {
+			return "", false
+		}
+		dVal, endIdx, ok := scan1Or2Digits(inner, nextIdx+1)
+		if !ok || dVal < 1 || dVal > 31 || endIdx != len(inner) {
+			return "", false
+		}
+		return y, true
+	default:
+		return "", false
+	}
+}
+
+func parseLeadingBareDate(s string) (string, string, bool) {
+	if len(s) < 10 {
+		return "", "", false
+	}
+	y := s[:4]
+	if !isValidArchiveYear4(y) {
+		return "", "", false
+	}
+	sep := s[4]
+	if sep != '.' && sep != '-' && sep != '_' {
+		return "", "", false
+	}
+	mVal, idx, ok := scan1Or2Digits(s, 5)
+	if !ok || mVal < 1 || mVal > 12 || idx >= len(s) || s[idx] != sep {
+		return "", "", false
+	}
+	dVal, idx, ok := scan1Or2Digits(s, idx+1)
+	if !ok || dVal < 1 || dVal > 31 || idx >= len(s) {
+		return "", "", false
+	}
+	// 日期后必须紧跟分隔符（禁止紧跟数字或字母，避免将 `2022.02.251.Title` 误判为日期）
+	if !isLeadingDateSep(s[idx]) {
+		return "", "", false
+	}
+	tail := strings.TrimLeft(s[idx:], " \t._-")
+	if tail == "" {
+		return "", "", false
+	}
+	return y, tail, true
+}
+
+func scan1Or2Digits(s string, pos int) (val, next int, ok bool) {
+	if pos >= len(s) || s[pos] < '0' || s[pos] > '9' {
+		return 0, pos, false
+	}
+	v := int(s[pos] - '0')
+	pos++
+	if pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
+		v = v*10 + int(s[pos]-'0')
+		pos++
+	}
+	return v, pos, true
+}
+
+func isLeadingDateSep(b byte) bool {
+	return b == ' ' || b == '\t' || b == '.' || b == '_' || b == '-'
+}
+
+func isLeadingTechOrSeasonToken(tail string) bool {
+	probe := tail
+	for len(probe) > 0 {
+		switch {
+		case probe[0] == '[' || probe[0] == '(':
+			probe = strings.TrimLeft(probe[1:], " \t._-")
+		case strings.HasPrefix(probe, "【"):
+			probe = strings.TrimLeft(probe[len("【"):], " \t._-")
+		case strings.HasPrefix(probe, "（"):
+			probe = strings.TrimLeft(probe[len("（"):], " \t._-")
+		default:
+			goto probed
+		}
+	}
+probed:
+	if probe == "" {
+		return true
+	}
+	// 1. 季集/分卷标记直接位于开头（S01E01 / S01 / Season 1 / E01 / EP01 / Part1 / 第01集）
+	if m, ok := findSxxExxFast(probe); ok && m.Start == 0 {
+		return true
+	}
+	if isLeadingSeasonEpOrPartToken(probe) {
+		return true
+	}
+	// 2. 仅扫描前缀 24 字节，检查分辨率/片源/视频编码/动态范围/音频编码是否位于开头且满足词边界
+	scanSlice := probe
+	if len(scanSlice) > 24 {
+		scanSlice = scanSlice[:24]
+	}
+	matchedTech := false
+	staticDictAC.Walk(scanSlice, func(start, end, id int) bool {
+		if start != 0 {
+			return true
+		}
+		e := staticDictEntries[id]
+		switch e.kind {
+		case domain.TokenResolution, domain.TokenSource, domain.TokenVideoCodec, domain.TokenDynamic, domain.TokenAudioCodec:
+			if !e.needASCIIB || hasASCIIWordBoundary(probe, start, end) {
+				matchedTech = true
+				return false
+			}
+		}
+		return true
+	})
+	return matchedTech
+}
+
+func isLeadingSeasonEpOrPartToken(probe string) bool {
+	if strings.HasPrefix(probe, "第") {
+		if loc := reCNSeason.FindStringIndex(probe); loc != nil && loc[0] == 0 {
+			return true
+		}
+		if loc := reCNEpisode.FindStringIndex(probe); loc != nil && loc[0] == 0 {
+			return true
+		}
+		return false
+	}
+	// 提取首个 ASCII 字母数字词段
+	end := 0
+	for end < len(probe) && isASCIIAlphaNum(probe[end]) {
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	tok := probe[:end]
+	b0 := asciiLowerByte(tok[0])
+	switch b0 {
+	case 's':
+		// S01 / S1
+		if end >= 2 && end <= 3 && isAllASCIIDigits(tok[1:]) {
+			return true
+		}
+		// Season 1 / Series 2
+		if strings.EqualFold(tok, "season") || strings.EqualFold(tok, "series") {
+			rest := strings.TrimLeft(probe[end:], " \t._-")
+			return len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
+		}
+	case 'e':
+		// E01..E9999 / EP01..EP9999
+		if end >= 2 && end <= 5 && isAllASCIIDigits(tok[1:]) {
+			return true
+		}
+		if end >= 3 && end <= 6 && asciiLowerByte(tok[1]) == 'p' && isAllASCIIDigits(tok[2:]) {
+			return true
+		}
+	case 'p':
+		// Part1 / Part 1
+		if strings.EqualFold(tok, "part") {
+			rest := strings.TrimLeft(probe[end:], " \t._-")
+			return len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
+		}
+		if end >= 5 && end <= 6 && strings.EqualFold(tok[:4], "part") && isAllASCIIDigits(tok[4:]) {
+			return true
+		}
+	case 'd':
+		// Disc1 / Disc 1
+		if strings.EqualFold(tok, "disc") || strings.EqualFold(tok, "disk") {
+			rest := strings.TrimLeft(probe[end:], " \t._-")
+			return len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
+		}
+		if end >= 5 && end <= 6 && (strings.EqualFold(tok[:4], "disc") || strings.EqualFold(tok[:4], "disk")) && isAllASCIIDigits(tok[4:]) {
+			return true
+		}
+	case 'c':
+		// CD1 / CD 1
+		if strings.EqualFold(tok, "cd") {
+			rest := strings.TrimLeft(probe[end:], " \t._-")
+			return len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
+		}
+		if end >= 3 && end <= 4 && strings.EqualFold(tok[:2], "cd") && isAllASCIIDigits(tok[2:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsTitleLetter(s string) bool {
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+				return true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsLetter(r) {
+			return true
+		}
+		i += sz
+	}
+	return false
+}
+
+func hasLeadingNumericTitleToken(tail string) bool {
+	end := 0
+	for end < len(tail) {
+		b := tail[end]
+		if b == ' ' || b == '\t' || b == '.' || b == '_' || b == '-' || b == '[' || b == ']' || b == '(' || b == ')' {
+			break
+		}
+		if b >= utf8.RuneSelf {
+			if strings.HasPrefix(tail[end:], "【") || strings.HasPrefix(tail[end:], "】") ||
+				strings.HasPrefix(tail[end:], "（") || strings.HasPrefix(tail[end:], "）") {
+				break
+			}
+			return false
+		}
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	tok := tail[:end]
+	return isAllASCIIDigits(tok) && !isPixNumericFast(tok)
 }
 
 // findSceneWatershed 寻找 Dialect A 的主分水岭（片名候选区左边界 vs 技术规格区右边界）。
@@ -681,8 +1039,21 @@ func extractSceneLeftTitleAndYear(leftPart, _ string, ev *dialectEvidence) {
 			}
 		}
 	}
-	// 清理前导孤立符号
-	cleaned = strings.Trim(cleaned, " ._-[]【】()")
+	// 清理首尾分隔符与孤立括号；保留片名固有的前导成对圆括号前缀（如 `(500)Days.of.Summer`）
+	if len(cleaned) > 0 && (cleaned[0] == '(' || (cleaned[0] == '.' || cleaned[0] == '_' || cleaned[0] == '-' || cleaned[0] == ' ') && strings.IndexByte(cleaned, '(') >= 0) {
+		trimmedSep := strings.Trim(cleaned, " ._-")
+		if strings.HasPrefix(trimmedSep, "(") {
+			if closeIdx := strings.IndexByte(trimmedSep, ')'); closeIdx > 1 && closeIdx < len(trimmedSep)-1 {
+				cleaned = strings.TrimRight(trimmedSep, " ._-[]【】(")
+			} else {
+				cleaned = strings.Trim(trimmedSep, " ._-[]【】()")
+			}
+		} else {
+			cleaned = strings.Trim(trimmedSep, " ._-[]【】()")
+		}
+	} else {
+		cleaned = strings.Trim(cleaned, " ._-[]【】()")
+	}
 	// 清理点分隔符（保留缩写如 "A.I.C.O." 或 "S.W.A.T." 与小数如 "2.5"）
 	cleaned = normalizeSceneTitleSeparators(cleaned)
 	if cleaned == "" {
@@ -3165,6 +3536,15 @@ func parseDialectCDomesticCfg(tree LexTree, raw string, cfg dialectParseCfg) dia
 		work = strings.TrimLeft(stem[tree.Nodes[1].EndByte:], " ._-")
 	}
 
+	// 2.5 剥离行首括号日期/年份前缀（如 `（2022）古树旋律 剧场版-[1080p]` / `(2022.02.25)古树旋律`）或裸日期前缀
+	var leadingPrefixYear string
+	if hasLeadingDatePrefixCandidate(work) {
+		if rest, y, _, ok := splitLeadingDatePrefix(work); ok {
+			work = rest
+			leadingPrefixYear = y
+		}
+	}
+
 	// 3. 在主串中执行锚点分水岭识别技术规格、英文片名、SxxEyy 与年份
 	ws := findSceneWatershed(work)
 	leftPart := strings.TrimSpace(work[:ws])
@@ -3240,6 +3620,9 @@ func parseDialectCDomesticCfg(tree LexTree, raw string, cfg dialectParseCfg) dia
 	extractDomesticCNSeasonEp(work, &ev)
 	if ev.Year == "" {
 		extractYearFromScene(leftPart, rightPart, &ev)
+	}
+	if ev.Year == "" && leadingPrefixYear != "" {
+		ev.Year = leadingPrefixYear
 	}
 	extractTechSpecs(rightPart, &ev)
 	if ev.ResourcePix == "" {
@@ -3876,9 +4259,10 @@ func parseSubtitleAlias(alias string, mainEv *dialectEvidence, headerSeasons *[2
 	hasEpWordKW := containsFoldASCII(alias, "episode")
 	hasRangeKW := containsFoldASCII(alias, "fin") || containsFoldASCII(alias, "end") || strings.Contains(alias, "完")
 	hasBracketKW := strings.IndexByte(alias, '[') >= 0 || strings.Contains(alias, "【")
+	hasENSeasonEpKW := containsFastSubENSeasonOrRangeEp(alias)
 
 	// 绝大多数纯中文片名/演员/标签别名完全不含任何季集触发词，直接零正则短路！
-	if !hasSeasonKW && !hasPeriodKW && !hasEpKW && !hasAllKW && !hasFinalKW && !hasEpWordKW && !hasRangeKW && !hasBracketKW {
+	if !hasSeasonKW && !hasPeriodKW && !hasEpKW && !hasAllKW && !hasFinalKW && !hasEpWordKW && !hasRangeKW && !hasBracketKW && !hasENSeasonEpKW {
 		return
 	}
 
@@ -4082,6 +4466,45 @@ func parseSubtitleAlias(alias string, mainEv *dialectEvidence, headerSeasons *[2
 				}
 			}
 		}
+		// 英文显式 SxxEyy / SxxEyy-Ezz 或区间 E01～E12 / EP01-EP12（支持全角连接符 ～/–/—）
+		if hasENSeasonEpKW {
+			if m := reSubENSeasonEp.FindStringSubmatch(alias); m != nil {
+				sNum, errS := strconv.Atoi(m[1])
+				b, errB := strconv.Atoi(m[2])
+				if errS == nil && errB == nil && sNum >= 0 && sNum <= 100 && b >= 0 && b <= 9999 {
+					if m[3] != "" {
+						e, errE := strconv.Atoi(m[3])
+						if errE != nil || e < b || e > 9999 {
+							return
+						}
+						ev.BeginEpisode = &b
+						ev.EndEpisode = &e
+						ev.TotalEpisode = e - b + 1
+					} else {
+						ev.BeginEpisode = &b
+						ev.TotalEpisode = 1
+					}
+					if ev.BeginSeason == nil && (mainEv == nil || mainEv.BeginSeason == nil) {
+						sv := sNum
+						ev.BeginSeason = &sv
+						ev.TotalSeason = 1
+					}
+					ev.Type = domain.MediaTypeTV
+					return
+				}
+			}
+			if m := reSubENEpRange.FindStringSubmatch(alias); m != nil {
+				b, errB := strconv.Atoi(m[1])
+				e, errE := strconv.Atoi(m[2])
+				if errB == nil && errE == nil && b >= 1 && e >= b && e <= 9999 {
+					ev.BeginEpisode = &b
+					ev.EndEpisode = &e
+					ev.TotalEpisode = e - b + 1
+					ev.Type = domain.MediaTypeTV
+					return
+				}
+			}
+		}
 	}
 
 	// 3. 全N集 / N集全（仅当未确定具体单集/集范围时补 TotalEpisode）
@@ -4097,6 +4520,30 @@ func parseSubtitleAlias(alias string, mainEv *dialectEvidence, headerSeasons *[2
 			}
 		}
 	}
+}
+
+var (
+	reSubENSeasonEp = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})\s*E(\d{1,4})(?:\s*[-~～–—]\s*(?:S\d{1,2}\s*)?E?(\d{1,4}))?(?:$|[^A-Za-z0-9])`)
+	reSubENEpRange  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:EP|E)(\d{1,4})\s*[-~～–—]\s*(?:EP|E)?(\d{1,4})(?:$|[^A-Za-z0-9])`)
+)
+
+func containsFastSubENSeasonOrRangeEp(s string) bool {
+	for i := 0; i+2 < len(s); i++ {
+		c := s[i]
+		if (c == 'S' || c == 's') && s[i+1] >= '0' && s[i+1] <= '9' {
+			for j := i + 2; j < len(s) && j <= i+5; j++ {
+				if (s[j] == 'E' || s[j] == 'e') && j+1 < len(s) && s[j+1] >= '0' && s[j+1] <= '9' {
+					return true
+				}
+			}
+		}
+		if (c == 'E' || c == 'e') && (s[i+1] >= '0' && s[i+1] <= '9' || ((s[i+1] == 'P' || s[i+1] == 'p') && i+2 < len(s) && s[i+2] >= '0' && s[i+2] <= '9')) {
+			if strings.ContainsAny(s[i+1:], "-~") || strings.Contains(s[i+1:], "～") || strings.Contains(s[i+1:], "–") || strings.Contains(s[i+1:], "—") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func extractCNNameForPinyinMain(aliases []string) string {

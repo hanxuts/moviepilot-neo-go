@@ -1130,7 +1130,7 @@ export default function SettingsPage() {
         tv: tvOrder,
       }
     },
-    enabled: activeTab === 'subscribe',
+    enabled: activeTab === 'subscribe' || activeTab === 'rule' || filterModal.open,
     staleTime: 60_000,
   })
 
@@ -2819,7 +2819,7 @@ export default function SettingsPage() {
     for (const p of filterProfiles) {
       if (!p.name) continue
       const cats = String(p.category || '')
-        .split(/[,，/]/)
+        .split(/[,，|｜;；]/)
         .map(s => s.trim())
         .filter(Boolean)
       const scopeParts: string[] = []
@@ -4767,6 +4767,7 @@ export default function SettingsPage() {
             isNew={filterModal.index < 0}
             saving={savingSection === 'filter-modal'}
             customRules={customRules}
+            categoryOptionsByType={categoryOptionsByType}
             onOpenChange={open => setFilterModal(prev => ({ ...prev, open }))}
             onSave={handleSaveFilterProfile}
           />

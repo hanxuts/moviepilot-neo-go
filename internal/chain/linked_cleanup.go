@@ -443,21 +443,24 @@ func expandProtectedLibraryCleanupRoots(baseRoots []string, targetPaths []string
 	for _, td := range defaultProtectedLibraryTypeDirs {
 		typeSet[strings.ToLower(td)] = struct{}{}
 	}
-	catSet := make(map[string]struct{}, len(defaultProtectedLibraryPartitions)+len(extraCategories))
-	var singleLevelCats []string
+	catSet := make(map[string]struct{}, len(defaultProtectedLibraryPartitions)+len(extraCategories)*2)
+	var catRelDirs []string
 	addCat := func(raw string) {
-		n := strings.TrimSpace(raw)
-		if n == "" || strings.ContainsAny(n, `/\`) || n == "." || n == ".." {
+		prefixes, ok := domain.CategoryPathPrefixes(raw)
+		if !ok {
 			return
 		}
-		low := strings.ToLower(n)
-		if _, dup := catSet[low]; dup {
-			return
+		for _, p := range prefixes {
+			low := strings.ToLower(p)
+			if _, dup := catSet[low]; dup {
+				continue
+			}
+			catSet[low] = struct{}{}
+			catRelDirs = append(catRelDirs, p)
 		}
-		catSet[low] = struct{}{}
-		singleLevelCats = append(singleLevelCats, n)
 	}
 	for _, part := range defaultProtectedLibraryPartitions {
+		addCat(part)
 		segs := strings.Split(strings.Trim(filepath.ToSlash(part), "/"), "/")
 		if len(segs) == 2 {
 			addCat(segs[1])
@@ -467,21 +470,21 @@ func expandProtectedLibraryCleanupRoots(baseRoots []string, targetPaths []string
 		addCat(cat)
 	}
 
-	expanded := make([]string, 0, len(cleanBase)*(1+len(defaultProtectedLibraryTypeDirs)+len(defaultProtectedLibraryPartitions)))
+	expanded := make([]string, 0, len(cleanBase)*(1+len(defaultProtectedLibraryTypeDirs)+len(defaultProtectedLibraryPartitions)+len(catRelDirs)))
 	expanded = append(expanded, cleanBase...)
 	for _, root := range cleanBase {
 		for _, td := range defaultProtectedLibraryTypeDirs {
 			typeDir := filepath.Join(root, td)
 			expanded = append(expanded, typeDir)
-			for _, cat := range singleLevelCats {
-				expanded = append(expanded, filepath.Join(typeDir, cat))
+			for _, cat := range catRelDirs {
+				expanded = append(expanded, filepath.Join(typeDir, filepath.FromSlash(cat)))
 			}
 		}
 		for _, part := range defaultProtectedLibraryPartitions {
 			expanded = append(expanded, filepath.Join(root, filepath.FromSlash(part)))
 		}
-		for _, cat := range singleLevelCats {
-			expanded = append(expanded, filepath.Join(root, cat))
+		for _, cat := range catRelDirs {
+			expanded = append(expanded, filepath.Join(root, filepath.FromSlash(cat)))
 		}
 	}
 

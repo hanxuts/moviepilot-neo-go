@@ -627,6 +627,78 @@ func TestShouldFallbackToExtModelHardCaseRouting(t *testing.T) {
 	}
 }
 
+func TestExtModelUpdateConfigHotReloadAndProvenanceFlags(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/capabilities":
+			_ = json.NewEncoder(w).Encode(Capabilities{
+				Version:    "v2.3.0-lite-6L",
+				Protocol:   "v2",
+				ModelHash:  "3a6ebf2e515a",
+				SupportsV2: true,
+			})
+		case "/api/v2/predict/batch":
+			calls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model_hash": "3a6ebf2e515a",
+				"items": []map[string]any{
+					{
+						"confidence": 0.96,
+						"entities": []map[string]any{
+							{"label": "TITLE_CN", "text": "2.5次元的诱惑", "confidence": 0.98, "source": "title"},
+							{"label": "RESOLUTION", "text": "1080p", "confidence": 0.99, "source": "title"},
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	neolex := metainfo.NewEngine(metainfo.ParseOptions{})
+	// 初始状态为 ModeOff（模拟启动时未配置，随后用户在设置页保存热生效）
+	cli := NewClient(Config{Mode: ModeOff})
+	hr := NewHybridRecognizer(neolex, cli)
+
+	sample := "[VCB-Studio] 2.5次元的诱惑 / 2.5-jigen no Ririsa / 2.5次元的誘惑 10-bit 1080p HEVC BDRip [Fin]"
+	pmBefore, err := hr.Parse(context.Background(), sample, "", nil, false)
+	if err != nil || pmBefore.ExtModelUsed || pmBefore.SourceEngine != "neolex_v2" || calls.Load() != 0 {
+		t.Fatalf("热更新前 ModeOff 不应调用外置模型: err=%v pm=%+v calls=%d", err, pmBefore, calls.Load())
+	}
+
+	// 热更新为 ingest_and_fallback 并指向新网关
+	cli.UpdateConfig(Config{
+		Endpoint:            srv.URL,
+		Mode:                ModeIngestAndFallback,
+		ConfidenceThreshold: 0.85,
+	})
+
+	// 该双语斜杠无集号 BD 合集触发 TSLM 复核；因 NeoLex 已抽出同名字段，SourceEngine 维持 neolex_v2 且 ExtModelUsed=true
+	pmVerified, err := hr.Parse(context.Background(), sample, "", nil, false)
+	if err != nil {
+		t.Fatalf("热更新后 Parse 失败: %v", err)
+	}
+	if !pmVerified.ExtModelUsed || pmVerified.ExtModelApplied || pmVerified.SourceEngine != "neolex_v2" || pmVerified.ExtModelProtocol != "tslm_v2" || pmVerified.ExtModelHash != "3a6ebf2e515a" {
+		t.Fatalf("TSLM 复核一致时应标记 ExtModelUsed=true & ExtModelApplied=false: %+v", pmVerified)
+	}
+
+	// 热切换为 prefer_model 时由外置模型主导仲裁，SourceEngine=tslm_v2 且 ExtModelApplied=true
+	cli.UpdateConfig(Config{
+		Endpoint: srv.URL,
+		Mode:     ModePreferModel,
+	})
+	pmPrefer, err := hr.Parse(context.Background(), sample, "", nil, false)
+	if err != nil {
+		t.Fatalf("prefer_model Parse 失败: %v", err)
+	}
+	if !pmPrefer.ExtModelUsed || !pmPrefer.ExtModelApplied || pmPrefer.SourceEngine != "tslm_v2" {
+		t.Fatalf("prefer_model 应标记 SourceEngine=tslm_v2 & ExtModelApplied=true: %+v", pmPrefer)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if len(sub) > 0 && !containsStr(s, sub) {

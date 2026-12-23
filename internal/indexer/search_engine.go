@@ -80,11 +80,13 @@ type SearchRequest struct {
 	DisableFilter        bool
 	PreserveOrder        bool
 	RequireEpisode       *int
+	RequireEpisodes      []int
 	RequireSeason        *int
 	ExpectedTMDBID       int
 	ExpectedIMDBID       string
 	ExpectedMedia        *domain.MediaInfo
 	SubscribeID          int64
+	ExtraCustomWords     []string
 	EpisodeGroup         string
 	EpisodeRemapScene    string
 	Recognizer           domain.MediaRecognizer
@@ -409,6 +411,7 @@ type siteSearchOutcome struct {
 	domain         string
 	items          []SearchResultItem
 	rawCount       int
+	dupSkipped     int
 	mediaFiltered  int
 	seasonFiltered int
 	l1Rejected     int
@@ -610,6 +613,7 @@ func (e *SearchEngine) Search(ctx context.Context, req SearchRequest, emit func(
 	recordSiteOutcome := func(st *ResolvedSite, dom, siteName string, outcome siteSearchOutcome) {
 		mu.Lock()
 		rawTotal += outcome.rawCount
+		dupSkipped += outcome.dupSkipped
 		relFiltered += outcome.mediaFiltered + outcome.seasonFiltered
 		switch {
 		case outcome.skippedReason != "":
@@ -1097,8 +1101,31 @@ func (e *SearchEngine) searchSingleSiteBody(
 		)
 	}
 
+	var requiredEpSet map[int]struct{}
+	if len(req.RequireEpisodes) > 0 {
+		requiredEpSet = make(map[int]struct{}, len(req.RequireEpisodes))
+		for _, ep := range req.RequireEpisodes {
+			if ep > 0 {
+				requiredEpSet[ep] = struct{}{}
+			}
+		}
+	}
+	coveredRequiredEps := make(map[int]struct{}, len(requiredEpSet))
+	siteSeen := make(map[string]bool)
+	hitNormalizedKeys := make(map[string]struct{})
+	searchedKinds := make(map[searchKeywordKind]bool)
+	totalQualifiedHits := 0
+	effectiveMediaType := req.MediaType
+	if effectiveMediaType == "" && req.ExpectedMedia != nil {
+		effectiveMediaType = req.ExpectedMedia.Type
+	}
+	isTVMediaMultiAlias := len(requiredEpSet) == 0 &&
+		req.ExpectedMedia != nil &&
+		effectiveMediaType == domain.MediaTypeTV &&
+		req.RequireEpisode == nil
+
 kwLoop:
-	for _, kw := range keywords {
+	for kwIdx, kw := range keywords {
 		if siteCtx.Err() != nil {
 			if !anySuccess {
 				if errors.Is(parentCtx.Err(), context.Canceled) {
@@ -1115,8 +1142,23 @@ kwLoop:
 		if site.Def.Language == "en" && containsHan(kw) {
 			continue
 		}
+		// 去标点兜底词跳过：若同归一化键的前置关键词已有合格命中，不再重复请求去标点衍生变体
+		kwNormKey := normalizeSearchKeywordKey(kw)
+		if kwNormKey != "" {
+			if _, covered := hitNormalizedKeys[kwNormKey]; covered {
+				continue
+			}
+		}
+		kwKind := classifySearchKeyword(kw)
+		// 手动/连载/洗版剧集多语种补搜阶段：已有合格命中后，仅定向补搜尚未尝试过的另一语种核心主词，跳过同语种次词与 IMDb 词
+		if isTVMediaMultiAlias && totalQualifiedHits > 0 {
+			if targetKind, ok := pendingCrossLangTargetKind(searchedKinds, site.Def.Language); ok && kwKind != targetKind {
+				continue
+			}
+		}
 
 		qualifiedHitsForKeyword := 0
+		keywordHadQualified := false
 		consecutiveZeroMatchPages := 0
 		for page := 0; page < req.MaxPagesPerSite; page++ {
 			if siteCtx.Err() != nil {
@@ -1233,24 +1275,60 @@ kwLoop:
 
 			isVideoSearch := req.ExpectedMedia != nil || req.MediaType == domain.MediaTypeMovie || req.MediaType == domain.MediaTypeTV
 			videoTorrents := make([]domain.TorrentInfo, 0, len(res.Torrents))
+			pageSeen := make(map[string]struct{}, len(res.Torrents)*2)
 			for _, tor := range res.Torrents {
 				// 影视搜索时先过滤纯音频/有声读物/原声大碟/电子书等非视频资源（含视频特征绝不误杀）
 				if isVideoSearch && IsNonVideoTorrent(tor.Title, tor.Description, tor.SiteDomain, tor.Category) {
 					out.mediaFiltered++
 					continue
 				}
+				// 站内跨关键词去重：跳过同站先前关键词或同页已处理过的相同种子，避免重复解析过滤与日志虚高
+				k1, k2 := torrentDedupKeys(tor)
+				if k1 != "" {
+					if wasQualified, dup := siteSeen[k1]; dup {
+						if wasQualified {
+							keywordHadQualified = true
+						}
+						out.dupSkipped++
+						continue
+					}
+					if _, dup := pageSeen[k1]; dup {
+						out.dupSkipped++
+						continue
+					}
+				}
+				if k2 != "" {
+					if wasQualified, dup := siteSeen[k2]; dup {
+						if wasQualified {
+							keywordHadQualified = true
+						}
+						out.dupSkipped++
+						continue
+					}
+					if _, dup := pageSeen[k2]; dup {
+						out.dupSkipped++
+						continue
+					}
+				}
+				if k1 != "" {
+					pageSeen[k1] = struct{}{}
+				}
+				if k2 != "" {
+					pageSeen[k2] = struct{}{}
+				}
 				videoTorrents = append(videoTorrents, tor)
 			}
 
-			// 按页批量识别（共享词法引擎单次快照，并在启用外置 TSLM 时自动合并为 MicroBatch 批量预测）
+			// 按页批量识别（共享词法引擎单次快照，透传订阅级 ExtraCustomWords，并在启用外置 TSLM 时自动合并为 MicroBatch 批量预测）
 			var batchParsed []*domain.ParsedMedia
 			if req.Recognizer != nil && len(videoTorrents) > 1 {
 				inputs := make([]domain.RecognizeInput, len(videoTorrents))
 				for i, tor := range videoTorrents {
 					inputs[i] = domain.RecognizeInput{
-						Title:    tor.Title,
-						Subtitle: tor.Description,
-						Labels:   tor.Labels,
+						Title:            tor.Title,
+						Subtitle:         tor.Description,
+						Labels:           tor.Labels,
+						ExtraCustomWords: req.ExtraCustomWords,
 					}
 				}
 				if bp, berr := req.Recognizer.ParseBatch(siteCtx, inputs); berr == nil && len(bp) == len(videoTorrents) {
@@ -1333,17 +1411,29 @@ kwLoop:
 				}
 			}
 
+			markSiteSeen := func(tor domain.TorrentInfo, qualified bool) {
+				k1, k2 := torrentDedupKeys(tor)
+				if k1 != "" {
+					siteSeen[k1] = qualified
+				}
+				if k2 != "" {
+					siteSeen[k2] = qualified
+				}
+			}
+
 			pageMediaMatched := 0
 			for i := range pageItems {
+				item := pageItems[i]
 				if remappedSkip != nil && remappedSkip[i] {
+					markSiteSeen(item.Torrent, false)
 					out.mediaFiltered++
 					continue
 				}
 				// 先解析（含 episode.remap 插件修正）再执行廉价的媒体身份与目标季淘汰，仅对留存的相关结果运行昂贵的 L1-L3 过滤与 Trace 分配
-				item := pageItems[i]
 				correctSearchItem(siteCtx, &item, req)
 				if req.ExpectedMedia != nil {
 					if !matchesExpectedMediaChecked(item.Torrent, item.Parsed, req.ExpectedMedia, isVideoSearch) {
+						markSiteSeen(item.Torrent, false)
 						out.mediaFiltered++
 						continue
 					}
@@ -1365,6 +1455,7 @@ kwLoop:
 						}
 					}
 					if !seasonAllowed {
+						markSiteSeen(item.Torrent, false)
 						out.seasonFiltered++
 						continue
 					}
@@ -1374,8 +1465,15 @@ kwLoop:
 					out.l1Rejected++
 				}
 				collected = append(collected, item)
-				if isQualifiedHit(item, req) {
+				qualified := isQualifiedHit(item, req)
+				markSiteSeen(item.Torrent, qualified)
+				if qualified {
 					qualifiedHitsForKeyword++
+					totalQualifiedHits++
+					keywordHadQualified = true
+					if len(requiredEpSet) > 0 {
+						collectCoveredEpisodes(item.Parsed, req.RequireSeason, requiredEpSet, coveredRequiredEps)
+					}
 				}
 			}
 
@@ -1401,8 +1499,24 @@ kwLoop:
 			}
 		}
 
-		// 多关键词早停：在确认有通过过滤 + 季集 + 身份消歧命中后即停止尝试后续别名关键词
-		if qualifiedHitsForKeyword > 0 {
+		searchedKinds[kwKind] = true
+		if keywordHadQualified && kwNormKey != "" {
+			hitNormalizedKeys[kwNormKey] = struct{}{}
+		}
+
+		// 精准多关键词早停策略：
+		// 1) 指定目标缺失集（剧集订阅缺集搜索）：仅当全部目标缺失集均已被覆盖时才早停；
+		// 2) 未指定缺失集但为剧集媒体搜索（手动剧集搜索、连载待更或洗版）：已有合格命中时，若后续仍有未搜的另一语种核心主别名则继续补搜，两侧均已尝试即早停；
+		// 3) 其他场景（电影、单集精准搜索、无 ExpectedMedia 的裸关键词搜索）：保持首词合格命中即早停。
+		if len(requiredEpSet) > 0 {
+			if len(coveredRequiredEps) >= len(requiredEpSet) {
+				break
+			}
+		} else if isTVMediaMultiAlias {
+			if totalQualifiedHits > 0 && !hasUnsearchedCrossLangTitleAlias(keywords[kwIdx+1:], searchedKinds, hitNormalizedKeys, site.Def.Language) {
+				break
+			}
+		} else if qualifiedHitsForKeyword > 0 {
 			break
 		}
 	}
@@ -1509,6 +1623,21 @@ func (e *SearchEngine) parseItem(ctx context.Context, tor domain.TorrentInfo, re
 		Media:   slimSearchMedia(req.ExpectedMedia),
 	}
 	if req.Recognizer != nil {
+		if len(req.ExtraCustomWords) > 0 {
+			if extFull, ok := req.Recognizer.(domain.ExtraWordsFullRecognizer); ok {
+				if parsed, err := extFull.ParseWithExtraFull(ctx, tor.Title, tor.Description, nil, false, tor.Labels, req.ExtraCustomWords); err == nil {
+					item.Parsed = slimSearchParsed(parsed)
+					return item
+				}
+			} else if extRec, ok := req.Recognizer.(interface {
+				ParseWithExtra(context.Context, string, string, []string, []string) (*domain.ParsedMedia, error)
+			}); ok {
+				if parsed, err := extRec.ParseWithExtra(ctx, tor.Title, tor.Description, tor.Labels, req.ExtraCustomWords); err == nil {
+					item.Parsed = slimSearchParsed(parsed)
+					return item
+				}
+			}
+		}
 		if labelRec, ok := req.Recognizer.(interface {
 			ParseWithLabels(context.Context, string, string, []string) (*domain.ParsedMedia, error)
 		}); ok && len(tor.Labels) > 0 {
@@ -2223,17 +2352,27 @@ func isQualifiedHit(item SearchResultItem, req SearchRequest) bool {
 		return false
 	}
 	if item.Parsed != nil {
-		if req.RequireSeason != nil && item.Parsed.BeginSeason != nil {
-			begin, end := *item.Parsed.BeginSeason, *item.Parsed.BeginSeason
-			if item.Parsed.EndSeason != nil {
-				end = *item.Parsed.EndSeason
-			}
-			if *req.RequireSeason < begin || *req.RequireSeason > end {
-				return false
+		if req.RequireSeason != nil {
+			if len(item.Parsed.RemappedSeasonEpisodes) > 0 {
+				if _, ok := item.Parsed.RemappedSeasonEpisodes[*req.RequireSeason]; !ok {
+					return false
+				}
+			} else if item.Parsed.BeginSeason != nil {
+				begin, end := *item.Parsed.BeginSeason, *item.Parsed.BeginSeason
+				if item.Parsed.EndSeason != nil {
+					end = *item.Parsed.EndSeason
+				}
+				if *req.RequireSeason < begin || *req.RequireSeason > end {
+					return false
+				}
 			}
 		}
 		if req.RequireEpisode != nil {
-			if item.Parsed.BeginEpisode != nil && len(item.Parsed.EpisodeList) == 0 {
+			if len(item.Parsed.RemappedSeasonEpisodes) > 0 && req.RequireSeason != nil {
+				if !parsedContainsEpisodeForSeason(item.Parsed, req.RequireSeason, *req.RequireEpisode) {
+					return false
+				}
+			} else if item.Parsed.BeginEpisode != nil && len(item.Parsed.EpisodeList) == 0 {
 				season := 1
 				if item.Parsed.BeginSeason != nil {
 					season = *item.Parsed.BeginSeason
@@ -2258,6 +2397,25 @@ func isQualifiedHit(item SearchResultItem, req SearchRequest) bool {
 }
 
 func parsedContainsEpisode(p *domain.ParsedMedia, ep int) bool {
+	return parsedContainsEpisodeForSeason(p, nil, ep)
+}
+
+func parsedContainsEpisodeForSeason(p *domain.ParsedMedia, reqSeason *int, ep int) bool {
+	if p == nil {
+		return false
+	}
+	if len(p.RemappedSeasonEpisodes) > 0 && reqSeason != nil {
+		eps, ok := p.RemappedSeasonEpisodes[*reqSeason]
+		if !ok {
+			return false
+		}
+		for _, e := range eps {
+			if e == ep {
+				return true
+			}
+		}
+		return false
+	}
 	if len(p.EpisodeList) > 0 {
 		for _, e := range p.EpisodeList {
 			if e == ep {
@@ -2275,6 +2433,150 @@ func parsedContainsEpisode(p *domain.ParsedMedia, ep int) bool {
 	}
 	// 整季包（无明确单集范围）视为覆盖目标集
 	return p.BeginSeason != nil
+}
+
+// collectCoveredEpisodes 汇总单条合格命中覆盖到的目标缺失集，兼容 episode.remap 跨季映射与整季包。
+func collectCoveredEpisodes(p *domain.ParsedMedia, reqSeason *int, required map[int]struct{}, covered map[int]struct{}) {
+	if p == nil || len(required) == 0 {
+		return
+	}
+	if len(p.RemappedSeasonEpisodes) > 0 && reqSeason != nil {
+		eps, ok := p.RemappedSeasonEpisodes[*reqSeason]
+		if !ok {
+			return
+		}
+		for _, ep := range eps {
+			if _, need := required[ep]; need {
+				covered[ep] = struct{}{}
+			}
+		}
+		return
+	}
+	if len(p.EpisodeList) > 0 {
+		for _, ep := range p.EpisodeList {
+			if _, need := required[ep]; need {
+				covered[ep] = struct{}{}
+			}
+		}
+		return
+	}
+	if p.BeginEpisode != nil {
+		startEp := *p.BeginEpisode
+		endEp := startEp
+		if p.EndEpisode != nil && *p.EndEpisode >= startEp {
+			endEp = *p.EndEpisode
+		}
+		for ep := range required {
+			if ep >= startEp && ep <= endEp {
+				covered[ep] = struct{}{}
+			}
+		}
+		return
+	}
+	// 整季包（无明确单集且 BeginSeason != nil 且匹配目标季或无 reqSeason）：视为覆盖全部目标缺失集
+	if p.BeginSeason != nil {
+		if reqSeason != nil {
+			startS := *p.BeginSeason
+			endS := startS
+			if p.EndSeason != nil && *p.EndSeason >= startS {
+				endS = *p.EndSeason
+			}
+			if *reqSeason < startS || *reqSeason > endS {
+				return
+			}
+		}
+		for ep := range required {
+			covered[ep] = struct{}{}
+		}
+	}
+}
+
+type searchKeywordKind uint8
+
+const (
+	kwKindOther searchKeywordKind = iota
+	kwKindNonLatin
+	kwKindLatin
+	kwKindIMDB
+)
+
+var searchIMDBKeywordRe = regexp.MustCompile(`(?i)^tt\d+$`)
+
+func containsCJKOrNonLatin(s string) bool {
+	for _, r := range s {
+		if (r >= 0x4E00 && r <= 0x9FFF) ||
+			(r >= 0x3400 && r <= 0x4DBF) ||
+			(r >= 0x3040 && r <= 0x30FF) ||
+			(r >= 0xAC00 && r <= 0xD7AF) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifySearchKeyword(kw string) searchKeywordKind {
+	trimmed := strings.TrimSpace(kw)
+	if trimmed == "" {
+		return kwKindOther
+	}
+	if searchIMDBKeywordRe.MatchString(trimmed) {
+		return kwKindIMDB
+	}
+	if containsCJKOrNonLatin(trimmed) {
+		return kwKindNonLatin
+	}
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return kwKindLatin
+		}
+	}
+	return kwKindOther
+}
+
+func normalizeSearchKeywordKey(kw string) string {
+	var b strings.Builder
+	b.Grow(len(kw))
+	for _, r := range strings.ToLower(strings.TrimSpace(kw)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// pendingCrossLangTargetKind 判断在已有单语种命中时，是否还缺少另一语种核心主别名待补搜。
+func pendingCrossLangTargetKind(searchedKinds map[searchKeywordKind]bool, siteLanguage string) (searchKeywordKind, bool) {
+	searchedNonLatin := searchedKinds[kwKindNonLatin]
+	searchedLatin := searchedKinds[kwKindLatin]
+	if searchedNonLatin && !searchedLatin {
+		return kwKindLatin, true
+	}
+	if searchedLatin && !searchedNonLatin && siteLanguage != "en" {
+		return kwKindNonLatin, true
+	}
+	return kwKindOther, false
+}
+
+// hasUnsearchedCrossLangTitleAlias 检查剩余关键词中是否存在尚未尝试过的另一语种核心标题别名。
+func hasUnsearchedCrossLangTitleAlias(remaining []string, searchedKinds map[searchKeywordKind]bool, hitNormalizedKeys map[string]struct{}, siteLanguage string) bool {
+	targetKind, need := pendingCrossLangTargetKind(searchedKinds, siteLanguage)
+	if !need {
+		return false
+	}
+	for _, kw := range remaining {
+		if siteLanguage == "en" && containsHan(kw) {
+			continue
+		}
+		if key := normalizeSearchKeywordKey(kw); key != "" {
+			if _, covered := hitNormalizedKeys[key]; covered {
+				continue
+			}
+		}
+		if classifySearchKeyword(kw) == targetKind {
+			return true
+		}
+	}
+	return false
 }
 
 func torrentDedupKeys(t domain.TorrentInfo) (string, string) {

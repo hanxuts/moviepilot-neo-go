@@ -32,8 +32,10 @@ var (
 	reFirstInt            = regexp.MustCompile(`\d+`)
 	reStdDatePrefix       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?`)
 	reInlineLimit         = regexp.MustCompile(`(?:限时|限時|剩余时间|剩餘時間)\s*[:：]?\s*([0-9]+\s*[天日时時分秒dhms]+(?:\s*[0-9]+\s*[天日时時分秒dhms]+)*)`)
-	reHRBadgeText         = regexp.MustCompile(`(?i)^(?:h\d{1,3}|h\s*&\s*r|hr)$`)
-	invisibleCharReplacer = strings.NewReplacer("\u00ad", "", "\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
+	reHRBadgeText            = regexp.MustCompile(`(?i)^(?:h\d{1,3}|h\s*&\s*r|hr)$`)
+	reReleaseTitleSignal     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:S\d{1,2}(?:E\d{1,4})?|EP?\d{1,4}|2160p|1080[pi]|720p|480p|4K|UHD|WEB[-.\s]?DL|WEBRip|Blu[-.\s]?Ray|BDRip|REMUX|HDTV|DVDRip|H\.?26[45]|x26[45]|HEVC|AVC|AV1|DDP?\d|AAC|FLAC|DTS|Atmos|TrueHD|HDR10?|DV)(?:$|[\s._\-\]\)])`)
+	reShortSeasonStatusBadge = regexp.MustCompile(`(?i)^(?:S\d{1,2}(?:\s*[·•|/]\s*\S+)?|全\d+集|单集|完结|连载中?|更新至?\d+集)$`)
+	invisibleCharReplacer    = strings.NewReplacer("\u00ad", "", "\u200b", "", "\u200c", "", "\u200d", "", "\ufeff", "")
 )
 
 // HTMLSpider 实现声明式 CSS 选择器 + 模板渲染的通用站点爬虫（兼容 NexusPHP / Unit3D / HDWinG 等）。
@@ -169,7 +171,11 @@ func (s *HTMLSpider) BuildSearchURL(keyword string, mtype domain.MediaType, cat 
 	}
 	q := u.Query()
 	if _, hasNexusSearch := def.Search.Params["search"]; hasNexusSearch {
-		q.Set("search_mode", "0")
+		searchMode := "0"
+		if audiencesNeedsExactSearchMode(def, s.site.Runtime.Domain, keyword, isIMDB) {
+			searchMode = "2"
+		}
+		q.Set("search_mode", searchMode)
 		q.Set("search_area", "0")
 		q.Set("notnewword", "1")
 	}
@@ -221,6 +227,23 @@ func (s *HTMLSpider) BuildSearchURL(keyword string, mtype domain.MediaType, cat 
 
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// audiencesNeedsExactSearchMode 绕开 audiences.me 默认 search_mode=0/1 全文索引对新发种子中文副标题漏录的问题：
+// 仅在观众站搜索无空白符的连续中文片名（如「火旺」「仙逆」）时切为 search_mode=2（精确子串匹配），
+// 保留多词组合（如「火旺 1080p」）、英文主标题与 IMDb ID 的默认分词/字段检索语义。
+func audiencesNeedsExactSearchMode(def SiteDefinition, runtimeDomain, keyword string, isIMDB bool) bool {
+	if isIMDB || keyword == "" {
+		return false
+	}
+	dom := NormalizeDomain(firstNonEmpty(def.Domain, runtimeDomain))
+	if dom != "audiences.me" && !strings.EqualFold(strings.TrimSpace(def.Schema), "NexusAudiences") {
+		return false
+	}
+	if !containsHan(keyword) {
+		return false
+	}
+	return !strings.ContainsAny(keyword, " \t\r\n\u3000")
 }
 
 // Search 执行 HTTP 请求（遇 Cloudflare 质询时自动回退可选外置 FlareSolverr）并解析种子列表。
@@ -325,9 +348,13 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 
 	out := make([]domain.TorrentInfo, 0, len(rows))
 	for _, row := range rows {
+		cardTitle, cardDesc, cardMatched := resolveModernCardTitleAndDesc(row, nil)
 		title := extractFieldValue(row, fields, "title")
 		if title == "" {
 			title = extractFieldValue(row, fields, "title_fallback")
+		}
+		if cardMatched && cardTitle != "" {
+			title = cardTitle
 		}
 		title = strings.TrimSpace(title)
 		if s.site.Def.Domain == "totheglory.im" && strings.Contains(title, "{@}") {
@@ -356,6 +383,13 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 		}
 
 		desc := strings.TrimSpace(extractFieldValue(row, fields, "description"))
+		if cardMatched {
+			if cardDesc != "" {
+				desc = cardDesc
+			} else if isShortBadgeText(desc) {
+				desc = ""
+			}
+		}
 		descCfg := fields["description"]
 		descSelRaw := firstNonEmpty(descCfg.Selector, descCfg.Selectors)
 		descSel := strings.ToLower(descSelRaw)
@@ -372,11 +406,11 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 		// 通用 NexusPHP 模板的 description 默认指向 `table.torrentname td.embedded`，
 		// 当站点增加封面缩略图列、站点在可见 <a> 文本截断主标题、或配置规则把标签抓成副标题（如春天 `"中字"`）时，
 		// 统一走语义 DOM 提取以获取真实副标题与干净标签。
-		needSemanticDesc := desc == "" || desc == title || descIsOnlyLabel ||
+		needSemanticDesc := !cardMatched && (desc == "" || desc == title || descIsOnlyLabel ||
 			(strings.Contains(descSel, "td.embedded") &&
 				!strings.Contains(descSel, "font.") &&
 				!strings.Contains(descSel, "span.") &&
-				!strings.Contains(descSel, "div."))
+				!strings.Contains(descSel, "div.")))
 		var semanticLabels []string
 		if needSemanticDesc {
 			if semDesc, semLbls := extractNexusSemanticSubtitleAndLabels(row, title); semDesc != "" || len(semLbls) > 0 {
@@ -389,7 +423,7 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 			} else if descIsOnlyLabel {
 				desc = ""
 			}
-		} else {
+		} else if !cardMatched {
 			// 当规则显式命中了 font.subtitle / div.subtitle 等节点（needSemanticDesc=false）时，
 			// 若命中节点内部嵌套了标签（如彩虹岛 div.tag）或 H&R 徽章（如 div.circle > div.circle-text），
 			// 仍需从原始 DOM 剥离标签/徽章并补充采集语义标签，避免混入副标题或丢失 labels。
@@ -421,6 +455,16 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 		labels, desc = sanitizeLabelsAndDescPrefix(labels, desc)
 		details := strings.TrimSpace(extractFieldValue(row, fields, "details"))
 		download := strings.TrimSpace(extractFieldValue(row, fields, "download"))
+		if cardMatched {
+			if details == "" {
+				if a := queryFirstCSS(row, `a[href*="details.php"], a[href*="/t/"]`); a != nil {
+					details = strings.TrimSpace(getAttr(a, "href"))
+				}
+			}
+			if download == "" {
+				download = findFallbackDownloadHref(row, true)
+			}
+		}
 		sizeStr := strings.TrimSpace(extractFieldValue(row, fields, "size"))
 		seedersStr := strings.TrimSpace(extractFieldValue(row, fields, "seeders"))
 		leechersStr := strings.TrimSpace(extractFieldValue(row, fields, "leechers"))
@@ -493,6 +537,20 @@ func (s *HTMLSpider) parseHTMLDecoded(htmlBody string, browseMode bool) ([]domai
 				if mDate != "" {
 					dateAdded = mDate
 					dateElapsed = ""
+				}
+			}
+		}
+		// 常规行解析遇现代卡片合并 peers 列或旧选择器未能取到 peers 时，统一回退通用语义 peers 提取
+		if (seeders == 0 && peers == 0 && grabs == 0) || hasModernCardPeersNode(row) {
+			if mSize, mSeed, mPeer, mGrab, mDate, ok := extractSemanticPeersMetrics(row, nil); ok {
+				seeders = mSeed
+				peers = mPeer
+				grabs = mGrab
+				if (!isStrictFileSizeText(sizeStr) || sizeBytes < 1024) && mSize > 0 {
+					sizeBytes = mSize
+				}
+				if dateAdded == "" && mDate != "" {
+					dateAdded = mDate
 				}
 			}
 		}
@@ -2582,7 +2640,15 @@ func parseModernNexusFallbackRows(doc *html.Node, htmlBody string, site *Resolve
 			continue
 		}
 
-		title := extractFallbackAnchorTitle(anchor, row)
+		var title, desc string
+		var cardTitleMatched bool
+		if cardTitle, cardDesc, ok := resolveModernCardTitleAndDesc(row, anchor); ok {
+			title = cardTitle
+			desc = cardDesc
+			cardTitleMatched = true
+		} else {
+			title = extractFallbackAnchorTitle(anchor, row)
+		}
 		if site.Def.Domain == "totheglory.im" && strings.Contains(title, "{@}") {
 			title = strings.ReplaceAll(title, "{@}", "@")
 		}
@@ -2593,7 +2659,9 @@ func parseModernNexusFallbackRows(doc *html.Node, htmlBody string, site *Resolve
 		seenID[tid] = true
 		seenContainer[row] = true
 
-		desc := extractFallbackDescription(row, anchor, title)
+		if !cardTitleMatched {
+			desc = extractFallbackDescription(row, anchor, title)
+		}
 		var sizeBytes int64
 		var seeders, peers, grabs int
 		var pubDate string
@@ -2603,8 +2671,19 @@ func parseModernNexusFallbackRows(doc *html.Node, htmlBody string, site *Resolve
 				sizeBytes, seeders, peers, grabs, pubDate = sz, sd, pr, gr, pd
 			}
 		}
-		if sizeBytes <= 0 {
-			sizeBytes, seeders, peers, grabs, pubDate = extractModernDivMetrics(row, anchor)
+		if sizeBytes <= 0 || (seeders == 0 && peers == 0 && grabs == 0) || hasModernCardPeersNode(row) {
+			mSize, mSeed, mPeer, mGrab, mDate, hasSemPeers := extractModernDivMetricsInternal(row, anchor)
+			if hasSemPeers {
+				seeders, peers, grabs = mSeed, mPeer, mGrab
+				if sizeBytes <= 0 && mSize > 0 {
+					sizeBytes = mSize
+				}
+				if pubDate == "" && mDate != "" {
+					pubDate = mDate
+				}
+			} else if sizeBytes <= 0 {
+				sizeBytes, seeders, peers, grabs, pubDate = mSize, mSeed, mPeer, mGrab, mDate
+			}
 		}
 
 		dlFactor, ulFactor := detectFallbackPromoFactorsWithAnchor(row, anchor)
@@ -2754,7 +2833,7 @@ func extractFallbackAnchorTitle(anchor, row *html.Node) string {
 }
 
 func extractFallbackDescription(row, anchor *html.Node, title string) string {
-	for _, sel := range []string{`div[class*="subtitle"]`, `span[class*="subtitle"]`, `p[class*="subtitle"]`, `div.name_left span`, `td.embedded`} {
+	for _, sel := range []string{`[class*="__row-sub"]`, `div[class*="subtitle"]`, `span[class*="subtitle"]`, `p[class*="subtitle"]`, `div.name_left span`, `td.embedded`} {
 		for _, el := range queryAllCSS(row, sel) {
 			txt := strings.TrimSpace(nodeText(el))
 			if txt != "" && txt != title {
@@ -2762,14 +2841,14 @@ func extractFallbackDescription(row, anchor *html.Node, title string) string {
 			}
 		}
 	}
-	// 退回到与详情链接直接同父级的兄弟 span/div
+	// 退回到与详情链接直接同父级的兄弟 span/div，过滤短季集/状态徽章节点防止误抓
 	if anchor.Parent != nil {
 		for c := anchor.Parent.FirstChild; c != nil; c = c.NextSibling {
 			if c == anchor || c.Type != html.ElementNode {
 				continue
 			}
 			txt := strings.TrimSpace(nodeText(c))
-			if txt != "" && txt != title && !isStrictFileSizeText(txt) && len([]rune(txt)) >= 2 {
+			if txt != "" && txt != title && !isStrictFileSizeText(txt) && len([]rune(txt)) >= 2 && !isShortBadgeOrStatusNode(c, txt) {
 				return txt
 			}
 		}
@@ -2777,33 +2856,334 @@ func extractFallbackDescription(row, anchor *html.Node, title string) string {
 	return ""
 }
 
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeReleaseTitle(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	asciiLetters := 0
+	hasDigit := false
+	for _, r := range trimmed {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+			asciiLetters++
+		} else if r >= '0' && r <= '9' {
+			hasDigit = true
+		}
+	}
+	if asciiLetters < 3 {
+		return false
+	}
+	if reReleaseTitleSignal.MatchString(trimmed) {
+		return true
+	}
+	return !containsCJK(trimmed) && hasDigit
+}
+
+func isTruncatedPrefixOf(shortText, fullText string) bool {
+	s := strings.TrimSpace(shortText)
+	f := strings.TrimSpace(fullText)
+	if s == "" || f == "" || len(s) >= len(f) {
+		return false
+	}
+	bare := strings.TrimSpace(strings.TrimRight(s, ".…"))
+	if len(bare) < 8 || len(bare) > len(f) {
+		return false
+	}
+	return strings.EqualFold(f[:len(bare)], bare)
+}
+
+func isShortBadgeText(raw string) bool {
+	txt := normalizeInlineWhitespace(stripInvisibleChars(raw))
+	if txt == "" {
+		return false
+	}
+	return reShortSeasonStatusBadge.MatchString(txt)
+}
+
+func isShortBadgeOrStatusNode(n *html.Node, txt string) bool {
+	if n == nil {
+		return false
+	}
+	if isHitAndRunBadgeNode(n) || isAtomicTagNode(n) || isOnlyTagOrBadgeContainer(n, 0) {
+		return true
+	}
+	cls := strings.ToLower(getAttr(n, "class"))
+	if cls != "" && (strings.Contains(cls, "badge") ||
+		strings.Contains(cls, "pill") ||
+		strings.Contains(cls, "tag") ||
+		strings.Contains(cls, "label") ||
+		strings.Contains(cls, "pro_") ||
+		strings.Contains(cls, "promotion") ||
+		strings.Contains(cls, "sticky")) {
+		return true
+	}
+	return isShortBadgeText(txt)
+}
+
+// resolveModernCardTitleAndDesc 通用识别现代双行卡片布局（如 .mc-gcard__row-title / .mc-gcard__row-sub）的标题与副标题，
+// 确保英文/标准发布主标题进入 Title、中文副标题进入 Description，并避免同父级短徽章覆盖真实副标题。
+func resolveModernCardTitleAndDesc(row, anchor *html.Node) (title, desc string, matched bool) {
+	if row == nil {
+		return "", "", false
+	}
+	titleRow := queryFirstCSS(row, `.mc-gcard__row-title, [class*="__row-title"]`)
+	subNode := queryFirstCSS(row, `.mc-gcard__row-sub, [class*="__row-sub"]`)
+	if titleRow == nil && subNode == nil {
+		return "", "", false
+	}
+	if anchor == nil && titleRow != nil {
+		anchor = queryFirstCSS(titleRow, `a[href*="details.php"], a[href*="/t/"], a[href]`)
+	}
+	if anchor == nil {
+		anchor = queryFirstCSS(row, `a[href*="details.php"], a[href*="/t/"]`)
+	}
+	if anchor == nil {
+		return "", "", false
+	}
+
+	aAttrTitle := normalizeInlineWhitespace(stripInvisibleChars(getAttr(anchor, "title")))
+	aText := normalizeInlineWhitespace(stripInvisibleChars(nodeText(anchor)))
+	var subText string
+	if subNode != nil {
+		subText = extractSubtitleElementText(subNode)
+		if subText == "" {
+			subText = normalizeInlineWhitespace(stripInvisibleChars(nodeText(subNode)))
+		}
+	}
+
+	// 形态 A：anchor 同时具备 title 属性与不同可见文本
+	if aAttrTitle != "" && aText != "" && !strings.EqualFold(aAttrTitle, aText) {
+		switch {
+		case (looksLikeReleaseTitle(aAttrTitle) || (subText != "" && strings.EqualFold(aAttrTitle, subText))) &&
+			(containsCJK(aText) || !looksLikeReleaseTitle(aText)):
+			if isTruncatedPrefixOf(aText, aAttrTitle) && subText != "" && !strings.EqualFold(subText, aAttrTitle) {
+				return aAttrTitle, subText, true
+			}
+			return aAttrTitle, aText, true
+		case !looksLikeReleaseTitle(aAttrTitle) && containsCJK(aAttrTitle) && subText != "" && looksLikeReleaseTitle(subText):
+			return subText, aAttrTitle, true
+		case subText != "" && !strings.EqualFold(subText, aAttrTitle) &&
+			(isTruncatedPrefixOf(aText, aAttrTitle) || (containsCJK(subText) && !containsCJK(aText))):
+			return aAttrTitle, subText, true
+		default:
+			return aAttrTitle, aText, true
+		}
+	}
+
+	// 形态 B：anchor 仅有单一有效文本（title 属性为空或与可见文本相同）
+	aVal := firstNonEmpty(aAttrTitle, aText)
+	if aVal != "" && subText != "" && !strings.EqualFold(aVal, subText) {
+		subIsRelease := looksLikeReleaseTitle(subText) && !containsCJK(subText)
+		aIsRelease := looksLikeReleaseTitle(aVal) && !containsCJK(aVal)
+		if (subIsRelease && !aIsRelease) || (containsCJK(aVal) && looksLikeReleaseTitle(subText) && !looksLikeReleaseTitle(aVal)) {
+			return subText, aVal, true
+		}
+		return aVal, subText, true
+	}
+
+	// 形态 C：仅存在单行标题文本（无有效副标题行）
+	if aVal != "" {
+		return aVal, "", true
+	}
+	if subText != "" {
+		return subText, "", true
+	}
+	return "", "", false
+}
+
+func isMetricIconRune(r rune) bool {
+	switch r {
+	case '↑', '↓', '✓', '✔', '▲', '▼', '△', '▽', '•', '·', '∙', '↗', '↘', '⬆', '⬇', '✅', '☑', '✕', '×':
+		return true
+	}
+	return unicode.IsSpace(r)
+}
+
+// parseMetricCount 清洗带方向/状态图标前缀与千分位逗号的计数值（如 "↑ 1,234"、"↓ 1"、"✓ 346"），
+// 仅当清洗后为纯非负整数时返回成功，防止年份/分辨率/体积被误判。
+func parseMetricCount(raw string) (int, bool) {
+	s := stripInvisibleChars(raw)
+	s = strings.TrimFunc(s, isMetricIconRune)
+	if s == "" || s[0] == ',' || s[len(s)-1] == ',' || strings.Contains(s, ",,") {
+		return 0, false
+	}
+	var digits strings.Builder
+	digits.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == ',' {
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		digits.WriteByte(ch)
+	}
+	if digits.Len() == 0 {
+		return 0, false
+	}
+	v, err := strconv.Atoi(digits.String())
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func hasMetricDoneClass(cls string) bool {
+	if cls == "" {
+		return false
+	}
+	for _, rawTok := range strings.Fields(cls) {
+		tok := strings.ToLower(rawTok)
+		if tok == "done" ||
+			strings.HasSuffix(tok, "__done") ||
+			strings.HasSuffix(tok, "-done") ||
+			strings.HasSuffix(tok, "_done") ||
+			strings.HasPrefix(tok, "done-") ||
+			strings.HasPrefix(tok, "done_") ||
+			strings.Contains(tok, "-done-") ||
+			strings.Contains(tok, "_done_") {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyMetricClass(cls string) string {
+	if cls == "" {
+		return ""
+	}
+	switch {
+	case containsFoldASCII(cls, "seed") && !containsFoldASCII(cls, "leech") && !containsFoldASCII(cls, "peer"):
+		return "seed"
+	case containsFoldASCII(cls, "leech"):
+		return "peer"
+	case containsFoldASCII(cls, "snatch"), containsFoldASCII(cls, "grab"), containsFoldASCII(cls, "complet"), hasMetricDoneClass(cls):
+		return "grab"
+	case containsFoldASCII(cls, "peer"):
+		return "peer"
+	default:
+		return ""
+	}
+}
+
+func hasSemanticMetricDescendant(root *html.Node) bool {
+	if root == nil {
+		return false
+	}
+	var walk func(*html.Node) bool
+	walk = func(n *html.Node) bool {
+		if n == nil || isIgnoredNonContentElement(n) || (n.Type == html.ElementNode && strings.EqualFold(n.Data, "svg")) {
+			return false
+		}
+		if n != root && n.Type == html.ElementNode {
+			if classifyMetricClass(getAttr(n, "class")) != "" {
+				return true
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(root)
+}
+
+func metricNodeText(root *html.Node) string {
+	if root == nil {
+		return ""
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur == nil || (cur != root && isIgnoredNonContentElement(cur)) {
+			return
+		}
+		if cur != root && cur.Type == html.ElementNode && strings.EqualFold(cur.Data, "svg") {
+			return
+		}
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return strings.TrimSpace(b.String())
+}
+
+func hasModernCardPeersNode(row *html.Node) bool {
+	if row == nil {
+		return false
+	}
+	return hasCSS(row, `[class*="mc-gcard__col-peers"], [class*="__col-peers"], [class*="mc-gcard__seed"], [class*="mc-gcard__leech"], [class*="mc-gcard__done"]`)
+}
+
+func extractSemanticPeersMetrics(row, anchor *html.Node) (sizeBytes int64, seeders, peers, grabs int, pubDate string, ok bool) {
+	return extractModernDivMetricsInternal(row, anchor)
+}
+
 func extractModernDivMetrics(row, anchor *html.Node) (sizeBytes int64, seeders, peers, grabs int, pubDate string) {
+	sizeBytes, seeders, peers, grabs, pubDate, _ = extractModernDivMetricsInternal(row, anchor)
+	return sizeBytes, seeders, peers, grabs, pubDate
+}
+
+func extractModernDivMetricsInternal(row, anchor *html.Node) (sizeBytes int64, seeders, peers, grabs int, pubDate string, hasSemanticPeers bool) {
 	var intCandidates []int
+	var foundSeed, foundPeer, foundGrab bool
 	var walk func(*html.Node)
 	walk = func(cur *html.Node) {
 		if cur == nil || cur == anchor || (cur != row && isIgnoredNonContentElement(cur)) {
 			return
 		}
 		if cur.Type == html.ElementNode {
+			if strings.EqualFold(cur.Data, "svg") {
+				return
+			}
 			if tv := strings.TrimSpace(getAttr(cur, "title")); tv != "" && reDatePrefixYMD.MatchString(tv) && pubDate == "" {
 				pubDate = tv
+			}
+			cls := getAttr(cur, "class")
+			if metricKind := classifyMetricClass(cls); metricKind != "" && !hasSemanticMetricDescendant(cur) {
+				if v, ok := parseMetricCount(metricNodeText(cur)); ok {
+					switch metricKind {
+					case "seed":
+						seeders = v
+						foundSeed = true
+					case "peer":
+						peers = v
+						foundPeer = true
+					case "grab":
+						grabs = v
+						foundGrab = true
+					}
+					return
+				}
+			}
+			if sizeBytes <= 0 && containsFoldASCII(cls, "size") && !hasSemanticMetricDescendant(cur) {
+				if txt := metricNodeText(cur); isStrictFileSizeText(txt) {
+					sizeBytes = ParseFileSizeBytes(txt)
+					return
+				}
 			}
 			if cur.FirstChild != nil && cur.FirstChild == cur.LastChild && cur.FirstChild.Type == html.TextNode {
 				txt := strings.TrimSpace(cur.FirstChild.Data)
 				if sizeBytes <= 0 && isStrictFileSizeText(txt) {
 					sizeBytes = ParseFileSizeBytes(txt)
 				} else if v, err := strconv.Atoi(strings.ReplaceAll(txt, ",", "")); err == nil && v >= 0 {
-					cls := getAttr(cur, "class")
-					switch {
-					case containsFoldASCII(cls, "seed"):
-						seeders = v
-					case containsFoldASCII(cls, "leech"), containsFoldASCII(cls, "peer"):
-						peers = v
-					case containsFoldASCII(cls, "snatch"), containsFoldASCII(cls, "grab"), containsFoldASCII(cls, "complet"):
-						grabs = v
-					default:
-						intCandidates = append(intCandidates, v)
-					}
+					intCandidates = append(intCandidates, v)
 				}
 			}
 		}
@@ -2812,7 +3192,8 @@ func extractModernDivMetrics(row, anchor *html.Node) (sizeBytes int64, seeders, 
 		}
 	}
 	walk(row)
-	if seeders == 0 && len(intCandidates) > 0 {
+	hasSemanticPeers = foundSeed || foundPeer || foundGrab
+	if !hasSemanticPeers && seeders == 0 && len(intCandidates) > 0 {
 		// 常见顺序: 做种 / 下载 / 完成
 		seeders = intCandidates[0]
 		if len(intCandidates) > 1 && peers == 0 {
@@ -2822,7 +3203,7 @@ func extractModernDivMetrics(row, anchor *html.Node) (sizeBytes int64, seeders, 
 			grabs = intCandidates[2]
 		}
 	}
-	return sizeBytes, seeders, peers, grabs, pubDate
+	return sizeBytes, seeders, peers, grabs, pubDate, hasSemanticPeers
 }
 
 // detectFallbackPromoFactors 优先识别语义促销徽章，再单遍 DOM 扫描白名单促销属性与短徽章文本识别促销因子；

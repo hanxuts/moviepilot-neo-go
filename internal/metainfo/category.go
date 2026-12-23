@@ -152,12 +152,12 @@ func parseOrderedCategorySectionStrict(section string, node *yaml.Node) ([]Categ
 		if nameNode.Kind != yaml.ScalarNode {
 			return nil, fmt.Errorf("category.yaml 中 %s 下的二级分类名称必须为字符串", section)
 		}
-		name := strings.TrimSpace(nameNode.Value)
-		if name == "" {
+		if strings.TrimSpace(nameNode.Value) == "" {
 			return nil, fmt.Errorf("category.yaml 中 %s 下的二级分类名称不能为空", section)
 		}
-		if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
-			return nil, fmt.Errorf("category.yaml 中二级分类名称 %q 包含非法路径字符", name)
+		name, _, err := domain.ValidateCategoryPath(nameNode.Value)
+		if err != nil {
+			return nil, fmt.Errorf("category.yaml 中 %s 下的%w", section, err)
 		}
 		rule := CategoryRule{Name: name}
 		switch {

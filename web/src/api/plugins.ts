@@ -552,6 +552,14 @@ export async function getInstalledPlugin(pluginId: string): Promise<InstalledPlu
   return normalizeInstalledPlugin(data || { id: pluginId })
 }
 
+export async function getMemberPluginView(pluginId: string): Promise<InstalledPlugin> {
+  const res = await api.get<unknown>(`plugin/member-view/${encodeURIComponent(pluginId)}`, undefined, {
+    skipForbiddenToast: true,
+  })
+  const data = unwrapData<Record<string, unknown>>(res)
+  return normalizeInstalledPlugin(data || { id: pluginId })
+}
+
 export async function listPluginRegistries(): Promise<PluginRegistriesPayload> {
   const res = await api.get<unknown>('plugin/registries')
   const unwrapped = unwrapData<unknown>(res)

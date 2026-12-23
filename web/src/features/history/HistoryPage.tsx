@@ -98,6 +98,107 @@ interface ApiWriteResult {
   }
 }
 
+/** 将历史记录的 mode 规范化为 /api/v1/transfer/manual 白名单可接受的整理模式（云盘上传/秒传留空由后端按目录规则自动解析） */
+function normalizeRetryTransferType(raw?: string): string | undefined {
+  const s = (raw || '').trim().toLowerCase()
+  switch (s) {
+    case 'move':
+    case '移动':
+      return 'move'
+    case 'copy':
+    case '复制':
+      return 'copy'
+    case 'link':
+    case 'hardlink':
+    case '硬链接':
+      return 'link'
+    case 'softlink':
+    case 'symlink':
+    case '软链接':
+      return 'softlink'
+    case 'rclone_copy':
+      return 'rclone_copy'
+    case 'rclone_move':
+      return 'rclone_move'
+    default:
+      return undefined
+  }
+}
+
+function parseRetrySeason(raw?: string): number | undefined {
+  const m = (raw || '').match(/\d+/)
+  if (!m) return undefined
+  const n = Number(m[0])
+  return Number.isInteger(n) && n >= 0 && n <= 100 ? n : undefined
+}
+
+function parseRetryEpisodes(raw?: string): number[] {
+  const text = (raw || '').trim()
+  if (!text) return []
+  const out = new Set<number>()
+  for (const part of text.split(/[,，\s]+/)) {
+    const seg = part.trim().replace(/^e/i, '')
+    if (!seg) continue
+    const rangeMatch = seg.match(/^(\d+)[-~]e?(\d+)$/i)
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1])
+      const end = Number(rangeMatch[2])
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end >= start && end - start <= 200) {
+        for (let i = start; i <= end; i += 1) out.add(i)
+      }
+      continue
+    }
+    const numMatch = seg.match(/^\d+$/)
+    if (numMatch) {
+      const n = Number(seg)
+      if (Number.isInteger(n) && n >= 0) out.add(n)
+    }
+  }
+  return Array.from(out).sort((a, b) => a - b)
+}
+
+function normalizeRetryMediaType(raw?: string): '电影' | '电视剧' | undefined {
+  const s = (raw || '').trim().toLowerCase()
+  if (s === '电影' || s === 'movie' || s === 'film') return '电影'
+  if (s === '电视剧' || s === 'tv' || s === 'series') return '电视剧'
+  return undefined
+}
+
+function buildDirectRetryPayload(item: TransferHistoryItem): Record<string, unknown> {
+  const srcPath = (item.src || '').trim()
+  const srcStorage = (item.src_storage || 'local').trim() || 'local'
+  const baseName = srcPath.replace(/\/+$/, '').split('/').pop() || item.title || srcPath
+  const tmdbVal = item.tmdbid && item.tmdbid > 0 ? item.tmdbid : undefined
+  const cleanEpRaw = sanitizeEpisodes(item)
+  const epDetail = cleanEpRaw.replace(/^E/i, '').trim()
+  const parsedEps = parseRetryEpisodes(cleanEpRaw)
+  const parsedSeason = parseRetrySeason(item.seasons)
+
+  return {
+    path: srcPath,
+    src: srcPath,
+    src_storage: srcStorage,
+    fileitems: [{ storage: srcStorage, path: srcPath, name: baseName }],
+    target_storage: (item.dest_storage || '').trim().toLowerCase() || undefined,
+    transfer_type: normalizeRetryTransferType(item.mode),
+    type_name: normalizeRetryMediaType(item.type),
+    media_source: tmdbVal ? 'themoviedb' : undefined,
+    media_id: tmdbVal ? String(tmdbVal) : undefined,
+    tmdbid: tmdbVal,
+    season: parsedSeason,
+    episodes: parsedEps.length > 0 ? parsedEps : undefined,
+    episode_detail: epDetail || undefined,
+    from_history: true,
+    reorganize: true,
+    cleanup_old_dest: false,
+    background: true,
+    preview: false,
+    dry_run: false,
+    logid: item.id,
+    logids: [item.id],
+  }
+}
+
 function toHistorySeed(item: TransferHistoryItem): ReorganizeHistorySeed {
   return {
     logid: item.id,
@@ -347,7 +448,37 @@ export default function HistoryPage() {
   const [deleteAborting, setDeleteAborting] = useState(false)
   const deleteAbortRef = useRef(false)
   const [reorganizeTargets, setReorganizeTargets] = useState<TransferHistoryItem[]>([])
+  const [retryingIds, setRetryingIds] = useState<Record<number, boolean>>({})
   const [clearAllOpen, setClearAllOpen] = useState(false)
+
+  const handleDirectRetryTransfer = async (item: TransferHistoryItem) => {
+    if (retryingIds[item.id]) return
+    if (!item.src?.trim()) {
+      setReorganizeTargets([item])
+      return
+    }
+    setRetryingIds(prev => ({ ...prev, [item.id]: true }))
+    try {
+      const res = await api.post<ApiWriteResult>('transfer/manual', buildDirectRetryPayload(item))
+      const failMsg = getApiFailureMessage(res, '重新整理提交失败')
+      if (failMsg) {
+        toast.error(failMsg)
+        return
+      }
+      toast.success(res?.message || '已加入整理队列，正在后台重试')
+      void queryClient.refetchQueries({ queryKey: ['transfer', 'queue'] })
+      void queryClient.invalidateQueries({ queryKey: ['history', 'transfer'] })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重新整理提交失败')
+    } finally {
+      setRetryingIds(prev => {
+        if (!prev[item.id]) return prev
+        const next = { ...prev }
+        delete next[item.id]
+        return next
+      })
+    }
+  }
 
   // 每次打开删除整理记录弹窗时重置为最安全的默认态（仅删记录）
   useEffect(() => {
@@ -880,14 +1011,15 @@ export default function HistoryPage() {
           </Link>
           <button
             type="button"
+            disabled={Boolean(retryingIds[item.id])}
             onClick={e => {
               e.stopPropagation()
-              setReorganizeTargets([item])
+              void handleDirectRetryTransfer(item)
             }}
-            className="mp-tile mp-touch-target h-[22px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer whitespace-nowrap"
+            className="mp-tile mp-touch-target h-[22px] px-2 rounded-[6px] inline-flex items-center gap-1 mp-text-ui font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <RotateCcw className="h-3 w-3" />
-            重新整理
+            {retryingIds[item.id] ? '重试中…' : '重新整理'}
           </button>
         </div>
       </div>
@@ -1081,13 +1213,14 @@ export default function HistoryPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={Boolean(retryingIds[item.id])}
                     onClick={e => {
                       e.stopPropagation()
-                      setReorganizeTargets([item])
+                      void handleDirectRetryTransfer(item)
                     }}
-                    className="h-6 px-1.5 rounded-md mp-text-ui font-medium text-[var(--status-err)] hover:bg-[var(--status-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--status-err)] transition-colors cursor-pointer"
+                    className="h-6 px-1.5 rounded-md mp-text-ui font-medium text-[var(--status-err)] hover:bg-[var(--status-err)]/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--status-err)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    重新整理
+                    {retryingIds[item.id] ? '重试中…' : '重新整理'}
                   </button>
                   <button
                     type="button"
@@ -1902,10 +2035,11 @@ export default function HistoryPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setReorganizeTargets([item])}
-                          className="h-7 px-2 rounded-md mp-text-ui font-medium bg-[var(--status-err)]/12 text-[var(--status-err)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--status-err)] cursor-pointer"
+                          disabled={Boolean(retryingIds[item.id])}
+                          onClick={() => void handleDirectRetryTransfer(item)}
+                          className="h-7 px-2 rounded-md mp-text-ui font-medium bg-[var(--status-err)]/12 text-[var(--status-err)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--status-err)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          重新整理
+                          {retryingIds[item.id] ? '重试中…' : '重新整理'}
                         </button>
                         <button
                           type="button"

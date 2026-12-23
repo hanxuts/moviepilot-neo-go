@@ -492,9 +492,9 @@ func normalizeNotificationCategory(raw string) string {
 		return "媒体服务器"
 	case "手动处理", "manual":
 		return "手动处理"
-	case "插件", "plugin":
+	case "插件", "插件消息", "plugin":
 		return "插件"
-	case "其它", "其他", "other":
+	case "其它", "其他", "other", "系统", "系统通知", "system":
 		return "其它"
 	default:
 		return s

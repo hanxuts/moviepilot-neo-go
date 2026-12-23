@@ -241,3 +241,58 @@ func TestTransferFailedRetryButtons(t *testing.T) {
 		t.Fatalf("callback_data 超过 Telegram 64 字节限制: len=%d val=%q", len(overflow[0][0].CallbackData), overflow[0][0].CallbackData)
 	}
 }
+
+func TestTransferNotifyAggregator_PreservesWebSourceAndVariant(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		emitted []*aggregatedTransferBatch
+	)
+	agg := newTransferNotifyAggregator(
+		5*time.Second,
+		time.Second,
+		time.Minute,
+		nil,
+		func(_ context.Context, b *aggregatedTransferBatch) {
+			mu.Lock()
+			emitted = append(emitted, b)
+			mu.Unlock()
+		},
+	)
+
+	// 首集缺失 WebSource/Variant，次集补齐，验证聚合批次可自动回填且忽略 main 默认变体
+	agg.Add(chain.TransferCompleteEventPayload{
+		TMDBID:         297921,
+		Title:          "雪中悍刀行",
+		Year:           "2026",
+		MediaType:      domain.MediaTypeTV,
+		Season:         1,
+		Episodes:       []int{4},
+		ContentVariant: domain.VariantMain,
+		ResourceTerm:   "2160p WEB-DL H265 DDP 2.0",
+	})
+	agg.Add(chain.TransferCompleteEventPayload{
+		TMDBID:         297921,
+		Title:          "雪中悍刀行",
+		Year:           "2026",
+		MediaType:      domain.MediaTypeTV,
+		Season:         1,
+		Episodes:       []int{5},
+		WebSource:      "TX",
+		ContentVariant: domain.ContentVariant("Pure"),
+		ResourceTerm:   "2160p WEB-DL H265 DDP 2.0",
+	})
+
+	agg.CloseAndFlush()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(emitted) != 1 {
+		t.Fatalf("期望合并为 1 批，实际 %d", len(emitted))
+	}
+	if emitted[0].WebSource != "TX" {
+		t.Fatalf("期望 WebSource=TX，实际 %q", emitted[0].WebSource)
+	}
+	if emitted[0].Variant != "Pure" {
+		t.Fatalf("期望 Variant=Pure，实际 %q", emitted[0].Variant)
+	}
+}

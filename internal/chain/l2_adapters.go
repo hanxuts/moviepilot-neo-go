@@ -1433,7 +1433,7 @@ func classifyTVTorrentFile(ctx context.Context, filePath string, fileSize int64,
 	baseName := path.Base(normPath)
 	var parsed *domain.ParsedMedia
 	if rec != nil {
-		parsed, _ = rec.Parse(ctx, normPath, "", nil, true)
+		parsed, _ = parseTorrentFileWithSubWords(ctx, rec, normPath, sub)
 	}
 	matched := false
 	if parsed != nil {
@@ -1505,6 +1505,20 @@ func classifyTVTorrentFile(ctx context.Context, filePath string, fileSize int64,
 	return tvFileTargetSeason, raw
 }
 
+func parseTorrentFileWithSubWords(ctx context.Context, rec domain.MediaRecognizer, normPath string, sub *SubscribeRecord) (*domain.ParsedMedia, error) {
+	if rec == nil {
+		return nil, nil
+	}
+	if sub != nil {
+		if extraWords := parseSubscribeCustomWords(sub.CustomWords); len(extraWords) > 0 {
+			if extFull, ok := rec.(domain.ExtraWordsFullRecognizer); ok {
+				return extFull.ParseWithExtraFull(ctx, normPath, "", nil, true, nil, extraWords)
+			}
+		}
+	}
+	return rec.Parse(ctx, normPath, "", nil, true)
+}
+
 func parseTVEpisodesFromTorrentFilePath(ctx context.Context, filePath string, fileSize int64, totalFiles int, sub *SubscribeRecord, rec domain.MediaRecognizer) []int {
 	kind, eps := classifyTVTorrentFile(ctx, filePath, fileSize, totalFiles, sub, rec)
 	if kind != tvFileTargetSeason {
@@ -1572,7 +1586,7 @@ func classifyTVTorrentFilesBatch(
 		baseName := path.Base(normPath)
 		var parsed *domain.ParsedMedia
 		if rec != nil {
-			parsed, _ = rec.Parse(ctx, normPath, "", nil, true)
+			parsed, _ = parseTorrentFileWithSubWords(ctx, rec, normPath, sub)
 		}
 		if parsed == nil {
 			parsed = quickParseTVTorrentFile(baseName)

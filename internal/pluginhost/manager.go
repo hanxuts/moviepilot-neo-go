@@ -1257,6 +1257,85 @@ func (m *Manager) GetPluginDetail(pluginID string) *PluginDetail {
 	return &d
 }
 
+// PluginMemberView 是面向普通登录成员（sidebar_nav 声明 permission=="user"）的最小只读前端挂载元数据，
+// 物理剥离备份版本、崩溃堆栈、工作流引用、完整权限清单与运维字段。
+type PluginMemberView struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	Version         string   `json:"version"`
+	Enabled         bool     `json:"enabled"`
+	Running         bool     `json:"running"`
+	Health          string   `json:"health"`
+	State           string   `json:"state"`
+	RenderMode      string   `json:"render_mode"`
+	ESMEntry        string   `json:"esm_entry,omitempty"`
+	ESMCSS          string   `json:"esm_css,omitempty"`
+	IframeEntry     string   `json:"iframe_entry,omitempty"`
+	MountProtocol   string   `json:"mount_protocol,omitempty"`
+	UIESMAuthorized bool     `json:"ui_esm_authorized"`
+	AssetsVersion   string   `json:"assets_version,omitempty"`
+	TrustLevel      string   `json:"trust_level"`
+	GrantStatus     string   `json:"grant_status"`
+	Permissions     []string `json:"permissions"`
+	GrantedPerms    []string `json:"granted_permissions"`
+}
+
+// GetPluginMemberView 严格按 Fail-Closed 校验目标插件是否允许普通成员挂载前端界面：
+// 必须同时满足 StateRunning && enabled、已声明并获授 ui:esm、且当前运行态 sidebarNav 含 permission=="user"（非 system 分组）。
+func (m *Manager) GetPluginMemberView(pluginID string) *PluginMemberView {
+	mp := m.findPlugin(pluginID)
+	if mp == nil {
+		return nil
+	}
+	mp.mu.RLock()
+	state := mp.state
+	enabled := mp.enabled
+	sidebarNav := append([]pluginsdk.SidebarNavItem(nil), mp.sidebarNav...)
+	mp.mu.RUnlock()
+
+	if state != StateRunning || !enabled {
+		return nil
+	}
+	allowsMember := false
+	for _, nav := range sidebarNav {
+		if strings.EqualFold(strings.TrimSpace(nav.Permission), "user") &&
+			!strings.EqualFold(strings.TrimSpace(nav.Section), "system") {
+			allowsMember = true
+			break
+		}
+	}
+	if !allowsMember {
+		return nil
+	}
+
+	d := m.buildPluginDetail(mp)
+	if !d.UIESMAuthorized || (d.ESMEntry == "" && d.IframeEntry == "") {
+		return nil
+	}
+	return &PluginMemberView{
+		ID:              d.ID,
+		Name:            d.Name,
+		Description:     d.Description,
+		Version:         d.Version,
+		Enabled:         true,
+		Running:         true,
+		Health:          "healthy",
+		State:           string(StateRunning),
+		RenderMode:      d.RenderMode,
+		ESMEntry:        d.ESMEntry,
+		ESMCSS:          d.ESMCSS,
+		IframeEntry:     d.IframeEntry,
+		MountProtocol:   d.MountProtocol,
+		UIESMAuthorized: true,
+		AssetsVersion:   d.AssetsVersion,
+		TrustLevel:      d.TrustLevel,
+		GrantStatus:     "granted",
+		Permissions:     []string{pluginsdk.PermUIESM},
+		GrantedPerms:    []string{pluginsdk.PermUIESM},
+	}
+}
+
 // ListPluginDetails 返回包含信任等级、授权状态、依赖缺失、资产版本指纹、工作流/MCP 声明与备份在内的完整详情列表。
 func (m *Manager) ListPluginDetails() []PluginDetail {
 	m.mu.RLock()

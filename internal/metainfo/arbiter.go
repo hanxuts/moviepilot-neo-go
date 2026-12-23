@@ -706,25 +706,36 @@ func (e *Engine) ParseWithLabels(_ context.Context, title string, subtitle strin
 
 // ParseWithExtra 执行带站点标签与附加自定义识别词（如订阅级 CustomWords）叠加的完整识别。
 // extraCustomWords 缓存在当前 optionsVersion 快照内，严禁污染全局词表缓存。
-func (e *Engine) ParseWithExtra(_ context.Context, title string, subtitle string, labels []string, extraCustomWords []string) (*domain.ParsedMedia, error) {
-	snap := e.loadSnapshot()
-	if len(title)+len(subtitle) <= 2048 {
-		fp := computeParseCacheKeyFP(snap.version, false, title, subtitle, nil, labels, extraCustomWords)
-		if cached, ok := e.lookupParseCache(fp, snap.version, false, title, subtitle, nil, labels, extraCustomWords); ok {
-			return cached, nil
-		}
-		wordBundle := snap.getExtraWordBundle(extraCustomWords)
-		effLabels := mergeEffectiveLabels(snap.compiled.siteLabels, labels)
-		pm := parseWithCompiled(title, subtitle, nil, false, snap.compiled, effLabels, wordBundle)
-		e.storeParseCache(fp, snap.version, false, title, subtitle, nil, labels, extraCustomWords, pm)
-		return pm, nil
-	}
-	wordBundle := snap.getExtraWordBundle(extraCustomWords)
-	effLabels := mergeEffectiveLabels(snap.compiled.siteLabels, labels)
-	return parseWithCompiled(title, subtitle, nil, false, snap.compiled, effLabels, wordBundle), nil
+func (e *Engine) ParseWithExtra(ctx context.Context, title string, subtitle string, labels []string, extraCustomWords []string) (*domain.ParsedMedia, error) {
+	return e.ParseWithExtraFull(ctx, title, subtitle, nil, false, labels, extraCustomWords)
 }
 
-// ParseBatch 实现 domain.MediaRecognizer 接口：批量无锁识别（共享单次快照 + 透传站点标签 + 命中缓存自动深拷贝隔离）。
+// ParseWithExtraFull 在保留 dirChain / isFile / labels 的同时叠加额外自定义识别词（供 .torrent 预检、JobTransfer 等路径复用）。
+func (e *Engine) ParseWithExtraFull(_ context.Context, title string, subtitle string, dirChain []string, isFile bool, labels []string, extraCustomWords []string) (*domain.ParsedMedia, error) {
+	snap := e.loadSnapshot()
+	if len(title)+len(subtitle) <= 2048 {
+		fp := computeParseCacheKeyFP(snap.version, isFile, title, subtitle, dirChain, labels, extraCustomWords)
+		if cached, ok := e.lookupParseCache(fp, snap.version, isFile, title, subtitle, dirChain, labels, extraCustomWords); ok {
+			return cached, nil
+		}
+		wordBundle := snap.compiled.wordBundle
+		if len(extraCustomWords) > 0 {
+			wordBundle = snap.getExtraWordBundle(extraCustomWords)
+		}
+		effLabels := mergeEffectiveLabels(snap.compiled.siteLabels, labels)
+		pm := parseWithCompiled(title, subtitle, dirChain, isFile, snap.compiled, effLabels, wordBundle)
+		e.storeParseCache(fp, snap.version, isFile, title, subtitle, dirChain, labels, extraCustomWords, pm)
+		return pm, nil
+	}
+	wordBundle := snap.compiled.wordBundle
+	if len(extraCustomWords) > 0 {
+		wordBundle = snap.getExtraWordBundle(extraCustomWords)
+	}
+	effLabels := mergeEffectiveLabels(snap.compiled.siteLabels, labels)
+	return parseWithCompiled(title, subtitle, dirChain, isFile, snap.compiled, effLabels, wordBundle), nil
+}
+
+// ParseBatch 实现 domain.MediaRecognizer 接口：批量无锁识别（共享单次快照 + 透传站点标签/额外自定义词 + 命中缓存自动深拷贝隔离）。
 func (e *Engine) ParseBatch(ctx context.Context, items []domain.RecognizeInput) ([]*domain.ParsedMedia, error) {
 	snap := e.loadSnapshot()
 	out := make([]*domain.ParsedMedia, len(items))
@@ -734,9 +745,13 @@ func (e *Engine) ParseBatch(ctx context.Context, items []domain.RecognizeInput) 
 				return nil, err
 			}
 		}
+		wordBundle := snap.compiled.wordBundle
+		if len(item.ExtraCustomWords) > 0 {
+			wordBundle = snap.getExtraWordBundle(item.ExtraCustomWords)
+		}
 		if len(item.Title)+len(item.Subtitle) <= 2048 {
-			fp := computeParseCacheKeyFP(snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, nil)
-			if cached, ok := e.lookupParseCache(fp, snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, nil); ok {
+			fp := computeParseCacheKeyFP(snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, item.ExtraCustomWords)
+			if cached, ok := e.lookupParseCache(fp, snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, item.ExtraCustomWords); ok {
 				out[i] = cached
 				continue
 			}
@@ -744,8 +759,8 @@ func (e *Engine) ParseBatch(ctx context.Context, items []domain.RecognizeInput) 
 			if len(item.Labels) > 0 {
 				effLabels = mergeEffectiveLabels(snap.compiled.siteLabels, item.Labels)
 			}
-			pm := parseWithCompiled(item.Title, item.Subtitle, item.DirChain, item.IsFile, snap.compiled, effLabels, snap.compiled.wordBundle)
-			e.storeParseCache(fp, snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, nil, pm)
+			pm := parseWithCompiled(item.Title, item.Subtitle, item.DirChain, item.IsFile, snap.compiled, effLabels, wordBundle)
+			e.storeParseCache(fp, snap.version, item.IsFile, item.Title, item.Subtitle, item.DirChain, item.Labels, item.ExtraCustomWords, pm)
 			out[i] = pm
 			continue
 		}
@@ -753,7 +768,7 @@ func (e *Engine) ParseBatch(ctx context.Context, items []domain.RecognizeInput) 
 		if len(item.Labels) > 0 {
 			effLabels = mergeEffectiveLabels(snap.compiled.siteLabels, item.Labels)
 		}
-		out[i] = parseWithCompiled(item.Title, item.Subtitle, item.DirChain, item.IsFile, snap.compiled, effLabels, snap.compiled.wordBundle)
+		out[i] = parseWithCompiled(item.Title, item.Subtitle, item.DirChain, item.IsFile, snap.compiled, effLabels, wordBundle)
 	}
 	return out, nil
 }
@@ -826,8 +841,42 @@ func parseWithCompiled(
 		pm.CustomWords = append([]string(nil), overlayRes.AppliedWords...)
 	}
 
+	// 当调用方以独立 dirChain（如文件路径拆分后）调用 Parse 时，同步对目录段应用 Stage 0 识别词与显式锚点，
+	// 保持与 ParsePath 整路径解析完全一致（文件锚点优先，内层目录次之）。
+	effectiveDirChain := dirChain
+	if isFile && len(dirChain) > 0 {
+		var copiedDirChain []string
+		for i := len(dirChain) - 1; i >= 0; i-- {
+			seg := dirChain[i]
+			if seg == "" {
+				continue
+			}
+			if !hasWords && !(hasExplicitAnchorDelimiter(seg) && explicitAnchorHintAC.ContainsAny(seg)) {
+				continue
+			}
+			dirOv := applyOverlayWithBundle(seg, wordBundle)
+			if len(dirOv.AppliedWords) == 0 && !dirOv.Anchor.HasAny() {
+				continue
+			}
+			if copiedDirChain == nil {
+				copiedDirChain = append([]string(nil), dirChain...)
+			}
+			copiedDirChain[i] = dirOv.PreparedText
+			if dirOv.Anchor.HasAny() {
+				mergeAnchor(&overlayRes.Anchor, dirOv.Anchor)
+			}
+			for _, w := range dirOv.AppliedWords {
+				pm.ApplyWords = appendUnique(pm.ApplyWords, w)
+				pm.CustomWords = appendUnique(pm.CustomWords, w)
+			}
+		}
+		if copiedDirChain != nil {
+			effectiveDirChain = copiedDirChain
+		}
+	}
+
 	// ---------------- Stage 1: 零回溯 Lexer & 括号 AST ----------------
-	tree := ScanLexTree(overlayRes.PreparedText, dirChain, isFile)
+	tree := ScanLexTree(overlayRes.PreparedText, effectiveDirChain, isFile)
 	pm.IsFile = tree.IsFile
 	if len(tree.DirChain) > 0 {
 		pm.DirChain = tree.DirChain
@@ -912,9 +961,13 @@ func parseWithCompiled(
 			subEv.TotalSeason = 0
 		}
 		mergeSubtitleIntoEvidence(&ev, subEv, negRes)
-		// 副标题安全变体兜底（主标题无变体且为剧集/未知类型时触发）
+		// 副标题安全变体兜底（主标题无变体且为剧集/未知类型时触发；传入已剥离否定与简介的 TagSubtitle）
 		if ev.ContentVariant == domain.VariantMain {
-			ev.ContentVariant = compiled.variantMatcher.MatchSubtitleSafe(preparedSub)
+			subForVariant := negRes.TagSubtitle
+			if subForVariant == "" {
+				subForVariant = preparedSub
+			}
+			ev.ContentVariant = compiled.variantMatcher.MatchSubtitleSafe(subForVariant)
 		}
 	}
 
@@ -932,11 +985,11 @@ func parseWithCompiled(
 	// ---------------- 显式锚点最高优先级覆盖 ----------------
 	applyExplicitAnchor(&ev, pm, overlayRes.Anchor)
 
-	// 自定义占位符提取（基于 Stage 0 词替换后的主/副标题与预编译正则，与旧版 MoviePilot v2「先词替换、再提 customization」一致）
+	// 自定义占位符提取（基于 Stage 0 词替换后的主标题 + Stage 3 剥离否定短语与剧情简介后的副标题）
 	if len(compiled.markers) > 0 {
 		custText := overlayRes.PreparedText
-		if preparedSub != "" {
-			custText = overlayRes.PreparedText + " " + preparedSub
+		if preparedSub != "" && !negRes.IsHTMLSubtitle && negRes.TagSubtitle != "" {
+			custText = overlayRes.PreparedText + " " + negRes.TagSubtitle
 		}
 		pm.Customization = matchCompiledCustomization(custText, compiled.markers)
 	}

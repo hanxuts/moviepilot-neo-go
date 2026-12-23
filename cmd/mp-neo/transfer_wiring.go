@@ -1723,6 +1723,23 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 			cp := *det
 			return &cp
 		}
+		var leaseCustomWords []string
+		if leaseSub != nil && strings.TrimSpace(leaseSub.CustomWords) != "" {
+			leaseCustomWords = splitTransferCustomWordLines(leaseSub.CustomWords)
+		}
+		parseWithTransferWords := func(runCtx context.Context, title, subtitle string, dirChain []string, isFile bool) *domain.ParsedMedia {
+			if deps.Recognizer != nil {
+				if len(leaseCustomWords) > 0 {
+					if extFull, ok := deps.Recognizer.(domain.ExtraWordsFullRecognizer); ok {
+						p, _ := extFull.ParseWithExtraFull(runCtx, title, subtitle, dirChain, isFile, nil, leaseCustomWords)
+						return p
+					}
+				}
+				p, _ := deps.Recognizer.Parse(runCtx, title, subtitle, dirChain, isFile)
+				return p
+			}
+			return nil
+		}
 		parseBoundTorrentName := func(subHint string) *domain.ParsedMedia {
 			if dlHistRow == nil || strings.TrimSpace(dlHistRow.TorrentName) == "" {
 				return nil
@@ -1730,7 +1747,7 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 			if !torNameParsedDone {
 				torNameParsedDone = true
 				if deps.Recognizer != nil {
-					cachedTorParsed, _ = deps.Recognizer.Parse(ctx, dlHistRow.TorrentName, subHint, nil, false)
+					cachedTorParsed = parseWithTransferWords(ctx, dlHistRow.TorrentName, subHint, nil, false)
 				} else {
 					cachedTorParsed = metainfo.ParseTitle(dlHistRow.TorrentName, subHint)
 				}
@@ -1853,17 +1870,22 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 				parsed *domain.ParsedMedia
 				media  *domain.MediaInfo
 			)
-			// Step 5: 识别 + 二级分类 + 重命名路径渲染
+			// Step 5: 识别 + 二级分类 + 重命名路径渲染（全路径透传订阅级 leaseCustomWords）
 			if trustBoundTMDB {
 				if deps.Recognizer != nil {
-					parsed, _ = deps.Recognizer.Parse(ctx, filepath.Base(vf), subHint, dirChain, true)
+					parsed = parseWithTransferWords(ctx, filepath.Base(vf), subHint, dirChain, true)
 				}
 				media = fetchBoundMedia()
 				// 严禁在 boundTMDBID 锁定模式下退回裸 MediaChain.Recognize(filepath.Base(vf)) 覆写 TMDBID 与媒体类型
+			} else if len(leaseCustomWords) > 0 && deps.Recognizer != nil {
+				parsed = parseWithTransferWords(ctx, filepath.Base(vf), subHint, dirChain, true)
+				if deps.MediaChain != nil && parsed != nil {
+					media, _ = deps.MediaChain.RecognizeMedia(ctx, parsed)
+				}
 			} else if deps.MediaChain != nil {
 				parsed, media, _ = deps.MediaChain.Recognize(ctx, filepath.Base(vf), subHint, dirChain, true)
 			} else if deps.Recognizer != nil {
-				parsed, _ = deps.Recognizer.Parse(ctx, filepath.Base(vf), subHint, dirChain, true)
+				parsed = parseWithTransferWords(ctx, filepath.Base(vf), subHint, dirChain, true)
 			}
 			if parsed == nil {
 				parsed = metainfo.ParsePath(vf)
@@ -1874,6 +1896,32 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 				continue
 			}
 
+			// OVC-05(A)：多文件种子中，禁止整包副标题（如 "第01-12集"）反向污染单个无集号/裸数字文件（如 62.mp4）。
+			// 若带 subHint 解析出多集区间，核对纯文件名解析是否不含该多集区间；若纯文件名无此区间，则还原纯文件名集号语义。
+			if len(videoFiles) > 1 && subHint != "" &&
+				parsed.BeginEpisode != nil && parsed.EndEpisode != nil && *parsed.EndEpisode > *parsed.BeginEpisode {
+				fileOnlyParsed := parseWithTransferWords(ctx, filepath.Base(vf), "", dirChain, true)
+				if fileOnlyParsed == nil || fileOnlyParsed.EndEpisode == nil ||
+					fileOnlyParsed.BeginEpisode == nil || *fileOnlyParsed.EndEpisode <= *fileOnlyParsed.BeginEpisode {
+					if fileOnlyParsed != nil && fileOnlyParsed.BeginEpisode != nil {
+						b := *fileOnlyParsed.BeginEpisode
+						parsed.BeginEpisode = &b
+						if fileOnlyParsed.EndEpisode != nil {
+							e := *fileOnlyParsed.EndEpisode
+							parsed.EndEpisode = &e
+						} else {
+							parsed.EndEpisode = nil
+						}
+						parsed.EpisodeList = append([]int(nil), fileOnlyParsed.EpisodeList...)
+						parsed.TotalEpisode = fileOnlyParsed.TotalEpisode
+					} else {
+						parsed.BeginEpisode = nil
+						parsed.EndEpisode = nil
+						parsed.EpisodeList = nil
+						parsed.TotalEpisode = 0
+					}
+				}
+			}
 			cp := *parsed
 			parsed = &cp
 			domain.SnapshotMediaCorrection(parsed)
@@ -1899,14 +1947,63 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 				}
 			}
 
-			// 若文件裸解析缺少分辨率/来源/制作组，或文件名像 sim_xxx / BDMV 纯分卷名（Vol1/Disc1）无作品信息，使用 downloadhistory.torrent_name 补充
+			// 若文件裸解析缺少分辨率/来源/制作组，或文件名像 sim_xxx / BDMV 纯分卷名（Vol1/Disc1）无作品信息，
+			// 或单文件缺少尾标导致未触发种子标题已命中的自定义偏移词，使用 downloadhistory.torrent_name 补充。
 			baseName := filepath.Base(vf)
 			isBareDiscDirName := isBlurayDir && chain.NormalizeBlurayDiscFolder(baseName) != "" && len(baseName) <= 16
 			isSimOrBare := strings.HasPrefix(strings.ToLower(baseName), "sim_") || strings.TrimSpace(parsed.Title) == "" || isBareDiscDirName
-			if dlHistRow != nil && strings.TrimSpace(dlHistRow.TorrentName) != "" &&
-				(isSimOrBare || parsed.ResourcePix == "" || parsed.ResourceType == "" || parsed.ResourceTeam == "") {
+			needTorNameEnrich := isSimOrBare || parsed.ResourcePix == "" || parsed.ResourceType == "" || parsed.ResourceTeam == "" ||
+				(!isSpecialExtra && parsed.BeginEpisode != nil && !hasOffsetApplyWord(parsed.ApplyWords))
+			if dlHistRow != nil && strings.TrimSpace(dlHistRow.TorrentName) != "" && needTorNameEnrich {
 				if torParsed := parseBoundTorrentName(subHint); torParsed != nil {
 					enrichParsedFromTorrentName(parsed, torParsed, isSimOrBare, len(videoFiles) == 1)
+					// OVC-05(B)：当文件名省略了清晰度/尾标（如 Frieren.S01E05-GRP.mkv 缺 1080p）导致未命中偏移词，
+					// 而种子标题/副标题命中了带偏移公式的自定义词（如 Frieren <> 1080p >> EP+12）时，同步应用一致偏移。
+					if !isSpecialExtra && parsed.BeginEpisode != nil && !hasOffsetApplyWord(parsed.ApplyWords) && hasOffsetApplyWord(torParsed.ApplyWords) {
+						if len(videoFiles) == 1 && torParsed.BeginEpisode != nil {
+							b := *torParsed.BeginEpisode
+							parsed.BeginEpisode = &b
+							if torParsed.EndEpisode != nil {
+								e := *torParsed.EndEpisode
+								parsed.EndEpisode = &e
+							} else {
+								parsed.EndEpisode = nil
+							}
+							if len(torParsed.EpisodeList) > 0 {
+								parsed.EpisodeList = append([]int(nil), torParsed.EpisodeList...)
+							} else {
+								parsed.EpisodeList = nil
+							}
+							parsed.TotalEpisode = torParsed.TotalEpisode
+							for _, w := range torParsed.ApplyWords {
+								parsed.ApplyWords = appendUniqueTransferStr(parsed.ApplyWords, w)
+							}
+						} else if len(videoFiles) > 1 && torParsed.ResourcePix != "" {
+							ext := filepath.Ext(baseName)
+							stem := strings.TrimSuffix(baseName, ext)
+							augName := stem + " " + torParsed.ResourcePix + ext
+							if augParsed := parseWithTransferWords(ctx, augName, "", dirChain, true); augParsed != nil &&
+								hasOffsetApplyWord(augParsed.ApplyWords) && augParsed.BeginEpisode != nil {
+								b := *augParsed.BeginEpisode
+								parsed.BeginEpisode = &b
+								if augParsed.EndEpisode != nil {
+									e := *augParsed.EndEpisode
+									parsed.EndEpisode = &e
+								} else {
+									parsed.EndEpisode = nil
+								}
+								if len(augParsed.EpisodeList) > 0 {
+									parsed.EpisodeList = append([]int(nil), augParsed.EpisodeList...)
+								} else {
+									parsed.EpisodeList = nil
+								}
+								parsed.TotalEpisode = augParsed.TotalEpisode
+								for _, w := range augParsed.ApplyWords {
+									parsed.ApplyWords = appendUniqueTransferStr(parsed.ApplyWords, w)
+								}
+							}
+						}
+					}
 				}
 			}
 			if media == nil && boundTMDBID > 0 && (trustBoundTMDB || !isMultiMoviePack) && deps.MediaChain != nil {
@@ -2021,17 +2118,42 @@ func runTransferJob(ctx context.Context, deps transferJobDeps, report scheduler.
 			}
 			episodes = extractEpisodesFromParsed(parsed)
 
-			// 若该种子绑定了配置「集数偏移（EpisodeOffset）」的剧集订阅（典型如 S02+ 番剧延续绝对集数 - 11 / - 25），
-			// 在渲染标准入库路径与回消订阅前自动应用偏移，避免落盘成 S02E11 导致命名错位与缺集无法回消。
+			// 若该种子绑定了配置「集数偏移（EpisodeOffset）」的剧集订阅（含 S02+ 负偏移归位与 Part 2 正向/线性偏移），
+			// 在渲染标准入库路径与回消订阅前自动应用偏移，确保整理结果与订阅/选集阶段完全一致。
 			if boundType == domain.MediaTypeTV && !isSpecialExtra && !episodeRemappedByPlugin && leaseSub != nil &&
 				strings.TrimSpace(leaseSub.EpisodeOffset) != "" && len(episodes) > 0 {
-				alreadySeasonLocal := parsed.BeginSeason != nil &&
-					leaseSub.Season > 0 &&
-					*parsed.BeginSeason == leaseSub.Season &&
-					leaseSub.TotalEpisode > 0 &&
-					episodes[len(episodes)-1] <= leaseSub.TotalEpisode
-				if !alreadySeasonLocal {
-					if mapped := chain.ApplyEpisodeOffset(leaseSub.EpisodeOffset, episodes); len(mapped) > 0 {
+				if mapped := chain.ApplyEpisodeOffset(leaseSub.EpisodeOffset, episodes); len(mapped) > 0 {
+					// 仅当属于负向绝对集号归位（mapped < raw）且跨季（Season >= 2）文件本身已是本季局部集号
+					// （未匹配偏移后租约、且落在 1..TotalEpisode）时才跳过；正向/线性偏移或命中偏移租约时绝不跳过。
+					isNegativeShift := mapped[0] < episodes[0]
+					leaseExpectsMapped := false
+					leaseExpectsRaw := false
+					if len(matchedLeases) > 0 {
+						mappedSet := make(map[int]struct{}, len(mapped))
+						for _, ep := range mapped {
+							mappedSet[ep] = struct{}{}
+						}
+						rawSet := make(map[int]struct{}, len(episodes))
+						for _, ep := range episodes {
+							rawSet[ep] = struct{}{}
+						}
+						for _, ml := range matchedLeases {
+							if _, ok := mappedSet[ml.Key.Episode]; ok {
+								leaseExpectsMapped = true
+							}
+							if _, ok := rawSet[ml.Key.Episode]; ok {
+								leaseExpectsRaw = true
+							}
+						}
+					}
+					alreadySeasonLocal := isNegativeShift &&
+						!leaseExpectsMapped &&
+						(leaseExpectsRaw || (parsed.BeginSeason != nil &&
+							leaseSub.Season >= 2 &&
+							*parsed.BeginSeason == leaseSub.Season &&
+							leaseSub.TotalEpisode > 0 &&
+							episodes[len(episodes)-1] <= leaseSub.TotalEpisode))
+					if !alreadySeasonLocal {
 						episodes = mapped
 						bEp := mapped[0]
 						parsed.BeginEpisode = &bEp
@@ -2926,6 +3048,41 @@ func ensureUniqueBatchRelPath(rel domain.MediaRelPath, used map[string]int, vf, 
 	return rel
 }
 
+func splitTransferCustomWordLines(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		noCR := strings.TrimRight(line, "\r\n")
+		trimmed := strings.TrimSpace(noCR)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(noCR, "=>") {
+			out = append(out, strings.TrimLeft(noCR, " \t"))
+		} else {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func hasOffsetApplyWord(words []string) bool {
+	for _, w := range words {
+		if strings.Contains(w, ">>") {
+			return true
+		}
+	}
+	return false
+}
+
+func appendUniqueTransferStr(list []string, v string) []string {
+	for _, item := range list {
+		if item == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
 func enrichParsedFromTorrentName(dst, src *domain.ParsedMedia, isSimOrBare, isSingleFile bool) {
 	if dst == nil || src == nil {
 		return
@@ -3373,7 +3530,11 @@ func buildStandardMediaRelPathWithFlags(
 		}
 	}
 	if useCatFolder && cat != "" {
-		prefixes = append(prefixes, cat)
+		_, catSegs, cerr := domain.ValidateCategoryPath(cat)
+		if cerr != nil {
+			return "", cerr
+		}
+		prefixes = append(prefixes, catSegs...)
 	}
 	if len(prefixes) > 0 {
 		return domain.NewMediaRelPath(strings.Join(prefixes, "/") + "/" + strings.TrimLeft(rendered, "/"))

@@ -143,6 +143,56 @@ function summarizeTier(tier: L2QualityTier, ruleNameMap: Map<string, string>): s
   return parts.length > 0 ? parts.join(' · ') : '不限条件（兜底档）'
 }
 
+export function parseFilterCategoryList(raw?: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of String(raw || '').split(/[,，|｜;；]/)) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+export function buildFilterCategoryOptions(
+  mediaType: string | undefined,
+  categoryOptionsByType: Partial<Record<'电影' | '电视剧', string[]>> | undefined,
+  selected: ReadonlyArray<string>,
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const pushList = (list?: ReadonlyArray<string>) => {
+    if (!list) return
+    for (const item of list) {
+      const trimmed = String(item || '').trim()
+      if (!trimmed) continue
+      const key = trimmed.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(trimmed)
+    }
+  }
+  if (mediaType === '电影') {
+    pushList(categoryOptionsByType?.电影)
+    pushList(selected)
+    pushList(MEDIA_CATEGORY_PRESETS.电影)
+  } else if (mediaType === '电视剧') {
+    pushList(categoryOptionsByType?.电视剧)
+    pushList(selected)
+    pushList(MEDIA_CATEGORY_PRESETS.电视剧)
+  } else {
+    pushList(categoryOptionsByType?.电影)
+    pushList(categoryOptionsByType?.电视剧)
+    pushList(selected)
+    pushList(MEDIA_CATEGORY_PRESETS.电影)
+    pushList(MEDIA_CATEGORY_PRESETS.电视剧)
+  }
+  return out
+}
+
 // ==================== 1. L1-L3 过滤规则组编辑弹窗（一体化简洁布局） ====================
 
 export function FilterRuleGroupModal({
@@ -151,6 +201,7 @@ export function FilterRuleGroupModal({
   isNew,
   saving,
   customRules = [],
+  categoryOptionsByType,
   onOpenChange,
   onSave,
 }: {
@@ -160,6 +211,8 @@ export function FilterRuleGroupModal({
   saving?: boolean
   /** 仅用于兼容回显存量已绑定的旧自定义规则 ID，不干扰常规新建/编辑界面 */
   customRules?: CustomFilterRule[]
+  /** 来自 category.yaml（GET /api/v1/media/category/config）的动态二级分类选项 */
+  categoryOptionsByType?: Partial<Record<'电影' | '电视剧', string[]>>
   onOpenChange: (open: boolean) => void
   onSave: (next: StructuredFilterProfile) => void
 }) {
@@ -170,6 +223,7 @@ export function FilterRuleGroupModal({
   const [expandedTierIdx, setExpandedTierIdx] = useState<number>(0)
 
   const ruleNameMap = useMemo(() => new Map(customRules.map(r => [r.id, r.name])), [customRules])
+  const initialCategories = useMemo(() => parseFilterCategoryList(initial?.category), [initial?.category])
 
   useEffect(() => {
     if (open && initial) {
@@ -485,7 +539,6 @@ export function FilterRuleGroupModal({
                       ? {
                           ...prev,
                           media_type: v,
-                          category: v ? prev.category : '',
                         }
                       : prev,
                   )
@@ -539,32 +592,37 @@ export function FilterRuleGroupModal({
               />
             </div>
 
-            {!draft.is_pre_filter && (draft.media_type === '电影' || draft.media_type === '电视剧') && (
-              <div className="pt-2 border-t border-[var(--mp-hairline)] space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">
-                    适用二级分类（多选自动路由，留空匹配该媒体全部）
+            {!draft.is_pre_filter && (() => {
+              const selectedCategories = parseFilterCategoryList(draft.category)
+              const categoryChipOptions = buildFilterCategoryOptions(
+                draft.media_type,
+                categoryOptionsByType,
+                [...selectedCategories, ...initialCategories],
+              )
+              return (
+                <div className="pt-2 border-t border-[var(--mp-hairline)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="block text-xs font-medium text-[var(--fg-secondary)] mb-0">
+                      适用二级分类（多选自动路由，留空匹配该媒体全部）
+                    </div>
+                    {selectedCategories.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDraft(prev => (prev ? { ...prev, category: '' } : prev))}
+                        className="mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
+                      >
+                        清空
+                      </button>
+                    )}
                   </div>
-                  {draft.category && (
-                    <button
-                      type="button"
-                      onClick={() => setDraft(prev => (prev ? { ...prev, category: '' } : prev))}
-                      className="mp-text-ui text-[var(--fg-muted)] hover:text-[var(--fg-primary)] cursor-pointer"
-                    >
-                      清空
-                    </button>
-                  )}
+                  <MultiChipToggle
+                    options={categoryChipOptions}
+                    selected={selectedCategories}
+                    onChange={cats => setDraft(prev => (prev ? { ...prev, category: cats.join(',') } : prev))}
+                  />
                 </div>
-                <MultiChipToggle
-                  options={MEDIA_CATEGORY_PRESETS[draft.media_type]}
-                  selected={String(draft.category || '')
-                    .split(/[,，|｜;；/]/)
-                    .map(s => s.trim())
-                    .filter(Boolean)}
-                  onChange={cats => setDraft(prev => (prev ? { ...prev, category: cats.join(',') } : prev))}
-                />
-              </div>
-            )}
+              )
+            })()}
           </div>
 
           {/* 三层导航栏 + 紧凑启用开关 */}

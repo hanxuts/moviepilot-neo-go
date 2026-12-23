@@ -256,7 +256,7 @@ type SidebarNavItem struct {
 	NavKey     string `yaml:"nav_key" json:"nav_key"`
 	Title      string `yaml:"title" json:"title"`
 	Icon       string `yaml:"icon" json:"icon"`
-	Section    string `yaml:"section" json:"section"`       // organize | system | automation
+	Section    string `yaml:"section" json:"section"`       // discover | subscribe | organize | system | automation
 	Permission string `yaml:"permission" json:"permission"` // admin | manage | user
 	Order      int    `yaml:"order" json:"order"`
 }

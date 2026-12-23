@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import yaml from 'js-yaml'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Code2, LayoutGrid, Plus, Save, Trash2 } from 'lucide-react'
 import {
   Badge,
@@ -52,6 +52,28 @@ tv:
     origin_country: 'JP,KP,KR,TH,IN,SG'
 `
 
+const MAX_CATEGORY_PATH_DEPTH = 4
+
+export function validateCategoryName(raw: string): string | null {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return '分类名称不能包含控制字符'
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) return '分类名称不能为空'
+  if (trimmed.includes('\\')) return '分类名称不能包含反斜杠 \\'
+  if (trimmed.startsWith('/') || trimmed.endsWith('/')) return '分类名称不能以 / 开头或结尾'
+  const segs = trimmed.split('/')
+  if (segs.length > MAX_CATEGORY_PATH_DEPTH) return `分类路径嵌套层级不能超过 ${MAX_CATEGORY_PATH_DEPTH} 级`
+  for (const seg of segs) {
+    if (!seg.trim()) return '分类名称不能包含空路径段'
+    if (seg !== seg.trim()) return '分类路径段首尾不能包含空白字符'
+    if (seg === '.' || seg === '..' || seg.replace(/\./g, '') === '') return '分类名称不能包含 . 或 .. 路径段'
+    if (/[:*?"<>|]/.test(seg)) return '分类名称包含非法路径字符'
+  }
+  return null
+}
+
 function parseYamlSafe(raw: string): { ok: true; data: ParsedCategoryYaml } | { ok: false; error: string } {
   try {
     const doc = (yaml.load(raw) || {}) as Record<string, any>
@@ -76,6 +98,7 @@ function parseYamlSafe(raw: string): { ok: true; data: ParsedCategoryYaml } | { 
 }
 
 export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
+  const queryClient = useQueryClient()
   const [mode, setMode] = useState<'visual' | 'yaml'>('visual')
   const [section, setSection] = useState<'tv' | 'movie'>('tv')
   const [yamlText, setYamlText] = useState(DEFAULT_YAML)
@@ -124,6 +147,11 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
   const addCategory = () => {
     const name = newCatName.trim()
     if (!name) return
+    const errMsg = validateCategoryName(newCatName)
+    if (errMsg) {
+      toast.error(errMsg)
+      return
+    }
     const next = structuredClone(currentData)
     if (next[section][name]) {
       toast.warning(`分类「${name}」已存在，请使用其他名称`)
@@ -147,6 +175,8 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
     },
     onSuccess: () => {
       setSavedYamlText(yamlText)
+      void queryClient.invalidateQueries({ queryKey: ['media', 'category', 'config'] })
+      void queryClient.invalidateQueries({ queryKey: ['media', 'category', 'raw'] })
       toast.success('二级分类已保存')
     },
     onError: err => toast.error(err instanceof Error ? err.message : '保存二级分类配置失败'),
@@ -218,8 +248,8 @@ export function CategoryYamlEditor({ onDirtyChange }: { onDirtyChange?: (dirty: 
                     addCategory()
                   }
                 }}
-                placeholder="新增分类名..."
-                className="h-7.5 w-40 text-xs"
+                placeholder="新增分类名，如 剧集/华语剧集"
+                className="h-7.5 w-48 text-xs"
               />
               <Button size="xs" variant="secondary" onClick={addCategory}>
                 <Plus className="h-3 w-3" /> 添加

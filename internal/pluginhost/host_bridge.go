@@ -203,6 +203,9 @@ func (m *Manager) HostFeatures() []string {
 	if m.caps.DownloadContext != nil {
 		features = append(features, pluginsdk.HostFeatureDownloadContext)
 	}
+	if m.caps.AnnualStats != nil {
+		features = append(features, pluginsdk.HostFeatureAnnualStats)
+	}
 	sort.Strings(features)
 	return features
 }
@@ -1058,17 +1061,22 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 		var req pluginsdk.NotifyMessageRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&req); err != nil {
 			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
 		}
 		sendCtx := r.Context()
+		skipDispatch := false
 		// 若调用插件自身订阅了 notice.message，跳过 OnDispatch 防止 notice.message <-> notify/send 级联自激循环
 		if mp != nil {
 			mf := mp.getManifest()
 			if mf.SubscribesEvent(pluginsdk.EventNoticeMessage) {
+				skipDispatch = true
 				sendCtx = withSkipNotifyDispatch(sendCtx)
 			}
+		}
+		if !skipDispatch && len(m.runningEventPlugins(pluginsdk.EventNoticeMessage)) > 0 {
+			sendCtx = withExternalNoticeForwarder(sendCtx)
 		}
 		res, err := m.caps.Notify.SendMessage(sendCtx, req)
 		if err != nil {
@@ -1084,7 +1092,7 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			return
 		}
 		var req pluginsdk.NotifyMessageRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&req); err != nil {
 			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
 			return
 		}
@@ -2002,6 +2010,108 @@ func (m *Manager) buildHostBridgeHandler() http.Handler {
 			_, _ = w.Write(respBody)
 		})(w, r)
 	})
+
+	// ==================== 年度报告三源只读统计能力桥（MoviePilot / Emby / Plex） ====================
+	mux.HandleFunc("/host/v1/stats/mediaservers", withAuth(pluginsdk.PermMediaServerRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
+		if r.Method != http.MethodGet {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "仅支持 GET"})
+			return
+		}
+		if m.caps.AnnualStats == nil {
+			writeBridgeJSON(w, http.StatusOK, map[string]any{"servers": []pluginsdk.AnnualMediaServerOverview{}})
+			return
+		}
+		servers, err := m.caps.AnnualStats.ListAnnualMediaServers(r.Context())
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, map[string]any{"servers": servers})
+	}))
+
+	mux.HandleFunc("/host/v1/stats/mp-annual", withAuth("", func(w http.ResponseWriter, r *http.Request, mp *managedPlugin) {
+		if r.Method != http.MethodPost {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "仅支持 POST"})
+			return
+		}
+		manifest := mp.getManifest()
+		hasPerm := func(perm string) bool {
+			return manifest.HasPermission(perm) && m.isPermissionGranted(mp, perm)
+		}
+		scope := MPAnnualBridgeScope{
+			AllowTransfer:    hasPerm(pluginsdk.PermTransferRead),
+			AllowSubscribe:   hasPerm(pluginsdk.PermSubscribeRead),
+			AllowSite:        hasPerm(pluginsdk.PermSiteRead),
+			AllowMediaServer: hasPerm(pluginsdk.PermMediaServerRead),
+		}
+		if !scope.AllowTransfer && !scope.AllowSubscribe && !scope.AllowSite {
+			w.Header().Set(pluginsdk.HeaderHostRejectReason, pluginsdk.HostRejectReasonAuth)
+			writeBridgeJSON(w, http.StatusForbidden, pluginsdk.APIResponse{
+				Success: false,
+				Message: "插件至少需声明并获授 transfer:read、subscribe:read 或 site:read 之一方可调用 /host/v1/stats/mp-annual",
+			})
+			return
+		}
+		if m.caps.AnnualStats == nil {
+			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "年度统计网关未配置"})
+			return
+		}
+		var q pluginsdk.MPAnnualStatsQuery
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&q); err != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.AnnualStats.GetMPAnnualStats(r.Context(), q, scope)
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("/host/v1/mediaserver/emby/annual", withAuth(pluginsdk.PermMediaServerRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
+		if r.Method != http.MethodPost {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "仅支持 POST"})
+			return
+		}
+		if m.caps.AnnualStats == nil {
+			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "年度统计网关未配置"})
+			return
+		}
+		var q pluginsdk.EmbyAnnualStatsQuery
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&q); err != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.AnnualStats.GetEmbyAnnualStats(r.Context(), q)
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
+
+	mux.HandleFunc("/host/v1/mediaserver/plex/annual", withAuth(pluginsdk.PermMediaServerRead, func(w http.ResponseWriter, r *http.Request, _ *managedPlugin) {
+		if r.Method != http.MethodPost {
+			writeBridgeJSON(w, http.StatusMethodNotAllowed, pluginsdk.APIResponse{Success: false, Message: "仅支持 POST"})
+			return
+		}
+		if m.caps.AnnualStats == nil {
+			writeBridgeJSON(w, http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "年度统计网关未配置"})
+			return
+		}
+		var q pluginsdk.PlexAnnualStatsQuery
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&q); err != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, pluginsdk.APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		res, err := m.caps.AnnualStats.GetPlexAnnualStats(r.Context(), q)
+		if err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: sanitizeBridgeErrorText(err.Error())})
+			return
+		}
+		writeBridgeJSON(w, http.StatusOK, res)
+	}))
 
 	return mux
 }

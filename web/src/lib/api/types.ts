@@ -181,7 +181,13 @@ export interface ParsedMetaInfo {
   web_source?: string
   content_variant?: string | null
   confidence?: number
+  overall_confidence?: number
   dialect?: string
+  source_engine?: string
+  ext_model_used?: boolean
+  ext_model_applied?: boolean
+  ext_model_protocol?: string
+  ext_model_hash?: string
   negated_features?: string[]
   ambiguity_flags?: string[]
   apply_words?: string[]

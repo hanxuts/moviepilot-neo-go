@@ -982,12 +982,211 @@ func buildNexusRSSFormValues(f parsedHTMLForm, extraParams map[string]any, selec
 	return vals
 }
 
-func extractBestRSSURLFromHTML(htmlBody string, basePageURL *url.URL, allowed map[string]struct{}) string {
-	type candidate struct {
-		url   string
-		score int
+type rssURLQuality struct {
+	narrowPreset  bool
+	hasAllPreset  bool
+	hasSingleCat  bool
+	rows          int
+	hasRuleID     bool
+	paramCount    int
+	isTorrentRSS  bool
+	hasKey        bool
+	paramlessRSS  bool
+}
+
+type rssCandidate struct {
+	url          string
+	score        int
+	narrowPreset bool
+	rows         int
+	paramCount   int
+}
+
+func isAllPresetValue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "all", "full", "default", "everything":
+		return true
+	default:
+		return false
 	}
-	seen := make(map[string]int)
+}
+
+func parsePositiveInt(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func analyzeRSSURLQuality(u *url.URL) rssURLQuality {
+	var info rssURLQuality
+	if u == nil {
+		return info
+	}
+	pathLow := strings.ToLower(u.Path)
+	info.isTorrentRSS = strings.Contains(pathLow, "torrentrss.php")
+	if u.RawQuery == "" && strings.HasSuffix(pathLow, "torrentrss.php") {
+		info.paramlessRSS = true
+	}
+
+	q := u.Query()
+	info.paramCount = len(q)
+
+	var (
+		presetVal   string
+		hasPreset   bool
+		rowsVal     int
+		showRowsVal int
+		limitVal    int
+		catCount    int
+	)
+	for k, vs := range q {
+		lowK := strings.ToLower(strings.TrimSpace(k))
+		firstVal := ""
+		for _, v := range vs {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				firstVal = trimmed
+				break
+			}
+		}
+		switch lowK {
+		case "preset":
+			if firstVal != "" {
+				hasPreset = true
+				presetVal = firstVal
+			}
+		case "rows":
+			if n := parsePositiveInt(firstVal); n > 0 {
+				rowsVal = n
+			}
+		case "showrows":
+			if n := parsePositiveInt(firstVal); n > 0 {
+				showRowsVal = n
+			}
+		case "limit":
+			if n := parsePositiveInt(firstVal); n > 0 {
+				limitVal = n
+			}
+		case "rule_id":
+			if firstVal != "" {
+				info.hasRuleID = true
+			}
+		case "rsskey", "passkey":
+			if firstVal != "" {
+				info.hasKey = true
+			}
+		case "cat":
+			for _, v := range vs {
+				tv := strings.ToLower(strings.TrimSpace(v))
+				if tv != "" && tv != "0" && tv != "all" {
+					catCount++
+				}
+			}
+		default:
+			if reNexusCatName.MatchString(lowK) {
+				for _, v := range vs {
+					if strings.TrimSpace(v) != "" {
+						catCount++
+					}
+				}
+			}
+		}
+	}
+
+	if rowsVal > 0 {
+		info.rows = rowsVal
+	} else if showRowsVal > 0 {
+		info.rows = showRowsVal
+	} else if limitVal > 0 {
+		info.rows = limitVal
+	}
+
+	info.hasSingleCat = catCount == 1
+	if hasPreset {
+		if isAllPresetValue(presetVal) {
+			info.hasAllPreset = !info.hasSingleCat
+		} else {
+			info.narrowPreset = true
+		}
+	} else {
+		info.hasAllPreset = !info.hasSingleCat
+	}
+	return info
+}
+
+func isBetterRSSCandidate(cand, best rssCandidate) bool {
+	if cand.score != best.score {
+		return cand.score > best.score
+	}
+	if cand.narrowPreset != best.narrowPreset {
+		return !cand.narrowPreset
+	}
+	if cand.rows != best.rows {
+		return cand.rows > best.rows
+	}
+	if cand.paramCount != best.paramCount {
+		return cand.paramCount < best.paramCount
+	}
+	return cand.url < best.url
+}
+
+func buildUpgradedFullRSSURL(directURL string, allowed map[string]struct{}) string {
+	u, err := url.Parse(strings.TrimSpace(directURL))
+	if err != nil || u == nil {
+		return ""
+	}
+	info := analyzeRSSURLQuality(u)
+	if !info.isTorrentRSS || !info.hasKey || info.hasRuleID {
+		return ""
+	}
+	if !info.narrowPreset && !(info.rows > 0 && info.rows <= 20) {
+		return ""
+	}
+
+	q := u.Query()
+	var (
+		hasRowsParam     bool
+		hasShowRowsParam bool
+		hasLimitParam    bool
+	)
+	for k := range q {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "preset":
+			if info.narrowPreset {
+				q.Del(k)
+			}
+		case "rows":
+			hasRowsParam = true
+			if n := parsePositiveInt(q.Get(k)); n > 0 && n <= 20 {
+				q.Set(k, "50")
+			}
+		case "showrows":
+			hasShowRowsParam = true
+			if n := parsePositiveInt(q.Get(k)); n > 0 && n <= 20 {
+				q.Set(k, "50")
+			}
+		case "limit":
+			hasLimitParam = true
+			if n := parsePositiveInt(q.Get(k)); n > 0 && n <= 20 {
+				q.Set(k, "50")
+			}
+		}
+	}
+	if !hasRowsParam && !hasShowRowsParam && !hasLimitParam {
+		q.Set("rows", "50")
+	}
+
+	u.RawQuery = q.Encode()
+	upgraded := u.String()
+	if upgraded == directURL || !IsValidDiscoveredRSSURL(upgraded, allowed) {
+		return ""
+	}
+	return upgraded
+}
+
+func extractBestRSSURLFromHTML(htmlBody string, basePageURL *url.URL, allowed map[string]struct{}) string {
+	seen := make(map[string]rssCandidate)
 	addCand := func(raw string, baseScore int) {
 		s := strings.TrimSpace(stdhtml.UnescapeString(raw))
 		s = strings.TrimRight(s, ".,;)]}'\"")
@@ -1007,6 +1206,16 @@ func extractBestRSSURLFromHTML(htmlBody string, basePageURL *url.URL, allowed ma
 		if !IsValidDiscoveredRSSURL(s, allowed) {
 			return
 		}
+		parsedURL, err := url.Parse(s)
+		if err != nil {
+			return
+		}
+		quality := analyzeRSSURLQuality(parsedURL)
+		// 排除纯无参数的静态 <link rel="alternate" href="torrentrss.php">（私有站无 key 不可直接用）
+		if quality.paramlessRSS {
+			return
+		}
+
 		score := baseScore
 		low := strings.ToLower(s)
 		if strings.Contains(low, "linktype=dl") || strings.Contains(low, "&dl=1") || strings.Contains(low, "?dl=1") {
@@ -1018,12 +1227,36 @@ func extractBestRSSURLFromHTML(htmlBody string, basePageURL *url.URL, allowed ma
 		if strings.Contains(low, "torrentrss.php") || strings.Contains(low, "putrssde.php") {
 			score += 10
 		}
-		// 排除纯无参数的静态 <link rel="alternate" href="torrentrss.php">（私有站无 key 不可直接用）
-		if u, err := url.Parse(s); err == nil && u.RawQuery == "" && strings.HasSuffix(strings.ToLower(u.Path), "torrentrss.php") {
-			score -= 100
+
+		// 通用查询参数质量评分：避免窄分类预设与过低条数反超全站大条数链接或用户自定义规则
+		if quality.narrowPreset {
+			score -= 80
+		} else if quality.hasAllPreset {
+			score += 20
 		}
-		if prev, ok := seen[s]; !ok || score > prev {
-			seen[s] = score
+		switch {
+		case quality.rows >= 100:
+			score += 30
+		case quality.rows >= 50:
+			score += 25
+		case quality.rows >= 30:
+			score += 10
+		case quality.rows >= 1 && quality.rows <= 20:
+			score -= 30
+		}
+		if quality.hasRuleID && !quality.narrowPreset {
+			score += 15
+		}
+
+		cand := rssCandidate{
+			url:          s,
+			score:        score,
+			narrowPreset: quality.narrowPreset,
+			rows:         quality.rows,
+			paramCount:   quality.paramCount,
+		}
+		if prev, ok := seen[s]; !ok || cand.score > prev.score {
+			seen[s] = cand
 		}
 	}
 
@@ -1069,18 +1302,20 @@ func extractBestRSSURLFromHTML(htmlBody string, basePageURL *url.URL, allowed ma
 		addCand(m, 20)
 	}
 
-	bestURL := ""
-	bestScore := -1
-	for u, sc := range seen {
-		if sc < 0 {
-			continue
-		}
-		if sc > bestScore || (sc == bestScore && len(u) > len(bestURL)) {
-			bestScore = sc
-			bestURL = u
+	var (
+		hasBest bool
+		best    rssCandidate
+	)
+	for _, cand := range seen {
+		if !hasBest || isBetterRSSCandidate(cand, best) {
+			best = cand
+			hasBest = true
 		}
 	}
-	return bestURL
+	if !hasBest {
+		return ""
+	}
+	return best.url
 }
 
 func discoverNexusPHPRSS(ctx context.Context, client *http.Client, baseURL string, in RSSDiscoverInput, allowed map[string]struct{}) RSSDiscoverResult {
@@ -1128,6 +1363,15 @@ func discoverNexusPHPRSS(ctx context.Context, client *http.Client, baseURL strin
 	if rssForm == nil {
 		// 若 GET 页面本身已直接展示带 key 的 RSS 链接则提取；否则不盲猜
 		if direct := extractBestRSSURLFromHTML(body, finalURL, allowed); direct != "" {
+			if upgraded := buildUpgradedFullRSSURL(direct, allowed); upgraded != "" {
+				if ok, _ := verifyRSSFeedEndpoint(ctx, sessCli, upgraded, cookie, ua, getRSSURL); ok {
+					return RSSDiscoverResult{
+						RSSURL:      upgraded,
+						Strategy:    "nexusphp_direct_upgraded",
+						VerifiedXML: true,
+					}
+				}
+			}
 			return RSSDiscoverResult{RSSURL: direct, Strategy: "nexusphp_direct"}
 		}
 		return RSSDiscoverResult{Reason: "未在 RSS 页面识别到标准生成表单，已安全跳过"}

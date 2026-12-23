@@ -32,6 +32,7 @@ import {
   Menu,
   Monitor,
   Palette,
+  PanelLeft,
   Power,
   Puzzle,
   RefreshCw,
@@ -107,10 +108,19 @@ import { SITE_AUTH_SETTINGS_PATH } from '@/features/sites/SiteAuthRequiredNotice
 import { invalidateSiteAuthQueries } from '@/features/sites/useSiteAuthStatus'
 import { SubscribeApprovalModal } from '@/features/subscribe/SubscribeApprovalNotice'
 import { ShortcutToolsMenu } from './ShortcutToolsMenu'
+import { SidebarEditorModal } from './SidebarEditorModal'
 import type { ActiveShortcutModal } from './ShortcutModals'
 import { SHORTCUT_TOOLS, type ShortcutTool, matchShortcutTools } from './shortcutTools'
 import { consumeLoginEntrance } from '@/features/auth/loginTransition'
-import { mergePluginNavigation, type NavGroup, type NavItem, type PluginNavEntry } from './pluginNavigation'
+import {
+  applyMemberSidebarPreferences,
+  applySidebarPreferences,
+  filterEnabledPluginEntries,
+  mergePluginNavigation,
+  type NavGroup,
+  type NavItem,
+  type PluginNavEntry,
+} from './pluginNavigation'
 
 const LazyLogModal = lazy(() =>
   import('@/features/logs/LogModal').then(m => ({ default: m.LogModal })),
@@ -141,7 +151,11 @@ const ADMIN_ONLY_ROUTE_PREFIXES = [
 
 function isAdminOnlyPathname(pathname: string): boolean {
   if (pathname === '/') return true
-  return ADMIN_ONLY_ROUTE_PREFIXES.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
+  if (pathname === '/plugins' || pathname === '/plugins/') return true
+  return ADMIN_ONLY_ROUTE_PREFIXES.some(prefix => {
+    if (prefix === '/plugins') return false
+    return pathname === prefix || pathname.startsWith(`${prefix}/`)
+  })
 }
 
 // 5 个分组严格按旧版 MoviePilot-Neo 顺序排列
@@ -214,7 +228,7 @@ const MOBILE_MEMBER_PRIMARY_TABS: NavItem[] = [
   { to: '/calendar', label: '日历', icon: CalendarDays },
 ]
 
-// 移动端「更多」抽屉第一分组：原底栏下载/整理及文件与云盘（管理员专属）
+// 移动端「更多」抽屉第一分组：原底栏下载/整理及文件（管理员专属）
 const MOBILE_MORE_TASK_ITEMS: Array<NavItem & { desc: string }> = [
   { to: '/downloads', label: '下载管理', desc: '活跃任务与队列', icon: Download, adminOnly: true },
   { to: '/history', label: '整理历史', desc: '入库记录与重试', icon: Clapperboard, adminOnly: true },
@@ -949,7 +963,7 @@ function NavbarInlineSearch({
     <div
       ref={wrapperRef}
       className={cn(
-        'flex items-center min-w-0',
+        'flex items-center min-w-0 sm:flex-1 sm:max-w-[22rem]',
         mobileExpanded
           ? 'max-sm:absolute max-sm:inset-x-3 max-sm:inset-y-0 max-sm:z-20 max-sm:bg-[var(--bg-canvas)] max-sm:gap-1.5 sm:relative'
           : 'relative',
@@ -983,8 +997,8 @@ function NavbarInlineSearch({
         className={cn(
           'relative items-center',
           mobileExpanded
-            ? 'flex flex-1 min-w-0 sm:flex-none sm:w-[clamp(15rem,32vw,22rem)]'
-            : 'hidden sm:flex w-[clamp(15rem,32vw,22rem)]',
+            ? 'flex flex-1 min-w-0 sm:w-full sm:max-w-[22rem]'
+            : 'hidden sm:flex sm:w-full sm:max-w-[22rem] min-w-0',
         )}
       >
         <Search className="h-[16px] w-[16px] text-[var(--fg-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2545,6 +2559,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
   const [activeShortcutModal, setActiveShortcutModal] = useState<ActiveShortcutModal>(null)
   const [aboutOpen, setAboutOpen] = useState(false)
   const [customCssOpen, setCustomCssOpen] = useState(false)
+  const [sidebarEditorOpen, setSidebarEditorOpen] = useState(false)
   const [siteAuthOpen, setSiteAuthOpen] = useState(false)
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false)
@@ -2575,15 +2590,31 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
   const userKey = user?.id != null ? `uid:${user.id}` : user?.name ? `user:${user.name}` : 'anon'
   const notificationQueryKey = useMemo(() => ['message', 'notification', userKey] as const, [userKey])
 
-  const canShowPlugins = isAuthenticated && isSuperuser
+  const enabledPluginNavKeys = useUIStore(s => s.enabledPluginNavKeys)
+  const hiddenSidebarItemIds = useUIStore(s => s.hiddenSidebarItemIds)
+  const sidebarGroupOrder = useUIStore(s => s.sidebarGroupOrder)
+  const sidebarItemOrder = useUIStore(s => s.sidebarItemOrder)
+
   const pluginNavQ = useQuery({
     queryKey: ['plugin', 'nav', userKey, isSuperuser],
     queryFn: () => api.get<PluginNavEntry[] | null>('plugin/nav'),
-    enabled: canShowPlugins,
-    refetchInterval: 30_000,
+    enabled: isAuthenticated,
+    staleTime: 30_000,
+    refetchInterval: isSuperuser ? 30_000 : false,
+    refetchIntervalInBackground: false,
   })
-  const pluginEntries = canShowPlugins ? pluginNavQ.data : null
-  const mobilePluginGroups = useMemo(() => mergePluginNavigation([], pluginEntries), [pluginEntries])
+  const pluginEntries = isAuthenticated ? pluginNavQ.data : null
+  const enabledPluginEntries = useMemo(
+    () =>
+      isSuperuser
+        ? filterEnabledPluginEntries(pluginEntries, enabledPluginNavKeys)
+        : (pluginEntries ?? []),
+    [isSuperuser, pluginEntries, enabledPluginNavKeys],
+  )
+  const mobilePluginGroups = useMemo(
+    () => mergePluginNavigation([], enabledPluginEntries),
+    [enabledPluginEntries],
+  )
   const visibleBaseGroups = useMemo(
     () =>
       NAV_GROUPS.map(g => ({
@@ -2596,8 +2627,21 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
     [isSuperuser],
   )
   const visibleNavGroups = useMemo(
-    () => mergePluginNavigation(visibleBaseGroups, pluginEntries),
-    [visibleBaseGroups, pluginEntries],
+    () =>
+      isSuperuser
+        ? applySidebarPreferences(visibleBaseGroups, pluginEntries, {
+            enabledPluginNavKeys,
+            hiddenSidebarItemIds,
+            sidebarGroupOrder,
+            sidebarItemOrder,
+          })
+        : applyMemberSidebarPreferences(visibleBaseGroups, pluginEntries, {
+            enabledPluginNavKeys,
+            hiddenSidebarItemIds,
+            sidebarGroupOrder,
+            sidebarItemOrder,
+          }),
+    [isSuperuser, visibleBaseGroups, pluginEntries, enabledPluginNavKeys, hiddenSidebarItemIds, sidebarGroupOrder, sidebarItemOrder],
   )
   const visibleMobileTaskItems = useMemo(
     () => (isSuperuser ? MOBILE_MORE_TASK_ITEMS : []),
@@ -2985,6 +3029,26 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
 
   const renderSidebarNavItems = (collapsed: boolean, onSelectItem?: () => void, navLabel = '主导航') => (
     <nav aria-label={navLabel} className="flex-1 min-h-0 overflow-y-auto pt-1.5 pb-4">
+      {visibleNavGroups.length === 0 && (
+        <div className={cn('px-3 py-4 text-center', collapsed && 'px-1.5')}>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectItem?.()
+              setSidebarEditorOpen(true)
+            }}
+            aria-label="编辑侧边栏"
+            title="编辑侧边栏"
+            className={cn(
+              'w-full rounded-[8px] border border-dashed border-[var(--border-strong)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg-primary)] hover:bg-[var(--tile-bg)] transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5',
+              collapsed ? 'h-9 px-0' : 'h-9 px-2.5',
+            )}
+          >
+            <PanelLeft className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>编辑侧边栏</span>}
+          </button>
+        </div>
+      )}
       {visibleNavGroups.map((group, groupIdx) => (
         <div key={group.id}>
           {group.label &&
@@ -3194,7 +3258,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
         >
           {/* 第一行：主顶栏 56px */}
           <div className={cn(containerTrackClass, 'relative h-[56px] flex items-center justify-between gap-2 sm:gap-3')}>
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               {/* 移动/平板汉堡按钮（桌面强制模式隐藏，移动强制模式常显，移动端 ≥40px 触摸热区） */}
               {!isForcedDesktop && (
                 <IconTooltip label="打开导航菜单">
@@ -3430,6 +3494,15 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
                       <span>主题外观</span>
                     </span>
                     <span className="mp-text-ui text-[var(--fg-muted)]">{appearanceSummary}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setSidebarEditorOpen(true)} className="justify-between">
+                    <span className="inline-flex items-center gap-2">
+                      <PanelLeft className="h-4 w-4 text-[var(--fg-muted)]" />
+                      <span>侧边栏编辑</span>
+                    </span>
+                    {isSuperuser && enabledPluginEntries.length > 0 && (
+                      <span className="mp-text-ui text-[var(--fg-muted)]">已开 {enabledPluginEntries.length} 个插件</span>
+                    )}
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setCustomCssOpen(true)}>
                     <Code2 className="h-4 w-4 text-[var(--fg-muted)]" />
@@ -3788,7 +3861,7 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
           <div>
             <div className="mp-text-ui font-medium text-[var(--fg-muted)] mb-2">快捷工具</div>
             <div className="grid grid-cols-2 gap-2">
-              {SHORTCUT_TOOLS.map(tool => {
+              {SHORTCUT_TOOLS.filter(t => t.id !== 'cloud').map(tool => {
                 const Icon = tool.icon
                 return (
                   <button
@@ -3829,8 +3902,15 @@ export function AppShell({ requireAuth = false }: { requireAuth?: boolean } = {}
         </Suspense>
       )}
 
-      {/* 用户菜单衍生弹窗：关于 / 自定义 CSS / 站点认证 / 重启确认 */}
+      {/* 用户菜单衍生弹窗：关于 / 侧边栏编辑 / 自定义 CSS / 站点认证 / 重启确认 */}
       <AboutModal open={aboutOpen} onOpenChange={setAboutOpen} isSuperuser={isSuperuser} />
+      <SidebarEditorModal
+        open={sidebarEditorOpen}
+        onOpenChange={setSidebarEditorOpen}
+        baseGroups={visibleBaseGroups}
+        pluginEntries={pluginEntries}
+        isSuperuser={isSuperuser}
+      />
       <CustomCssModal
         open={customCssOpen}
         value={customCss}

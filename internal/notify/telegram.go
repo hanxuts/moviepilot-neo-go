@@ -678,8 +678,31 @@ func (t *TelegramClient) Send(ctx context.Context, msg domain.NotificationMessag
 		imgName  string
 		imgMime  string
 	)
-	if isSafeHTTPURL(msg.Image) {
+	if len(msg.ImageData) > 0 && len(msg.ImageData) <= coverMaxBytes {
+		if detectedName, detectedMime, ok := DetectImageMeta(msg.ImageData); ok {
+			imgBytes = msg.ImageData
+			imgName = strings.TrimSpace(msg.ImageName)
+			if imgName == "" {
+				imgName = detectedName
+			}
+			imgMime = detectedMime
+		}
+	}
+	if len(imgBytes) == 0 && isSafeHTTPURL(msg.Image) {
 		imgBytes, imgName, imgMime = t.fetchCoverImage(ctx, msg.Image)
+	}
+
+	// 纯图片直发模式：当携带有效图片字节且未提供任何标题/正文/富文本时，直接通过 sendPhoto 发送无字高清原图
+	if len(imgBytes) > 0 &&
+		strings.TrimSpace(msg.Title) == "" &&
+		strings.TrimSpace(msg.Text) == "" &&
+		strings.TrimSpace(msg.RichHTML) == "" &&
+		strings.TrimSpace(msg.RichMarkdown) == "" {
+		var kb map[string]any
+		if len(richButtons) > 0 {
+			kb = BuildInlineKeyboard(richButtons, false)
+		}
+		return t.sendLegacyPhoto(ctx, chatID, "", kb, "", imgBytes, imgName, imgMime)
 	}
 
 	var fallbackRichHTML string
@@ -987,13 +1010,16 @@ func (t *TelegramClient) sendLegacyPhoto(
 	imageName, imageMime string,
 ) (string, error) {
 	sendAttempt := func(capText, parseMode string) (json.RawMessage, error) {
+		trimmedCap := strings.TrimSpace(capText)
 		if len(imageBytes) > 0 {
 			fields := map[string]string{
 				"chat_id": chatID,
-				"caption": capText,
 			}
-			if parseMode != "" {
-				fields["parse_mode"] = parseMode
+			if trimmedCap != "" {
+				fields["caption"] = capText
+				if parseMode != "" {
+					fields["parse_mode"] = parseMode
+				}
 			}
 			if kb != nil {
 				if kbJSON, err := json.Marshal(kb); err == nil {
@@ -1005,10 +1031,12 @@ func (t *TelegramClient) sendLegacyPhoto(
 		payload := map[string]any{
 			"chat_id": chatID,
 			"photo":   strings.TrimSpace(imageURL),
-			"caption": capText,
 		}
-		if parseMode != "" {
-			payload["parse_mode"] = parseMode
+		if trimmedCap != "" {
+			payload["caption"] = capText
+			if parseMode != "" {
+				payload["parse_mode"] = parseMode
+			}
 		}
 		if kb != nil {
 			payload["reply_markup"] = kb
@@ -1016,8 +1044,12 @@ func (t *TelegramClient) sendLegacyPhoto(
 		return t.callAPI(ctx, "sendPhoto", payload)
 	}
 
-	res, err := sendAttempt(caption, "HTML")
-	if err != nil && isLegacyHTMLRejectedErr(err) {
+	pm := "HTML"
+	if strings.TrimSpace(caption) == "" {
+		pm = ""
+	}
+	res, err := sendAttempt(caption, pm)
+	if err != nil && pm != "" && isLegacyHTMLRejectedErr(err) {
 		res, err = sendAttempt(StripHTMLToPlainText(caption), "")
 	}
 	if err != nil {

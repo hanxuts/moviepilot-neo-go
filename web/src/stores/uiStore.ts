@@ -109,6 +109,54 @@ export const DEFAULT_BENTO_WIDGETS: BentoWidgetPref[] = [
 
 export const DEFAULT_PINNED_SHORTCUT_TOOLS: string[] = ['recognize', 'words', 'ruletest']
 
+export const VALID_SHORTCUT_TOOL_IDS = new Set([
+  'recognize',
+  'words',
+  'ruletest',
+  'nettest',
+  'cache',
+  'scheduler',
+  'health',
+])
+
+function sanitizeStringArray(value: unknown, allowed?: Set<string>): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !item) continue
+    if (allowed && !allowed.has(item)) continue
+    if (seen.has(item)) continue
+    seen.add(item)
+    result.push(item)
+  }
+  return result
+}
+
+function sanitizeSidebarItemOrder(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Record<string, string[]> = {}
+  for (const [groupId, list] of Object.entries(value as Record<string, unknown>)) {
+    if (!groupId) continue
+    const clean = sanitizeStringArray(list)
+    if (clean.length > 0) {
+      result[groupId] = clean
+    }
+  }
+  return result
+}
+
+function moveKeyInList(list: string[], key: string, dir: 'up' | 'down'): string[] | null {
+  const clean = sanitizeStringArray(list)
+  const idx = clean.indexOf(key)
+  if (idx < 0) return null
+  const target = dir === 'up' ? idx - 1 : idx + 1
+  if (target < 0 || target >= clean.length) return null
+  const next = [...clean]
+  ;[next[idx], next[target]] = [next[target], next[idx]]
+  return next
+}
+
 export const DEFAULT_SIDEBAR_WIDTH = 260
 export const MIN_SIDEBAR_WIDTH = 196
 export const MAX_SIDEBAR_WIDTH = 320
@@ -140,6 +188,10 @@ interface UIState {
   logModal: LogModalState
   bentoWidgets: BentoWidgetPref[]
   pinnedShortcutTools: string[]
+  enabledPluginNavKeys: string[]
+  hiddenSidebarItemIds: string[]
+  sidebarGroupOrder: string[]
+  sidebarItemOrder: Record<string, string[]>
 
   setTheme: (theme: ThemeMode) => void
   setThemePreference: (pref: ThemePreference) => void
@@ -165,6 +217,13 @@ interface UIState {
   togglePinnedShortcutTool: (id: string) => void
   setPinnedShortcutTools: (ids: string[]) => void
   resetPinnedShortcutTools: () => void
+  togglePluginNavEnabled: (key: string) => void
+  toggleSidebarItemHidden: (itemId: string) => void
+  setSidebarGroupOrder: (ids: string[]) => void
+  moveSidebarGroup: (groupId: string, dir: 'up' | 'down', currentOrder: string[]) => void
+  setSidebarItemOrder: (groupId: string, itemKeys: string[]) => void
+  moveSidebarItem: (groupId: string, itemKey: string, dir: 'up' | 'down', currentKeys: string[]) => void
+  resetSidebarConfig: () => void
 }
 
 function resolveSystemTheme(): ThemeMode {
@@ -377,6 +436,10 @@ export const useUIStore = create<UIState>()(
       logModal: { open: false, scope: 'all' },
       bentoWidgets: DEFAULT_BENTO_WIDGETS,
       pinnedShortcutTools: DEFAULT_PINNED_SHORTCUT_TOOLS,
+      enabledPluginNavKeys: [],
+      hiddenSidebarItemIds: [],
+      sidebarGroupOrder: [],
+      sidebarItemOrder: {},
 
       setTheme: theme => {
         applyThemeToDocument(theme, get().accentColor)
@@ -491,8 +554,59 @@ export const useUIStore = create<UIState>()(
             : [...s.pinnedShortcutTools, id]
           return { pinnedShortcutTools: next }
         }),
-      setPinnedShortcutTools: ids => set({ pinnedShortcutTools: ids }),
-      resetPinnedShortcutTools: () => set({ pinnedShortcutTools: DEFAULT_PINNED_SHORTCUT_TOOLS }),
+      setPinnedShortcutTools: ids =>
+        set({ pinnedShortcutTools: sanitizeStringArray(ids, VALID_SHORTCUT_TOOL_IDS) }),
+      resetPinnedShortcutTools: () => set({ pinnedShortcutTools: [...DEFAULT_PINNED_SHORTCUT_TOOLS] }),
+      togglePluginNavEnabled: key =>
+        set(s => {
+          const exists = s.enabledPluginNavKeys.includes(key)
+          return {
+            enabledPluginNavKeys: exists
+              ? s.enabledPluginNavKeys.filter(item => item !== key)
+              : [...s.enabledPluginNavKeys, key],
+          }
+        }),
+      toggleSidebarItemHidden: itemId =>
+        set(s => {
+          const exists = s.hiddenSidebarItemIds.includes(itemId)
+          return {
+            hiddenSidebarItemIds: exists
+              ? s.hiddenSidebarItemIds.filter(item => item !== itemId)
+              : [...s.hiddenSidebarItemIds, itemId],
+          }
+        }),
+      setSidebarGroupOrder: ids => set({ sidebarGroupOrder: sanitizeStringArray(ids) }),
+      moveSidebarGroup: (groupId, dir, currentOrder) =>
+        set(s => {
+          const next = moveKeyInList(currentOrder, groupId, dir)
+          if (!next) return s
+          return { sidebarGroupOrder: next }
+        }),
+      setSidebarItemOrder: (groupId, itemKeys) =>
+        set(s => ({
+          sidebarItemOrder: {
+            ...s.sidebarItemOrder,
+            [groupId]: sanitizeStringArray(itemKeys),
+          },
+        })),
+      moveSidebarItem: (groupId, itemKey, dir, currentKeys) =>
+        set(s => {
+          const next = moveKeyInList(currentKeys, itemKey, dir)
+          if (!next) return s
+          return {
+            sidebarItemOrder: {
+              ...s.sidebarItemOrder,
+              [groupId]: next,
+            },
+          }
+        }),
+      resetSidebarConfig: () =>
+        set({
+          enabledPluginNavKeys: [],
+          hiddenSidebarItemIds: [],
+          sidebarGroupOrder: [],
+          sidebarItemOrder: {},
+        }),
     }),
     {
       name: 'mp-neo-ui',
@@ -509,6 +623,10 @@ export const useUIStore = create<UIState>()(
         privacyMode: state.privacyMode,
         bentoWidgets: state.bentoWidgets,
         pinnedShortcutTools: state.pinnedShortcutTools,
+        enabledPluginNavKeys: state.enabledPluginNavKeys,
+        hiddenSidebarItemIds: state.hiddenSidebarItemIds,
+        sidebarGroupOrder: state.sidebarGroupOrder,
+        sidebarItemOrder: state.sidebarItemOrder,
       }),
       onRehydrateStorage: () => state => {
         if (state) {
@@ -518,6 +636,15 @@ export const useUIStore = create<UIState>()(
           applyContentWidthToDocument(state.contentWidth || 'standard')
           applyPrivacyModeToDocument(Boolean(state.privacyMode))
           state.sidebarWidth = clampSidebarWidth(state.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH)
+          // 校验快捷工具固定列表：保留用户显式清空的 []，仅在非数组时回退默认 3 项
+          state.pinnedShortcutTools = Array.isArray(state.pinnedShortcutTools)
+            ? sanitizeStringArray(state.pinnedShortcutTools, VALID_SHORTCUT_TOOL_IDS)
+            : [...DEFAULT_PINNED_SHORTCUT_TOOLS]
+          // 侧边栏偏好安全兜底（兼容旧版 localStorage）
+          state.enabledPluginNavKeys = sanitizeStringArray(state.enabledPluginNavKeys)
+          state.hiddenSidebarItemIds = sanitizeStringArray(state.hiddenSidebarItemIds)
+          state.sidebarGroupOrder = sanitizeStringArray(state.sidebarGroupOrder)
+          state.sidebarItemOrder = sanitizeSidebarItemOrder(state.sidebarItemOrder)
           // 合并新增默认仪表盘组件，避免旧版 localStorage 丢失新卡片
           if (Array.isArray(state.bentoWidgets)) {
             const existing = new Set(state.bentoWidgets.map(w => w.id))

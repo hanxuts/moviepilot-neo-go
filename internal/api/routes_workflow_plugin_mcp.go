@@ -48,6 +48,7 @@ func (s *Server) registerWorkflowPluginMCPRoutes() {
 	s.mux.HandleFunc("GET /api/v1/plugin", s.RequireAdmin(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/v1/plugin/installed", s.RequireAdmin(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/v1/plugin/nav", s.RequireUser(s.handlePluginSidebarNav))
+	s.mux.HandleFunc("GET /api/v1/plugin/member-view/{id}", s.RequireUser(s.handleGetPluginMemberView))
 	s.mux.HandleFunc("GET /api/v1/plugin/page/{id}", s.RequireAdmin(s.handlePluginUISchema))
 	s.mux.HandleFunc("GET /api/v1/plugin/reload/{id}", s.RequireInteractiveAdmin(s.handleReloadPlugin))
 	s.mux.HandleFunc("GET /api/v1/plugin/{id}", s.RequireAdmin(s.handleGetPluginDetail))
@@ -1724,6 +1725,17 @@ func (s *Server) handleGetPluginDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeDetailError(w, http.StatusNotFound, "插件不存在")
+}
+
+func (s *Server) handleGetPluginMemberView(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if s.deps.PluginManager != nil {
+		if mv := s.deps.PluginManager.GetPluginMemberView(id); mv != nil {
+			writeJSON(w, http.StatusOK, mv)
+			return
+		}
+	}
+	writeDetailError(w, http.StatusForbidden, "当前插件未向普通成员开放访问权限")
 }
 
 func (s *Server) handleUpdatePluginConfig(w http.ResponseWriter, r *http.Request) {

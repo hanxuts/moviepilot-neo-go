@@ -5,6 +5,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dlclark/regexp2"
 )
 
 // builtinReleaseGroups 完整内置 50+ PT 站群与动漫字幕组字典（源自定义事实表）。
@@ -103,10 +107,16 @@ type ReleaseGroupResult struct {
 	Source string
 }
 
+type customGroupRegex struct {
+	re           *regexp.Regexp
+	re2          *regexp2.Regexp
+	hasOwnBounds bool // 正则自身显式声明了锚点/边界/定界符（如 ^ / $ / \[ / (?<= 等），不再受硬编码左右定界二次否决
+}
+
 type releaseGroupMatcher struct {
 	ac          *acAutomaton
 	knownSet    map[string]string // lower -> canonical
-	customRegex []*regexp.Regexp
+	customRegex []customGroupRegex
 }
 
 var (
@@ -166,7 +176,7 @@ func getReleaseGroupMatcher(customGroups []string) *releaseGroupMatcher {
 func buildReleaseGroupMatcher(customGroups []string) *releaseGroupMatcher {
 	knownSet := make(map[string]string, len(builtinReleaseGroups)+len(customGroups))
 	pats := make([]acPattern, 0, len(builtinReleaseGroups)+len(customGroups))
-	var customRe []*regexp.Regexp
+	var customRe []customGroupRegex
 
 	addLiteral := func(g string) {
 		g = strings.TrimSpace(g)
@@ -190,8 +200,19 @@ func buildReleaseGroupMatcher(customGroups []string) *releaseGroupMatcher {
 			continue
 		}
 		if strings.ContainsAny(cg, `()[]{}*+?|^$\`) {
+			hasBounds := customRegexHasExplicitBounds(cg)
 			if re, err := regexp.Compile("(?i)(?:" + cg + ")"); err == nil {
-				customRe = append(customRe, re)
+				customRe = append(customRe, customGroupRegex{re: re, hasOwnBounds: hasBounds})
+				continue
+			}
+			// 兼容 PCRE 零宽断言（如 (?<=@)OnlyAfterAt / (?<!...) / (?=...)），严禁静默退化为字面量
+			if re2, err := regexp2.Compile(cg, regexp2.IgnoreCase); err == nil {
+				re2.MatchTimeout = 50 * time.Millisecond
+				customRe = append(customRe, customGroupRegex{re2: re2, hasOwnBounds: true})
+				continue
+			}
+			// 若显式含断言语法但正则非法，直接忽略不降级为字面量
+			if strings.Contains(cg, "(?") {
 				continue
 			}
 		}
@@ -203,6 +224,57 @@ func buildReleaseGroupMatcher(customGroups []string) *releaseGroupMatcher {
 		knownSet:    knownSet,
 		customRegex: customRe,
 	}
+}
+
+func customRegexHasExplicitBounds(pat string) bool {
+	return strings.HasPrefix(pat, "^") ||
+		strings.HasSuffix(pat, "$") ||
+		strings.Contains(pat, `\[`) ||
+		strings.Contains(pat, `\]`) ||
+		strings.Contains(pat, `\b`) ||
+		strings.Contains(pat, `(?`) ||
+		strings.HasPrefix(pat, "-") ||
+		strings.HasPrefix(pat, "@") ||
+		strings.HasPrefix(pat, `\-`)
+}
+
+// normalizeCustomRegexSpan 清理自定义正则命中的外层成对括号（[Grp]/【Grp】）或前导定界符（-Grp/@Grp），
+// 返回紧贴实际制作组名称的字节区间，确保双轨压制者@官组还原精确。
+func normalizeCustomRegexSpan(title string, start, end int) (int, int, string) {
+	if start < 0 || end > len(title) || start >= end {
+		return start, end, ""
+	}
+	s, e := start, end
+	// 剥离外层成对 [ ... ] 或 【 ... 】
+	if e-s >= 2 && title[s] == '[' && title[e-1] == ']' {
+		s++
+		e--
+	} else if strings.HasPrefix(title[s:e], "【") && strings.HasSuffix(title[s:e], "】") && e-s > len("【】") {
+		s += len("【")
+		e -= len("】")
+	}
+	// 剥离前导分隔符 - / @
+	for s < e && (title[s] == '-' || title[s] == '@' || title[s] == ' ') {
+		s++
+	}
+	for e > s && title[e-1] == ' ' {
+		e--
+	}
+	return s, e, title[s:e]
+}
+
+func runeIndexToByteOffset(s string, runeIdx int) int {
+	if runeIdx <= 0 {
+		return 0
+	}
+	i := 0
+	for off := range s {
+		if i == runeIdx {
+			return off
+		}
+		i++
+	}
+	return len(s)
 }
 
 func isGroupLeftDelim(s string, pos int) bool {
@@ -276,12 +348,48 @@ func (m *releaseGroupMatcher) Match(title string) ReleaseGroupResult {
 		}
 	}
 	for _, cre := range m.customRegex {
-		for _, loc := range cre.FindAllStringIndex(title, -1) {
-			if isGroupLeftDelim(title, loc[0]) && isGroupRightDelim(title, loc[1]) {
+		if cre.re != nil {
+			for _, loc := range cre.re.FindAllStringIndex(title, -1) {
+				if !cre.hasOwnBounds && !(isGroupLeftDelim(title, loc[0]) && isGroupRightDelim(title, loc[1])) {
+					continue
+				}
+				ns, ne, txt := normalizeCustomRegexSpan(title, loc[0], loc[1])
+				if txt == "" {
+					continue
+				}
+				// 显式正则若匹配到词中（右侧紧跟普通字母/数字且非整个词边界），跳过防误伤片名词根
+				if cre.hasOwnBounds && !isGroupRightDelim(title, loc[1]) && loc[1] < len(title) && isASCIIAlphaNum(title[loc[1]]) {
+					continue
+				}
 				valid = append(valid, spanHit{
-					start: loc[0],
-					end:   loc[1],
-					text:  title[loc[0]:loc[1]],
+					start: ns,
+					end:   ne,
+					text:  txt,
+				})
+			}
+			continue
+		}
+		if cre.re2 != nil {
+			for match, err := cre.re2.FindStringMatch(title); err == nil && match != nil; match, err = cre.re2.FindNextMatch(match) {
+				if match.Length == 0 {
+					continue
+				}
+				bStart := runeIndexToByteOffset(title, match.Index)
+				bEnd := runeIndexToByteOffset(title, match.Index+match.Length)
+				if bEnd > len(title) || !utf8.ValidString(title[bStart:bEnd]) {
+					continue
+				}
+				ns, ne, txt := normalizeCustomRegexSpan(title, bStart, bEnd)
+				if txt == "" {
+					continue
+				}
+				if !isGroupRightDelim(title, bEnd) && bEnd < len(title) && isASCIIAlphaNum(title[bEnd]) {
+					continue
+				}
+				valid = append(valid, spanHit{
+					start: ns,
+					end:   ne,
+					text:  txt,
 				})
 			}
 		}

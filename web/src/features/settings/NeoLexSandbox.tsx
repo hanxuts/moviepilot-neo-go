@@ -3,22 +3,38 @@ import { useMutation } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { Badge, Button, Input, Label, toast } from '@/design-system'
 import { api } from '@/lib/api/client'
-import type { ParsedMetaInfo } from '@/lib/api/types'
+import {
+  resolveRecognizeDialectBadge,
+  resolveRecognizeModelBadge,
+  resolveRecognizeTypeBadge,
+} from '@/lib/recognizeMetaDisplay'
+import type { MediaItem, ParsedMetaInfo } from '@/lib/api/types'
 
 export function NeoLexSandbox() {
   const [title, setTitle] = useState('[ANi] 葬送的芙莉莲 / Sousou no Frieren - 28v2 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4')
   const [subtitle, setSubtitle] = useState('第28话 完结 不含国语 简繁内封')
-  const [result, setResult] = useState<{ meta?: ParsedMetaInfo; rename_path?: string; elapsed_ms?: number } | null>(null)
+  const [result, setResult] = useState<{
+    meta?: ParsedMetaInfo
+    media?: MediaItem | null
+    ext_model_mode?: string
+    rename_path?: string
+    elapsed_ms?: number
+  } | null>(null)
 
   const testMut = useMutation({
     mutationFn: async () => {
       const t0 = performance.now()
-      const res = await api.get<{ meta_info?: ParsedMetaInfo; data?: { meta_info?: ParsedMetaInfo }; rename_path?: string }>(
-        'media/recognize',
-        { title, subtitle },
-      )
+      const res = await api.get<{
+        meta_info?: ParsedMetaInfo
+        media_info?: MediaItem | null
+        ext_model_mode?: string
+        data?: { meta_info?: ParsedMetaInfo; media_info?: MediaItem | null; ext_model_mode?: string }
+        rename_path?: string
+      }>('media/recognize', { title, subtitle })
       return {
         meta: res?.meta_info || res?.data?.meta_info,
+        media: res?.media_info || res?.data?.media_info,
+        ext_model_mode: res?.ext_model_mode || res?.data?.ext_model_mode,
         rename_path: res?.rename_path,
         elapsed_ms: performance.now() - t0,
       }
@@ -53,13 +69,37 @@ export function NeoLexSandbox() {
       {result?.meta && (
         <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="accent">{result.meta.type || '未知'}</Badge>
-            {result.meta.dialect && <Badge tone="neutral">{result.meta.dialect}</Badge>}
-            {typeof result.meta.confidence === 'number' && Number.isFinite(result.meta.confidence) && (
-              <Badge tone={result.meta.confidence >= 0.85 ? 'ok' : 'warn'}>
-                置信度 {(result.meta.confidence * 100).toFixed(0)}%
-              </Badge>
-            )}
+            {(() => {
+              const tb = resolveRecognizeTypeBadge(result.meta.type, result.media?.type)
+              return tb ? (
+                <span title={tb.tooltip}>
+                  <Badge tone={tb.tone}>{tb.label}</Badge>
+                </span>
+              ) : null
+            })()}
+            {(() => {
+              const mb = resolveRecognizeModelBadge(result.meta, result.ext_model_mode)
+              return mb ? (
+                <span title={mb.tooltip}>
+                  <Badge tone={mb.tone}>{mb.label}</Badge>
+                </span>
+              ) : null
+            })()}
+            {(() => {
+              const db = resolveRecognizeDialectBadge(result.meta.dialect)
+              return db ? (
+                <span title={db.tooltip}>
+                  <Badge tone="neutral">{db.label}</Badge>
+                </span>
+              ) : null
+            })()}
+            {typeof (result.meta.overall_confidence ?? result.meta.confidence) === 'number' &&
+              Number.isFinite(result.meta.overall_confidence ?? result.meta.confidence) &&
+              ((result.meta.overall_confidence ?? result.meta.confidence) || 0) > 0 && (
+                <Badge tone={(result.meta.overall_confidence ?? result.meta.confidence ?? 0) >= 0.85 ? 'ok' : 'warn'}>
+                  置信度 {(((result.meta.overall_confidence ?? result.meta.confidence) || 0) * 100).toFixed(0)}%
+                </Badge>
+              )}
             {result.meta.resource_pix && <Badge tone="neutral">{result.meta.resource_pix}</Badge>}
             {result.meta.resource_team && <Badge tone="neutral">{result.meta.resource_team}</Badge>}
             {result.meta.content_variant && <Badge tone="warn">{result.meta.content_variant}</Badge>}

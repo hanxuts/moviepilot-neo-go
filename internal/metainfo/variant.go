@@ -587,17 +587,13 @@ func containsFastE00(s string) bool {
 // MatchSubtitleSafe 对副标题执行三大安全护栏的变体兜底：
 // 1. 头部显式「正片」声明短路（排除「非正片」）；
 // 2. 整季包/原盘附赠声明剥离（保留独立花絮碟）；
-// 3. 截断第一个中文冒号后的剧情简介。
+// 3. 隔离剧情简介与结构化元数据前缀段（如「类型：真人秀 | 加更版」保留后段变体而非在首个冒号一刀切）。
 func (m *ContentVariantMatcher) MatchSubtitleSafe(subtitle string) domain.ContentVariant {
 	sub := strings.TrimSpace(subtitle)
 	if sub == "" {
 		return domain.VariantMain
 	}
-	// 截断第一个中文冒号后的剧情简介
-	head := sub
-	if idx := strings.Index(head, "："); idx >= 0 {
-		head = strings.TrimSpace(head[:idx])
-	}
+	head := sanitizeSubtitleForVariant(sub)
 	if head == "" {
 		return domain.VariantMain
 	}
@@ -720,9 +716,49 @@ func isWholeSeasonBundledVariant(s string) bool {
 	return false
 }
 
+func sanitizeSubtitleForVariant(sub string) string {
+	// 先截断显式剧情简介/备注/招人长尾
+	if loc := reTagInfoCutoff.FindStringIndex(sub); loc != nil {
+		sub = strings.TrimSpace(sub[:loc[0]])
+	}
+	if sub == "" {
+		return ""
+	}
+	// 含管道/换行多段副标题（如 "类型：真人秀 | 加更版" / "主演：张三 | 幕后花絮"）：
+	// 跳过结构化元数据键值段，保留其余有效变体段，禁止在首个中文冒号处一刀切丢弃后续段。
+	if strings.ContainsAny(sub, "|｜\n") {
+		parts := strings.FieldsFunc(sub, func(r rune) bool {
+			return r == '|' || r == '｜' || r == '\n'
+		})
+		var kept []string
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if reStructuredMetaCutoff.MatchString(p) {
+				continue
+			}
+			if idx := strings.Index(p, "："); idx >= 0 {
+				p = strings.TrimSpace(p[:idx])
+			}
+			if p != "" {
+				kept = append(kept, p)
+			}
+		}
+		return strings.TrimSpace(strings.Join(kept, " | "))
+	}
+	// 单段无管道时沿用截断第一个中文冒号后的说明正文
+	if idx := strings.Index(sub, "："); idx >= 0 {
+		return strings.TrimSpace(sub[:idx])
+	}
+	return sub
+}
+
 func matchStandaloneLabel(text, label string) bool {
 	lowText := strings.ToLower(text)
 	lowLabel := strings.ToLower(label)
+	canon := canonicalENVariant(label)
 	idx := 0
 	for {
 		pos := strings.Index(lowText[idx:], lowLabel)
@@ -732,16 +768,46 @@ func matchStandaloneLabel(text, label string) bool {
 		absStart := idx + pos
 		absEnd := absStart + len(lowLabel)
 		if hasASCIIWordBoundary(text, absStart, absEnd) {
-			// 避免把片名首词误判，要求位于季集之后或方括号内
+			// 1) 显式重命名方括号尾段 [Label] 或横杠槽位 ` - Label` 直接反解析
 			if absStart > 0 && (text[absStart-1] == '[' || strings.HasSuffix(text[:absStart], " - ")) {
 				return true
 			}
+			// 2) 季集锚点之后的裸英文标签：必须复用与 P2 同等的欧美剧/Dolby/单集名防误伤护栏，
+			//    避免配置「特典 => Special」「花絮 => Extra」「加更 => Plus」后误杀正片。
 			if seLoc := reVariantSEAnchor.FindStringIndex(text); seLoc != nil && absStart >= seLoc[1] {
-				return true
+				if isSafePostSEStandaloneLabel(text, absStart, absEnd, label, canon) {
+					return true
+				}
 			}
 		}
 		idx = absEnd
 	}
+}
+
+func isSafePostSEStandaloneLabel(text string, absStart, absEnd int, rawLabel, canon string) bool {
+	if isFalsePlusMatch(text, absStart, rawLabel) {
+		return false
+	}
+	if canon == "Plus" || canon == "Pure" || canon == "Extra" {
+		if nextM := reNextENWord.FindStringSubmatch(text[absEnd:]); nextM != nil {
+			nextWord := strings.ToLower(nextM[1])
+			if _, isExt := mediaOrSubExtSet[nextWord]; !isExt && !isTechOrGroupToken(nextWord) {
+				return false
+			}
+		}
+	}
+	if _, risky := westernRiskyVariants[canon]; risky {
+		hasZH := containsChinese(text)
+		hasZHPlat := zhPlatformCtxAC.ContainsWordBoundary(text)
+		hasWestern := slotWesternCtxAC.ContainsWordBoundary(text) || slotWesternCaseAC.ContainsWordBoundary(text)
+		hasBluray := bluraySourceAC.ContainsWordBoundary(text)
+		if !hasZH && (!hasZHPlat || hasWestern || hasBluray) {
+			if !reFollowedByYear.MatchString(text[absEnd:]) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func matchRenamedBracketTail(text string) string {

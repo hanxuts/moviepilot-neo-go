@@ -96,18 +96,68 @@ type dirMediaCache struct {
 	rootMedia     *domain.MediaInfo
 	rootMediaInit bool
 	rootDirHint   string
+	origDirHint   string
+}
+
+func cleanDirHint(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "." || s == ".." || s == "/" {
+		return ""
+	}
+	return s
 }
 
 func newDirMediaCache(s *Server, ctx context.Context, rootDirName, fallbackDirName string) *dirMediaCache {
-	hint := strings.TrimSpace(rootDirName)
-	if hint == "" {
-		hint = strings.TrimSpace(fallbackDirName)
+	rootHint := cleanDirHint(rootDirName)
+	origHint := cleanDirHint(fallbackDirName)
+	if rootHint == "" {
+		rootHint = origHint
 	}
 	return &dirMediaCache{
 		server:      s,
 		ctx:         ctx,
-		rootDirHint: hint,
+		rootDirHint: rootHint,
+		origDirHint: origHint,
 	}
+}
+
+// dirChainFor 构造供 NeoLex 识别使用的父目录链（祖父 -> 父目录），在目录已改名后仍保留原始发布目录线索。
+func (c *dirMediaCache) dirChainFor(virtualRelPath string) []string {
+	rel := extractDirChain(virtualRelPath)
+	if c == nil {
+		return rel
+	}
+	// walkDir/walk 初始 relPrefix 已经是当前目录名（rootDirHint）或原始目录名（origDirHint），先去重剥离首段
+	if len(rel) > 0 {
+		if c.rootDirHint != "" && rel[0] == c.rootDirHint {
+			rel = rel[1:]
+		} else if c.origDirHint != "" && rel[0] == c.origDirHint {
+			rel = rel[1:]
+		}
+	}
+
+	var prefix []string
+	switch {
+	case c.rootDirHint != "" && c.origDirHint != "" && c.rootDirHint != c.origDirHint:
+		// 保持 origDirHint 位于最贴近子目录/文件的作品目录位：
+		// - extractWorkDirReleaseGroup 从末尾往前扫，跳过 Season 等结构目录后首个命中 origDirHint；
+		// - parseDialectDArchiveCfg 从末尾往前扫，先从 origDirHint 取组名，再向上命中 rootDirHint 的标准片名与年份。
+		prefix = []string{c.rootDirHint, c.origDirHint}
+	case c.rootDirHint != "":
+		prefix = []string{c.rootDirHint}
+	case c.origDirHint != "":
+		prefix = []string{c.origDirHint}
+	default:
+		return rel
+	}
+
+	out := make([]string, 0, len(prefix)+len(rel))
+	out = append(out, prefix...)
+	out = append(out, rel...)
+	if len(out) > 4 {
+		out = out[len(out)-4:]
+	}
+	return out
 }
 
 func (c *dirMediaCache) resolveRootMedia(sampleDirChain []string) *domain.MediaInfo {
@@ -119,8 +169,20 @@ func (c *dirMediaCache) resolveRootMedia(sampleDirChain []string) *domain.MediaI
 		return nil
 	}
 	if c.server.deps.MediaChain != nil {
+		// 仅使用当前目录名与结构子目录识别作品级元数据，避免改名前的旧发布目录名干扰新目录名识别
+		rootChain := sampleDirChain
+		if c.origDirHint != "" && c.origDirHint != c.rootDirHint && len(sampleDirChain) > 0 {
+			filtered := make([]string, 0, len(sampleDirChain))
+			for _, seg := range sampleDirChain {
+				if seg == c.origDirHint {
+					continue
+				}
+				filtered = append(filtered, seg)
+			}
+			rootChain = filtered
+		}
 		qCtx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
-		_, m, _ := c.server.deps.MediaChain.Recognize(qCtx, c.rootDirHint, "", sampleDirChain, false)
+		_, m, _ := c.server.deps.MediaChain.Recognize(qCtx, c.rootDirHint, "", rootChain, false)
 		cancel()
 		if m != nil && strings.TrimSpace(m.Title) != "" {
 			c.rootMedia = m
@@ -135,7 +197,7 @@ func (c *dirMediaCache) computeRecommendedFileName(virtualRelPath, fileName stri
 	if !isAutoRenameVideoExt(ext) {
 		return "", false
 	}
-	dirChain := extractDirChain(virtualRelPath)
+	dirChain := c.dirChainFor(virtualRelPath)
 	var parsed *domain.ParsedMedia
 	var media *domain.MediaInfo
 

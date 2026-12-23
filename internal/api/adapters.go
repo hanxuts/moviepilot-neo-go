@@ -3477,20 +3477,9 @@ func (a *mcpTransferAdapter) Preview(ctx context.Context, args map[string]any) (
 		media  *domain.MediaInfo
 	)
 
-	// 若提供了临时 custom_words，使用临时词法引擎叠加自定义识别词解析
-	if strings.TrimSpace(customWordsRaw) != "" {
-		opts := LoadNeoLexOptions(ctx, a.deps.DB)
-		for _, ln := range strings.Split(customWordsRaw, "\n") {
-			noCR := strings.TrimRight(ln, "\r\n")
-			if strings.TrimSpace(noCR) == "" {
-				continue
-			}
-			if strings.Contains(noCR, "=>") {
-				opts.CustomIdentifiers = append(opts.CustomIdentifiers, strings.TrimLeft(noCR, " \t"))
-			} else {
-				opts.CustomIdentifiers = append(opts.CustomIdentifiers, strings.TrimSpace(noCR))
-			}
-		}
+	// 若提供了临时 custom_words，使用临时词法引擎按指令（@no-global/@isolated/@global）隔离或叠加全局/同步识别词解析
+	if customWords := parseTemporaryCustomWords(customWordsRaw); len(customWords) > 0 {
+		opts := applyTemporaryCustomWordsToOptions(LoadNeoLexOptions(ctx, a.deps.DB), customWords, true)
 		tmpEngine := metainfo.NewEngine(opts)
 		parsed, _ = tmpEngine.Parse(ctx, baseInput, subtitle, dirChain, isFile)
 	}
@@ -4103,6 +4092,22 @@ func LoadExtModelConfig(ctx context.Context, database *db.DB) extmodel.Config {
 	}
 	if th, ok := m["confidence_threshold"].(float64); ok && th > 0 && th <= 1 {
 		cfg.ConfidenceThreshold = th
+	}
+	var timeoutMs int64
+	switch tv := m["timeout_ms"].(type) {
+	case float64:
+		timeoutMs = int64(tv)
+	case int:
+		timeoutMs = int64(tv)
+	case int64:
+		timeoutMs = tv
+	case string:
+		if parsed, perr := strconv.ParseInt(strings.TrimSpace(tv), 10, 64); perr == nil {
+			timeoutMs = parsed
+		}
+	}
+	if timeoutMs >= 200 && timeoutMs <= 30000 {
+		cfg.Timeout = time.Duration(timeoutMs) * time.Millisecond
 	}
 	return cfg
 }

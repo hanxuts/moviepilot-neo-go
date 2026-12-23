@@ -1082,3 +1082,46 @@ func (c *HostClient) HasHostFeature(ctx context.Context, feature string) bool {
 	}
 	return caps.HasFeature(feature)
 }
+
+// ---------------- 年度报告三源只读统计客户端（MoviePilot / Emby / Plex） ----------------
+
+// ListAnnualMediaServers 查询宿主已配置的 Emby / Jellyfin / Plex 媒体服概览及脱敏用户列表（需要 mediaserver:read 权限）。
+func (c *HostClient) ListAnnualMediaServers(ctx context.Context) ([]AnnualMediaServerOverview, error) {
+	var out struct {
+		Servers []AnnualMediaServerOverview `json:"servers"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/stats/mediaservers", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Servers == nil {
+		out.Servers = []AnnualMediaServerOverview{}
+	}
+	return out.Servers, nil
+}
+
+// GetMPAnnualStats 请求宿主原地聚合 MoviePilot 年度自动化运维与多云馆藏报告数据。
+func (c *HostClient) GetMPAnnualStats(ctx context.Context, query MPAnnualStatsQuery) (*MPAnnualStatsResponse, error) {
+	var out MPAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/stats/mp-annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetEmbyAnnualStats 请求宿主采集指定 Emby / Jellyfin 实例的年度观影与馆藏报告数据（需要 mediaserver:read 权限）。
+func (c *HostClient) GetEmbyAnnualStats(ctx context.Context, query EmbyAnnualStatsQuery) (*EmbyAnnualStatsResponse, error) {
+	var out EmbyAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/mediaserver/emby/annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetPlexAnnualStats 请求宿主采集指定 Plex 实例的年度观影与 12 分区母带策展报告数据（需要 mediaserver:read 权限）。
+func (c *HostClient) GetPlexAnnualStats(ctx context.Context, query PlexAnnualStatsQuery) (*PlexAnnualStatsResponse, error) {
+	var out PlexAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/mediaserver/plex/annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

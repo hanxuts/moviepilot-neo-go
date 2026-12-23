@@ -69,15 +69,16 @@ func resolveEffectiveArtworkSecret(configured string) string {
 
 // pluginArtworkClaims 是社区隔离 iframe 短时封面签名令牌的载荷（严禁包含任何上游密钥或内网地址）。
 type pluginArtworkClaims struct {
-	Purpose string `json:"pur"`
-	Kind    string `json:"k"`             // tmdb | mediaserver
-	Path    string `json:"p,omitempty"`   // Kind=="tmdb" 时为规范化 /<file>.<ext>
-	Server  string `json:"srv,omitempty"` // Kind=="mediaserver" 时为已配置媒体服务器名称
-	ItemID  string `json:"iid,omitempty"` // Kind=="mediaserver" 时为已校验 item_id
-	ImgType string `json:"it,omitempty"`  // Primary | Backdrop
-	Tag     string `json:"tag,omitempty"` // 已校验 image tag
-	Width   int    `json:"w,omitempty"`   // 安全宽度档位
-	Exp     int64  `json:"exp"`           // Unix 秒
+	Purpose  string `json:"pur"`
+	Kind     string `json:"k"`             // tmdb | mediaserver
+	Path     string `json:"p,omitempty"`   // Kind=="tmdb" 时为规范化 /<file>.<ext>
+	Server   string `json:"srv,omitempty"` // Kind=="mediaserver" 时为已配置媒体服务器名称
+	ItemID   string `json:"iid,omitempty"` // Kind=="mediaserver" 时为已校验 item_id
+	ImgType  string `json:"it,omitempty"`  // Primary | Backdrop
+	Tag      string `json:"tag,omitempty"` // 已校验 image tag
+	Width    int    `json:"w,omitempty"`   // 安全宽度档位
+	Verified bool   `json:"v,omitempty"`   // 宿主内部已亲手从对应媒体服核实存在性时置 true
+	Exp      int64  `json:"exp"`           // Unix 秒
 }
 
 func computePluginArtworkHMAC(secret, payload string) string {
@@ -1072,6 +1073,7 @@ func writePluginArtworkHeaders(w http.ResponseWriter, safeCT string, remainingSe
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", remainingSec))
 	if etag != "" {
 		w.Header().Set("ETag", etag)
@@ -1283,10 +1285,12 @@ func (s *Server) serveSignedMediaServerArtwork(w http.ResponseWriter, r *http.Re
 		writeDetailError(w, http.StatusForbidden, "非法的媒体服务器封面标签")
 		return
 	}
-	exists, err := s.deps.DB.MediaServerItemExists(r.Context(), claims.Server, claims.ItemID)
-	if err != nil || !exists {
-		writeDetailError(w, http.StatusNotFound, "媒体服务器条目不存在")
-		return
+	if !claims.Verified {
+		exists, err := s.deps.DB.MediaServerItemExists(r.Context(), claims.Server, claims.ItemID)
+		if err != nil || !exists {
+			writeDetailError(w, http.StatusNotFound, "媒体服务器条目不存在")
+			return
+		}
 	}
 	cli := s.resolveMediaServerImageClient(claims.Server)
 	if cli == nil {
@@ -1294,6 +1298,26 @@ func (s *Server) serveSignedMediaServerArtwork(w http.ResponseWriter, r *http.Re
 		return
 	}
 	maxWidth := clampArtworkWidth(claims.Width, imgType)
+	msCacheKey := fmt.Sprintf("ms-art\x00%s\x00%s\x00%s\x00%s\x00%d", claims.Server, claims.ItemID, imgType, safeTag, maxWidth)
+	now := time.Now()
+	imgMemCacheMu.RLock()
+	startGen := imgMemCacheGen
+	cached, hit := imgMemCache[msCacheKey]
+	imgMemCacheMu.RUnlock()
+	if hit && now.Before(cached.expiresAt) {
+		if safeCT, validCT := validateSafeProxyImageContentType(cached.contentType); validCT {
+			writePluginArtworkHeaders(w, safeCT, remainingSec, cached.etag)
+			if cached.etag != "" && r.Header.Get("If-None-Match") == cached.etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(cached.body)
+			}
+			return
+		}
+	}
 	proxyCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
@@ -1346,6 +1370,34 @@ func (s *Server) serveSignedMediaServerArtwork(w http.ResponseWriter, r *http.Re
 		return
 	}
 	etag := fmt.Sprintf(`"%x-%d"`, fnv32aBytes(data), len(data))
+	if len(data) <= imgMemCacheMaxItem {
+		imgMemCacheMu.Lock()
+		if imgMemCacheGen == startGen {
+			if imgMemCacheBytes+int64(len(data)) > imgMemCacheMaxBytes {
+				for k, v := range imgMemCache {
+					delete(imgMemCache, k)
+					imgMemCacheBytes -= int64(len(v.body))
+					if imgMemCacheBytes+int64(len(data)) <= imgMemCacheMaxBytes/2 {
+						break
+					}
+				}
+				if imgMemCacheBytes < 0 {
+					imgMemCacheBytes = 0
+				}
+			}
+			if old, exists := imgMemCache[msCacheKey]; exists {
+				imgMemCacheBytes -= int64(len(old.body))
+			}
+			imgMemCache[msCacheKey] = cachedImageEntry{
+				contentType: safeCT,
+				etag:        etag,
+				body:        data,
+				expiresAt:   time.Now().Add(imgMemCacheTTL),
+			}
+			imgMemCacheBytes += int64(len(data))
+		}
+		imgMemCacheMu.Unlock()
+	}
 	writePluginArtworkHeaders(w, safeCT, remainingSec, etag)
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)

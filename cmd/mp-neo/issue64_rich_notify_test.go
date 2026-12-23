@@ -34,10 +34,10 @@ func TestIssue64RichTemplatesReceiveTMDBLinksReleaseGroupAndSubscribeURLs(t *tes
 	}))
 	defer mockTG.Close()
 
-	// 配置覆盖全部 3 个场景的定制 Rich HTML 模板（包含标题 TMDB 超链接、已入库小组、添加订阅链接区域、已完成订阅链接表格行）
+	// 配置覆盖全部 3 个场景的定制 Rich HTML 模板（包含标题 TMDB 超链接、已入库小组/流媒体源/变体、添加订阅链接区域、已完成订阅链接表格行）
 	customTemplates := map[string]any{
-		"organizeSuccess":   "{'title': '{{ title_year }} 已入库', 'text': '小组：{{ releaseGroup }}', 'telegram_rich_html': '<p><b>{%- if tmdbid -%}<a href=\"https://www.themoviedb.org/{% if type == \"电视剧\" %}tv{% else %}movie{% endif %}/{{ tmdbid }}\">{{ title_year | e }}</a>{%- else -%}{{ title_year | e }}{%- endif -%}</b> · {{ season_episode | e }} 已入库</p><table striped compact><tr><td>小组</td><td><code>{{ releaseGroup | e }}</code></td></tr><tr><td>别称</td><td><code>{{ resource_team | e }}</code></td></tr></table>'}",
-		"subscribeAdded":    "{'title': '{{ title_year }} 已添加订阅', 'text': '类型：{{ type }}', 'telegram_rich_html': '<p><b>{%- if tmdbid -%}<a href=\"https://www.themoviedb.org/{% if type == \"电视剧\" %}tv{% else %}movie{% endif %}/{{ tmdbid }}\">{{ title_year | e }}</a>{%- else -%}{{ title_year | e }}{%- endif -%}</b> · 已添加订阅</p>{%- if page_url -%}<hr/><p><b>链接</b>：<a href=\"{{ page_url | e }}\">查看 TMDB</a></p>{%- endif -%}'}",
+		"organizeSuccess": "{'title': '{{ title_year }} 已入库', 'text': '小组：{{ releaseGroup }}', 'telegram_rich_html': '<p><b>{%- if tmdbid -%}<a href=\"https://www.themoviedb.org/{% if type == \"电视剧\" %}tv{% else %}movie{% endif %}/{{ tmdbid }}\">{{ title_year | e }}</a>{%- else -%}{{ title_year | e }}{%- endif -%}{% if variant %} [{{ variant | e }}]{% endif %}</b> · {{ season_episode | e }} 已入库</p><table striped compact><tr><td>小组</td><td><code>{{ releaseGroup | e }}</code></td></tr><tr><td>别称</td><td><code>{{ resource_team | e }}</code></td></tr><tr><td>质量</td><td><code>{% if webSource %}{{ webSource | e }} {% endif %}{{ resource_term | e }}</code></td></tr></table>'}",
+		"subscribeAdded":  "{'title': '{{ title_year }} 已添加订阅', 'text': '类型：{{ type }}', 'telegram_rich_html': '<p><b>{%- if tmdbid -%}<a href=\"https://www.themoviedb.org/{% if type == \"电视剧\" %}tv{% else %}movie{% endif %}/{{ tmdbid }}\">{{ title_year | e }}</a>{%- else -%}{{ title_year | e }}{%- endif -%}</b> · 已添加订阅</p>{%- if page_url -%}<hr/><p><b>链接</b>：<a href=\"{{ page_url | e }}\">查看 TMDB</a></p>{%- endif -%}'}",
 		"subscribeComplete": "{'title': '{{ title_year }} 已完成{{ msgstr }}', 'text': '评分：{{ vote_average }}', 'telegram_rich_html': '<p><b>{%- if tmdbid -%}<a href=\"https://www.themoviedb.org/{% if type == \"电视剧\" %}tv{% else %}movie{% endif %}/{{ tmdbid }}\">{{ title_year | e }}</a>{%- else -%}{{ title_year | e }}{%- endif -%}</b> · 已完成订阅</p><table striped compact>{%- if page_url -%}<tr><td>链接</td><td><a href=\"{{ page_url | e }}\">TMDB 详情</a></td></tr>{%- endif -%}</table>'}",
 	}
 	tplRes := authReq(http.MethodPost, "/api/v1/system/setting/NotificationTemplates", customTemplates)
@@ -87,14 +87,18 @@ func TestIssue64RichTemplatesReceiveTMDBLinksReleaseGroupAndSubscribeURLs(t *tes
 		MediaRelPath: rel1,
 	})
 	app.Bus.Publish(ctx, domain.EventTransferComplete, chain.TransferCompleteEventPayload{
-		TMDBID:       200001,
-		Title:        "示例剧集",
-		Year:         "2024",
-		Season:       1,
-		Episodes:     []int{2},
-		MediaType:    domain.MediaTypeTV,
-		MediaRelPath: rel2,
-		ReleaseGroup: "SampleGroup",
+		TMDBID:         200001,
+		Title:          "示例剧集",
+		Year:           "2024",
+		Season:         1,
+		Episodes:       []int{2},
+		MediaType:      domain.MediaTypeTV,
+		MediaRelPath:   rel2,
+		ReleaseGroup:   "SampleGroup",
+		WebSource:      "TX",
+		ResourceTerm:   "2160p WEB-DL H265 DDP 2.0",
+		AudioCodec:     "DDP 2.0",
+		ContentVariant: domain.ContentVariant("Pure"),
 	})
 
 	// 场景 2：添加订阅（TV 剧集）
@@ -148,12 +152,15 @@ func TestIssue64RichTemplatesReceiveTMDBLinksReleaseGroupAndSubscribeURLs(t *tes
 	}
 	joined := strings.Join(htmlBodies, "\n")
 
-	// 验证场景 1：已入库标题 TMDB 超链接 + 小组（releaseGroup & resource_team）
-	if !strings.Contains(joined, `<a href="https://www.themoviedb.org/tv/200001">示例剧集 (2024)</a>`) {
-		t.Fatalf("已入库通知缺少标题 TMDB 超链接:\n%s", joined)
+	// 验证场景 1：已入库标题 TMDB 超链接 + 小组（releaseGroup & resource_team）+ webSource + variant
+	if !strings.Contains(joined, `<a href="https://www.themoviedb.org/tv/200001">示例剧集 (2024)</a> [Pure]`) {
+		t.Fatalf("已入库通知缺少标题 TMDB 超链接或变体标签:\n%s", joined)
 	}
 	if !strings.Contains(joined, `<td>小组</td><td><code>SampleGroup</code></td>`) || !strings.Contains(joined, `<td>别称</td><td><code>SampleGroup</code></td>`) {
 		t.Fatalf("已入库通知未正确渲染小组字段:\n%s", joined)
+	}
+	if !strings.Contains(joined, `<td>质量</td><td><code>TX 2160p WEB-DL H265 DDP 2.0</code></td>`) {
+		t.Fatalf("已入库通知未正确渲染 webSource + resource_term:\n%s", joined)
 	}
 
 	// 验证场景 2：添加订阅标题 TMDB 超链接 + 链接区域

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
@@ -49,6 +49,12 @@ import {
   resolveMediaRouteId,
 } from './MediaCard'
 import { SubscribeSeasonDialog } from './SubscribeSeasonDialog'
+import {
+  clampLoadedPages,
+  loadDiscoverSessionByFilterKey,
+  resolveInitialDiscoverSearch,
+  saveDiscoverSession,
+} from './discoverSession'
 
 type DiscoverSourceKey = 'tmdb' | 'douban' | 'bangumi' | 'anilist' | 'bilibili' | 'tencentvideo' | 'mangguo'
 type BangumiMode = 'index' | 'calendar'
@@ -871,206 +877,438 @@ function CompactMenuSelect({
   )
 }
 
+interface DiscoverFilterState {
+  source: DiscoverSourceKey
+  excludeShortDrama: boolean
+  tmdbType: 'movie' | 'tv'
+  sortBy: string
+  genre: string
+  withNetwork: string
+  year: string
+  language: string
+  minScore: number
+  minVoteCount: number
+  includeUpcoming: boolean
+  doubanType: 'movies' | 'tvs'
+  doubanSort: string
+  doubanGenre: string
+  doubanZone: string
+  doubanYear: string
+  bangumiMode: BangumiMode
+  bangumiCat: string
+  bangumiSort: string
+  bangumiYear: string
+  bangumiWeekday: number
+  anilistSort: string
+  anilistFormat: string
+  anilistGenre: string
+  anilistSeason: string
+  anilistYear: string
+  anilistStatus: string
+  anilistCountry: string
+  biliChannel: string
+  biliOrder: string
+  biliArea: string
+  biliStyle: string
+  biliYear: string
+  biliFinish: string
+  biliSpoken: string
+  biliCopyright: string
+  biliPay: string
+  txChannel: string
+  txSort: string
+  txItype: string
+  txArea: string
+  txYear: string
+  txPay: string
+  mgChannel: string
+  mgSort: string
+  mgKind: string
+  mgArea: string
+  mgYear: string
+  mgPay: string
+}
+
+const SCROLL_SAVE_THROTTLE_MS = 150
+const SCROLL_RESTORE_TIMEOUT_MS = 1200
+const MAX_SCROLL_RESTORE_FRAMES = 90
+const SCROLL_INTERRUPT_KEYS = new Set([
+  'ArrowDown',
+  'ArrowUp',
+  'PageDown',
+  'PageUp',
+  'Home',
+  'End',
+  ' ',
+  'Spacebar',
+])
+
+function getCurrentWindowScrollY(): number {
+  if (typeof window === 'undefined') return 0
+  const raw = window.scrollY ?? document.documentElement?.scrollTop ?? 0
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0
+}
+
+function parseDiscoverFilterState(sp: URLSearchParams): DiscoverFilterState {
+  const initSource = (sp.get('source') || 'tmdb') as DiscoverSourceKey
+  const initScore = Number(sp.get('score') || 0)
+  const initVotes = Number(sp.get('votes') || 0)
+  const initBgmDayRaw = sp.get('bgm_day')
+  const initBgmDay =
+    initBgmDayRaw !== null && Number.isFinite(Number(initBgmDayRaw)) ? Number(initBgmDayRaw) : TODAY_WEEKDAY
+
+  return {
+    source: DISCOVER_SOURCE_TABS.some(t => t.value === initSource) ? initSource : 'tmdb',
+    excludeShortDrama: sp.get('short') !== '0',
+    tmdbType: sp.get('type') === 'tv' ? 'tv' : 'movie',
+    sortBy: sp.get('sort') || 'popularity.desc',
+    genre: sp.get('genre') || '',
+    withNetwork: sp.get('network') || '',
+    year: sp.get('year') || '',
+    language: sp.get('lang') || '',
+    minScore: Number.isFinite(initScore) && initScore > 0 ? initScore : 0,
+    minVoteCount: Number.isFinite(initVotes) && initVotes > 0 ? Math.trunc(initVotes) : 0,
+    includeUpcoming: sp.get('upcoming') === '1',
+    doubanType: sp.get('db_type') === 'tvs' ? 'tvs' : 'movies',
+    doubanSort: sp.get('db_sort') || 'U',
+    doubanGenre: sp.get('db_genre') || '',
+    doubanZone: sp.get('db_zone') || '',
+    doubanYear: sp.get('db_year') || '',
+    bangumiMode: sp.get('bgm_mode') === 'calendar' ? 'calendar' : 'index',
+    bangumiCat: sp.get('bgm_cat') || '',
+    bangumiSort: sp.get('bgm_sort') || 'rank',
+    bangumiYear: sp.get('bgm_year') || '',
+    bangumiWeekday: initBgmDay,
+    anilistSort: sp.get('ali_sort') || 'POPULARITY_DESC',
+    anilistFormat: sp.get('ali_fmt') || '',
+    anilistGenre: sp.get('ali_genre') || '',
+    anilistSeason: sp.get('ali_season') || '',
+    anilistYear: sp.get('ali_year') || '',
+    anilistStatus: sp.get('ali_status') || '',
+    anilistCountry: sp.get('ali_country') || '',
+    biliChannel: sp.get('bili_ch') || 'bangumi',
+    biliOrder: sp.get('bili_ord') || '2',
+    biliArea: sp.get('bili_area') || '',
+    biliStyle: sp.get('bili_style') || '',
+    biliYear: sp.get('bili_year') || '',
+    biliFinish: sp.get('bili_fin') || '',
+    biliSpoken: sp.get('bili_spk') || '',
+    biliCopyright: sp.get('bili_cp') || '',
+    biliPay: sp.get('bili_pay') || '',
+    txChannel: sp.get('tx_ch') || 'tv',
+    txSort: sp.get('tx_sort') || '75',
+    txItype: sp.get('tx_type') || '',
+    txArea: sp.get('tx_area') || '',
+    txYear: sp.get('tx_year') || '',
+    txPay: sp.get('tx_pay') || '',
+    mgChannel: sp.get('mg_ch') || 'tv',
+    mgSort: sp.get('mg_sort') || 'c2',
+    mgKind: sp.get('mg_kind') || '',
+    mgArea: sp.get('mg_area') || '',
+    mgYear: sp.get('mg_year') || '',
+    mgPay: sp.get('mg_pay') || '',
+  }
+}
+
+function serializeDiscoverFilterState(state: DiscoverFilterState): URLSearchParams {
+  const next = new URLSearchParams()
+  if (state.source !== 'tmdb') next.set('source', state.source)
+  if (!state.excludeShortDrama) next.set('short', '0')
+  if (state.source === 'tmdb') {
+    if (state.tmdbType !== 'movie') next.set('type', state.tmdbType)
+    if (state.sortBy !== 'popularity.desc') next.set('sort', state.sortBy)
+    if (state.genre) next.set('genre', state.genre)
+    if (state.tmdbType === 'tv' && state.withNetwork) next.set('network', state.withNetwork)
+    if (state.year) next.set('year', state.year)
+    if (state.language) next.set('lang', state.language)
+    if (state.minScore > 0) next.set('score', String(state.minScore))
+    if (state.minVoteCount > 0) next.set('votes', String(state.minVoteCount))
+    if (state.includeUpcoming) next.set('upcoming', '1')
+  } else if (state.source === 'douban') {
+    if (state.doubanType !== 'movies') next.set('db_type', state.doubanType)
+    if (state.doubanSort !== 'U') next.set('db_sort', state.doubanSort)
+    if (state.doubanGenre) next.set('db_genre', state.doubanGenre)
+    if (state.doubanZone) next.set('db_zone', state.doubanZone)
+    if (state.doubanYear) next.set('db_year', state.doubanYear)
+  } else if (state.source === 'bangumi') {
+    if (state.bangumiMode !== 'index') next.set('bgm_mode', state.bangumiMode)
+    if (state.bangumiMode === 'calendar') {
+      if (state.bangumiWeekday !== TODAY_WEEKDAY) next.set('bgm_day', String(state.bangumiWeekday))
+    } else {
+      if (state.bangumiCat) next.set('bgm_cat', state.bangumiCat)
+      if (state.bangumiSort !== 'rank') next.set('bgm_sort', state.bangumiSort)
+      if (state.bangumiYear) next.set('bgm_year', state.bangumiYear)
+    }
+  } else if (state.source === 'anilist') {
+    if (state.anilistSort !== 'POPULARITY_DESC') next.set('ali_sort', state.anilistSort)
+    if (state.anilistFormat) next.set('ali_fmt', state.anilistFormat)
+    if (state.anilistGenre) next.set('ali_genre', state.anilistGenre)
+    if (state.anilistSeason) next.set('ali_season', state.anilistSeason)
+    if (state.anilistYear) next.set('ali_year', state.anilistYear)
+    if (state.anilistStatus) next.set('ali_status', state.anilistStatus)
+    if (state.anilistCountry) next.set('ali_country', state.anilistCountry)
+  } else if (state.source === 'bilibili') {
+    if (state.biliChannel !== 'bangumi') next.set('bili_ch', state.biliChannel)
+    if (state.biliOrder !== '2') next.set('bili_ord', state.biliOrder)
+    if (state.biliArea) next.set('bili_area', state.biliArea)
+    if (state.biliStyle) next.set('bili_style', state.biliStyle)
+    if (state.biliYear) next.set('bili_year', state.biliYear)
+    if (state.biliFinish) next.set('bili_fin', state.biliFinish)
+    if (state.biliSpoken) next.set('bili_spk', state.biliSpoken)
+    if (state.biliCopyright) next.set('bili_cp', state.biliCopyright)
+    if (state.biliPay) next.set('bili_pay', state.biliPay)
+  } else if (state.source === 'tencentvideo') {
+    if (state.txChannel !== 'tv') next.set('tx_ch', state.txChannel)
+    if (state.txSort !== '75') next.set('tx_sort', state.txSort)
+    if (state.txItype) next.set('tx_type', state.txItype)
+    if (state.txArea) next.set('tx_area', state.txArea)
+    if (state.txYear) next.set('tx_year', state.txYear)
+    if (state.txPay) next.set('tx_pay', state.txPay)
+  } else if (state.source === 'mangguo') {
+    if (state.mgChannel !== 'tv') next.set('mg_ch', state.mgChannel)
+    if (state.mgSort !== 'c2') next.set('mg_sort', state.mgSort)
+    if (state.mgKind) next.set('mg_kind', state.mgKind)
+    if (state.mgArea) next.set('mg_area', state.mgArea)
+    if (state.mgYear) next.set('mg_year', state.mgYear)
+    if (state.mgPay) next.set('mg_pay', state.mgPay)
+  }
+  return next
+}
+
+function buildDiscoverFilterKey(state: DiscoverFilterState): string {
+  return [
+    state.source,
+    state.source === 'tmdb'
+      ? `${state.tmdbType}:${state.sortBy}:${state.genre}:${state.withNetwork}:${state.year}:${state.language}:${state.minScore}:${state.minVoteCount}:${state.includeUpcoming}:${state.excludeShortDrama}`
+      : state.source === 'douban'
+        ? `${state.doubanType}:${state.doubanSort}:${state.doubanGenre}:${state.doubanZone}:${state.doubanYear}:${state.excludeShortDrama}`
+        : state.source === 'bangumi'
+          ? `${state.bangumiMode}:${state.bangumiCat}:${state.bangumiSort}:${state.bangumiYear}:${state.bangumiWeekday}`
+          : state.source === 'bilibili'
+            ? `${state.biliChannel}:${state.biliOrder}:${state.biliArea}:${state.biliStyle}:${state.biliYear}:${state.biliFinish}:${state.biliSpoken}:${state.biliCopyright}:${state.biliPay}:${state.excludeShortDrama}`
+            : state.source === 'tencentvideo'
+              ? `${state.txChannel}:${state.txSort}:${state.txItype}:${state.txArea}:${state.txYear}:${state.txPay}:${state.excludeShortDrama}`
+              : state.source === 'mangguo'
+                ? `${state.mgChannel}:${state.mgSort}:${state.mgKind}:${state.mgArea}:${state.mgYear}:${state.mgPay}:${state.excludeShortDrama}`
+                : `${state.anilistSort}:${state.anilistFormat}:${state.anilistGenre}:${state.anilistSeason}:${state.anilistYear}:${state.anilistStatus}:${state.anilistCountry}`,
+  ].join('|')
+}
+
 /**
  * 1:1 复刻旧版 MoviePilot-Neo `discover.vue` + 4 大源筛选视图：
  * TMDB（含流媒体平台/包含未上映/剔除短剧/最低评分数）、豆瓣 6 维、Bangumi 双模（索引+每日放送）、AniList 7 维 + 触底无限加载。
  */
 export default function DiscoverPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const initSource = (searchParams.get('source') || 'tmdb') as DiscoverSourceKey
-  const initType = searchParams.get('type') === 'tv' ? 'tv' : 'movie'
-  const initScore = Number(searchParams.get('score') || 0)
-  const initVotes = Number(searchParams.get('votes') || 0)
-  const initBgmDayRaw = searchParams.get('bgm_day')
-  const initBgmDay = initBgmDayRaw !== null && Number.isFinite(Number(initBgmDayRaw)) ? Number(initBgmDayRaw) : TODAY_WEEKDAY
 
-  const [source, setSource] = useState<DiscoverSourceKey>(
-    DISCOVER_SOURCE_TABS.some(t => t.value === initSource) ? initSource : 'tmdb',
-  )
-  const [filtersExpanded, setFiltersExpanded] = useState<boolean>(false)
-  const [excludeShortDrama, setExcludeShortDrama] = useState<boolean>(searchParams.get('short') !== '0')
+  // 首帧同步解析 URL 或会话快照：避免无参导航回 `/discover` 时先用默认空状态覆写已有快照
+  const [initialMount] = useState(() => {
+    const resolved = resolveInitialDiscoverSearch(searchParams.toString())
+    const effectiveParams = resolved.restoredFromLatest
+      ? new URLSearchParams(resolved.effectiveSearch)
+      : searchParams
+    const filters = parseDiscoverFilterState(effectiveParams)
+    const initialFilterKey = buildDiscoverFilterKey(filters)
+    const matchedSnapshot = resolved.restoredFromLatest
+      ? resolved.latestSnapshot
+      : loadDiscoverSessionByFilterKey(initialFilterKey)
+    const restoreTargetPages =
+      matchedSnapshot && matchedSnapshot.loadedPages > 1
+        ? clampLoadedPages(matchedSnapshot.loadedPages)
+        : 1
+    const restoreTargetScrollY =
+      matchedSnapshot && matchedSnapshot.scrollY > 0 ? matchedSnapshot.scrollY : null
+    return {
+      filters,
+      initialFilterKey,
+      filtersExpanded: Boolean(matchedSnapshot?.filtersExpanded),
+      restoreTargetPages,
+      restoreTargetScrollY,
+    }
+  })
 
-  // TMDB 筛选状态（与 URL searchParams 同步，进详情返回后不重置）
-  const [tmdbType, setTmdbType] = useState<'movie' | 'tv'>(initType)
-  const [sortBy, setSortBy] = useState<string>(searchParams.get('sort') || 'popularity.desc')
-  const [genre, setGenre] = useState<string>(searchParams.get('genre') || '')
-  const [withNetwork, setWithNetwork] = useState<string>(searchParams.get('network') || '')
-  const [year, setYear] = useState<string>(searchParams.get('year') || '')
-  const [language, setLanguage] = useState<string>(searchParams.get('lang') || '')
-  const [minScore, setMinScore] = useState<number>(Number.isFinite(initScore) && initScore > 0 ? initScore : 0)
-  const [minVoteCount, setMinVoteCount] = useState<number>(Number.isFinite(initVotes) && initVotes > 0 ? Math.trunc(initVotes) : 0)
-  const [includeUpcoming, setIncludeUpcoming] = useState<boolean>(searchParams.get('upcoming') === '1')
+  const [source, setSource] = useState<DiscoverSourceKey>(initialMount.filters.source)
+  const [filtersExpanded, setFiltersExpanded] = useState<boolean>(initialMount.filtersExpanded)
+  const [excludeShortDrama, setExcludeShortDrama] = useState<boolean>(initialMount.filters.excludeShortDrama)
+
+  // TMDB 筛选状态（与 URL searchParams 及会话快照同步，切走返回不重置）
+  const [tmdbType, setTmdbType] = useState<'movie' | 'tv'>(initialMount.filters.tmdbType)
+  const [sortBy, setSortBy] = useState<string>(initialMount.filters.sortBy)
+  const [genre, setGenre] = useState<string>(initialMount.filters.genre)
+  const [withNetwork, setWithNetwork] = useState<string>(initialMount.filters.withNetwork)
+  const [year, setYear] = useState<string>(initialMount.filters.year)
+  const [language, setLanguage] = useState<string>(initialMount.filters.language)
+  const [minScore, setMinScore] = useState<number>(initialMount.filters.minScore)
+  const [minVoteCount, setMinVoteCount] = useState<number>(initialMount.filters.minVoteCount)
+  const [includeUpcoming, setIncludeUpcoming] = useState<boolean>(initialMount.filters.includeUpcoming)
 
   // 豆瓣 6 维状态
-  const [doubanType, setDoubanType] = useState<'movies' | 'tvs'>(searchParams.get('db_type') === 'tvs' ? 'tvs' : 'movies')
-  const [doubanSort, setDoubanSort] = useState<string>(searchParams.get('db_sort') || 'U')
-  const [doubanGenre, setDoubanGenre] = useState<string>(searchParams.get('db_genre') || '')
-  const [doubanZone, setDoubanZone] = useState<string>(searchParams.get('db_zone') || '')
-  const [doubanYear, setDoubanYear] = useState<string>(searchParams.get('db_year') || '')
+  const [doubanType, setDoubanType] = useState<'movies' | 'tvs'>(initialMount.filters.doubanType)
+  const [doubanSort, setDoubanSort] = useState<string>(initialMount.filters.doubanSort)
+  const [doubanGenre, setDoubanGenre] = useState<string>(initialMount.filters.doubanGenre)
+  const [doubanZone, setDoubanZone] = useState<string>(initialMount.filters.doubanZone)
+  const [doubanYear, setDoubanYear] = useState<string>(initialMount.filters.doubanYear)
 
   // Bangumi 双模状态
-  const [bangumiMode, setBangumiMode] = useState<BangumiMode>(searchParams.get('bgm_mode') === 'calendar' ? 'calendar' : 'index')
-  const [bangumiCat, setBangumiCat] = useState<string>(searchParams.get('bgm_cat') || '')
-  const [bangumiSort, setBangumiSort] = useState<string>(searchParams.get('bgm_sort') || 'rank')
-  const [bangumiYear, setBangumiYear] = useState<string>(searchParams.get('bgm_year') || '')
-  const [bangumiWeekday, setBangumiWeekday] = useState<number>(initBgmDay)
+  const [bangumiMode, setBangumiMode] = useState<BangumiMode>(initialMount.filters.bangumiMode)
+  const [bangumiCat, setBangumiCat] = useState<string>(initialMount.filters.bangumiCat)
+  const [bangumiSort, setBangumiSort] = useState<string>(initialMount.filters.bangumiSort)
+  const [bangumiYear, setBangumiYear] = useState<string>(initialMount.filters.bangumiYear)
+  const [bangumiWeekday, setBangumiWeekday] = useState<number>(initialMount.filters.bangumiWeekday)
 
   // AniList 7 维状态
-  const [anilistSort, setAnilistSort] = useState<string>(searchParams.get('ali_sort') || 'POPULARITY_DESC')
-  const [anilistFormat, setAnilistFormat] = useState<string>(searchParams.get('ali_fmt') || '')
-  const [anilistGenre, setAnilistGenre] = useState<string>(searchParams.get('ali_genre') || '')
-  const [anilistSeason, setAnilistSeason] = useState<string>(searchParams.get('ali_season') || '')
-  const [anilistYear, setAnilistYear] = useState<string>(searchParams.get('ali_year') || '')
-  const [anilistStatus, setAnilistStatus] = useState<string>(searchParams.get('ali_status') || '')
-  const [anilistCountry, setAnilistCountry] = useState<string>(searchParams.get('ali_country') || '')
+  const [anilistSort, setAnilistSort] = useState<string>(initialMount.filters.anilistSort)
+  const [anilistFormat, setAnilistFormat] = useState<string>(initialMount.filters.anilistFormat)
+  const [anilistGenre, setAnilistGenre] = useState<string>(initialMount.filters.anilistGenre)
+  const [anilistSeason, setAnilistSeason] = useState<string>(initialMount.filters.anilistSeason)
+  const [anilistYear, setAnilistYear] = useState<string>(initialMount.filters.anilistYear)
+  const [anilistStatus, setAnilistStatus] = useState<string>(initialMount.filters.anilistStatus)
+  const [anilistCountry, setAnilistCountry] = useState<string>(initialMount.filters.anilistCountry)
 
   // 哔哩哔哩状态
-  const [biliChannel, setBiliChannel] = useState<string>(searchParams.get('bili_ch') || 'bangumi')
-  const [biliOrder, setBiliOrder] = useState<string>(searchParams.get('bili_ord') || '2')
-  const [biliArea, setBiliArea] = useState<string>(searchParams.get('bili_area') || '')
-  const [biliStyle, setBiliStyle] = useState<string>(searchParams.get('bili_style') || '')
-  const [biliYear, setBiliYear] = useState<string>(searchParams.get('bili_year') || '')
-  const [biliFinish, setBiliFinish] = useState<string>(searchParams.get('bili_fin') || '')
-  const [biliSpoken, setBiliSpoken] = useState<string>(searchParams.get('bili_spk') || '')
-  const [biliCopyright, setBiliCopyright] = useState<string>(searchParams.get('bili_cp') || '')
-  const [biliPay, setBiliPay] = useState<string>(searchParams.get('bili_pay') || '')
+  const [biliChannel, setBiliChannel] = useState<string>(initialMount.filters.biliChannel)
+  const [biliOrder, setBiliOrder] = useState<string>(initialMount.filters.biliOrder)
+  const [biliArea, setBiliArea] = useState<string>(initialMount.filters.biliArea)
+  const [biliStyle, setBiliStyle] = useState<string>(initialMount.filters.biliStyle)
+  const [biliYear, setBiliYear] = useState<string>(initialMount.filters.biliYear)
+  const [biliFinish, setBiliFinish] = useState<string>(initialMount.filters.biliFinish)
+  const [biliSpoken, setBiliSpoken] = useState<string>(initialMount.filters.biliSpoken)
+  const [biliCopyright, setBiliCopyright] = useState<string>(initialMount.filters.biliCopyright)
+  const [biliPay, setBiliPay] = useState<string>(initialMount.filters.biliPay)
 
   // 腾讯视频状态
-  const [txChannel, setTxChannel] = useState<string>(searchParams.get('tx_ch') || 'tv')
-  const [txSort, setTxSort] = useState<string>(searchParams.get('tx_sort') || '75')
-  const [txItype, setTxItype] = useState<string>(searchParams.get('tx_type') || '')
-  const [txArea, setTxArea] = useState<string>(searchParams.get('tx_area') || '')
-  const [txYear, setTxYear] = useState<string>(searchParams.get('tx_year') || '')
-  const [txPay, setTxPay] = useState<string>(searchParams.get('tx_pay') || '')
+  const [txChannel, setTxChannel] = useState<string>(initialMount.filters.txChannel)
+  const [txSort, setTxSort] = useState<string>(initialMount.filters.txSort)
+  const [txItype, setTxItype] = useState<string>(initialMount.filters.txItype)
+  const [txArea, setTxArea] = useState<string>(initialMount.filters.txArea)
+  const [txYear, setTxYear] = useState<string>(initialMount.filters.txYear)
+  const [txPay, setTxPay] = useState<string>(initialMount.filters.txPay)
 
   // 芒果TV状态
-  const [mgChannel, setMgChannel] = useState<string>(searchParams.get('mg_ch') || 'tv')
-  const [mgSort, setMgSort] = useState<string>(searchParams.get('mg_sort') || 'c2')
-  const [mgKind, setMgKind] = useState<string>(searchParams.get('mg_kind') || '')
-  const [mgArea, setMgArea] = useState<string>(searchParams.get('mg_area') || '')
-  const [mgYear, setMgYear] = useState<string>(searchParams.get('mg_year') || '')
-  const [mgPay, setMgPay] = useState<string>(searchParams.get('mg_pay') || '')
+  const [mgChannel, setMgChannel] = useState<string>(initialMount.filters.mgChannel)
+  const [mgSort, setMgSort] = useState<string>(initialMount.filters.mgSort)
+  const [mgKind, setMgKind] = useState<string>(initialMount.filters.mgKind)
+  const [mgArea, setMgArea] = useState<string>(initialMount.filters.mgArea)
+  const [mgYear, setMgYear] = useState<string>(initialMount.filters.mgYear)
+  const [mgPay, setMgPay] = useState<string>(initialMount.filters.mgPay)
 
-  // 将当前非默认筛选条件持久化至 URL searchParams，确保进入详情页后退回不丢失筛选
+  const [restoreTargetPages, setRestoreTargetPages] = useState<number>(initialMount.restoreTargetPages)
+
+  const filterState = useMemo<DiscoverFilterState>(
+    () => ({
+      source,
+      excludeShortDrama,
+      tmdbType,
+      sortBy,
+      genre,
+      withNetwork,
+      year,
+      language,
+      minScore,
+      minVoteCount,
+      includeUpcoming,
+      doubanType,
+      doubanSort,
+      doubanGenre,
+      doubanZone,
+      doubanYear,
+      bangumiMode,
+      bangumiCat,
+      bangumiSort,
+      bangumiYear,
+      bangumiWeekday,
+      anilistSort,
+      anilistFormat,
+      anilistGenre,
+      anilistSeason,
+      anilistYear,
+      anilistStatus,
+      anilistCountry,
+      biliChannel,
+      biliOrder,
+      biliArea,
+      biliStyle,
+      biliYear,
+      biliFinish,
+      biliSpoken,
+      biliCopyright,
+      biliPay,
+      txChannel,
+      txSort,
+      txItype,
+      txArea,
+      txYear,
+      txPay,
+      mgChannel,
+      mgSort,
+      mgKind,
+      mgArea,
+      mgYear,
+      mgPay,
+    }),
+    [
+      source,
+      excludeShortDrama,
+      tmdbType,
+      sortBy,
+      genre,
+      withNetwork,
+      year,
+      language,
+      minScore,
+      minVoteCount,
+      includeUpcoming,
+      doubanType,
+      doubanSort,
+      doubanGenre,
+      doubanZone,
+      doubanYear,
+      bangumiMode,
+      bangumiCat,
+      bangumiSort,
+      bangumiYear,
+      bangumiWeekday,
+      anilistSort,
+      anilistFormat,
+      anilistGenre,
+      anilistSeason,
+      anilistYear,
+      anilistStatus,
+      anilistCountry,
+      biliChannel,
+      biliOrder,
+      biliArea,
+      biliStyle,
+      biliYear,
+      biliFinish,
+      biliSpoken,
+      biliCopyright,
+      biliPay,
+      txChannel,
+      txSort,
+      txItype,
+      txArea,
+      txYear,
+      txPay,
+      mgChannel,
+      mgSort,
+      mgKind,
+      mgArea,
+      mgYear,
+      mgPay,
+    ],
+  )
+
+  const serializedParams = useMemo(() => serializeDiscoverFilterState(filterState), [filterState])
+  const serializedSearch = useMemo(() => serializedParams.toString(), [serializedParams])
+  const filterKey = useMemo(() => buildDiscoverFilterKey(filterState), [filterState])
+
+  // 将当前非默认筛选条件持久化至 URL searchParams，确保路径 A 恢复后同步地址栏且在页内点击「探索」不清空进度
   useEffect(() => {
-    const next = new URLSearchParams()
-    if (source !== 'tmdb') next.set('source', source)
-    if (!excludeShortDrama) next.set('short', '0')
-    if (source === 'tmdb') {
-      if (tmdbType !== 'movie') next.set('type', tmdbType)
-      if (sortBy !== 'popularity.desc') next.set('sort', sortBy)
-      if (genre) next.set('genre', genre)
-      if (tmdbType === 'tv' && withNetwork) next.set('network', withNetwork)
-      if (year) next.set('year', year)
-      if (language) next.set('lang', language)
-      if (minScore > 0) next.set('score', String(minScore))
-      if (minVoteCount > 0) next.set('votes', String(minVoteCount))
-      if (includeUpcoming) next.set('upcoming', '1')
-    } else if (source === 'douban') {
-      if (doubanType !== 'movies') next.set('db_type', doubanType)
-      if (doubanSort !== 'U') next.set('db_sort', doubanSort)
-      if (doubanGenre) next.set('db_genre', doubanGenre)
-      if (doubanZone) next.set('db_zone', doubanZone)
-      if (doubanYear) next.set('db_year', doubanYear)
-    } else if (source === 'bangumi') {
-      if (bangumiMode !== 'index') next.set('bgm_mode', bangumiMode)
-      if (bangumiMode === 'calendar') {
-        if (bangumiWeekday !== TODAY_WEEKDAY) next.set('bgm_day', String(bangumiWeekday))
-      } else {
-        if (bangumiCat) next.set('bgm_cat', bangumiCat)
-        if (bangumiSort !== 'rank') next.set('bgm_sort', bangumiSort)
-        if (bangumiYear) next.set('bgm_year', bangumiYear)
-      }
-    } else if (source === 'anilist') {
-      if (anilistSort !== 'POPULARITY_DESC') next.set('ali_sort', anilistSort)
-      if (anilistFormat) next.set('ali_fmt', anilistFormat)
-      if (anilistGenre) next.set('ali_genre', anilistGenre)
-      if (anilistSeason) next.set('ali_season', anilistSeason)
-      if (anilistYear) next.set('ali_year', anilistYear)
-      if (anilistStatus) next.set('ali_status', anilistStatus)
-      if (anilistCountry) next.set('ali_country', anilistCountry)
-    } else if (source === 'bilibili') {
-      if (biliChannel !== 'bangumi') next.set('bili_ch', biliChannel)
-      if (biliOrder !== '2') next.set('bili_ord', biliOrder)
-      if (biliArea) next.set('bili_area', biliArea)
-      if (biliStyle) next.set('bili_style', biliStyle)
-      if (biliYear) next.set('bili_year', biliYear)
-      if (biliFinish) next.set('bili_fin', biliFinish)
-      if (biliSpoken) next.set('bili_spk', biliSpoken)
-      if (biliCopyright) next.set('bili_cp', biliCopyright)
-      if (biliPay) next.set('bili_pay', biliPay)
-    } else if (source === 'tencentvideo') {
-      if (txChannel !== 'tv') next.set('tx_ch', txChannel)
-      if (txSort !== '75') next.set('tx_sort', txSort)
-      if (txItype) next.set('tx_type', txItype)
-      if (txArea) next.set('tx_area', txArea)
-      if (txYear) next.set('tx_year', txYear)
-      if (txPay) next.set('tx_pay', txPay)
-    } else if (source === 'mangguo') {
-      if (mgChannel !== 'tv') next.set('mg_ch', mgChannel)
-      if (mgSort !== 'c2') next.set('mg_sort', mgSort)
-      if (mgKind) next.set('mg_kind', mgKind)
-      if (mgArea) next.set('mg_area', mgArea)
-      if (mgYear) next.set('mg_year', mgYear)
-      if (mgPay) next.set('mg_pay', mgPay)
+    if (serializedSearch !== searchParams.toString()) {
+      setSearchParams(serializedParams, { replace: true })
     }
-    const nextStr = next.toString()
-    if (nextStr !== searchParams.toString()) {
-      setSearchParams(next, { replace: true })
-    }
-  }, [
-    source,
-    excludeShortDrama,
-    tmdbType,
-    sortBy,
-    genre,
-    withNetwork,
-    year,
-    language,
-    minScore,
-    minVoteCount,
-    includeUpcoming,
-    doubanType,
-    doubanSort,
-    doubanGenre,
-    doubanZone,
-    doubanYear,
-    bangumiMode,
-    bangumiCat,
-    bangumiSort,
-    bangumiYear,
-    bangumiWeekday,
-    anilistSort,
-    anilistFormat,
-    anilistGenre,
-    anilistSeason,
-    anilistYear,
-    anilistStatus,
-    anilistCountry,
-    biliChannel,
-    biliOrder,
-    biliArea,
-    biliStyle,
-    biliYear,
-    biliFinish,
-    biliSpoken,
-    biliCopyright,
-    biliPay,
-    txChannel,
-    txSort,
-    txItype,
-    txArea,
-    txYear,
-    txPay,
-    mgChannel,
-    mgSort,
-    mgKind,
-    mgArea,
-    mgYear,
-    mgPay,
-    searchParams,
-    setSearchParams,
-  ])
+  }, [serializedParams, serializedSearch, searchParams, setSearchParams])
 
   const [subTarget, setSubTarget] = useState<ExtendedMediaItem | null>(null)
   const { openEditAfterAdd } = useOpenEditAfterAddSubscribe()
@@ -1207,23 +1445,6 @@ export default function DiscoverPage() {
     return { endpoint: 'discover/anilist', fallbackType: '电视剧' }
   }, [source, tmdbType, doubanType, bangumiMode, biliChannel, txChannel, mgChannel])
 
-  const filterKey = [
-    source,
-    source === 'tmdb'
-      ? `${tmdbType}:${sortBy}:${genre}:${withNetwork}:${year}:${language}:${minScore}:${minVoteCount}:${includeUpcoming}:${excludeShortDrama}`
-      : source === 'douban'
-        ? `${doubanType}:${doubanSort}:${doubanGenre}:${doubanZone}:${doubanYear}:${excludeShortDrama}`
-        : source === 'bangumi'
-          ? `${bangumiMode}:${bangumiCat}:${bangumiSort}:${bangumiYear}:${bangumiWeekday}`
-          : source === 'bilibili'
-            ? `${biliChannel}:${biliOrder}:${biliArea}:${biliStyle}:${biliYear}:${biliFinish}:${biliSpoken}:${biliCopyright}:${biliPay}:${excludeShortDrama}`
-            : source === 'tencentvideo'
-              ? `${txChannel}:${txSort}:${txItype}:${txArea}:${txYear}:${txPay}:${excludeShortDrama}`
-              : source === 'mangguo'
-                ? `${mgChannel}:${mgSort}:${mgKind}:${mgArea}:${mgYear}:${mgPay}:${excludeShortDrama}`
-                : `${anilistSort}:${anilistFormat}:${anilistGenre}:${anilistSeason}:${anilistYear}:${anilistStatus}:${anilistCountry}`,
-  ].join('|')
-
   const isCalendarMode = source === 'bangumi' && bangumiMode === 'calendar'
 
   const listQuery = useInfiniteQuery({
@@ -1333,8 +1554,12 @@ export default function DiscoverPage() {
       }
       return allPages.length + 1
     },
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnMount: false,
   })
+
+  const actualLoadedPages = listQuery.data?.pages.length ?? 0
 
   const accumulated = useMemo(() => {
     const pages = listQuery.data?.pages || []
@@ -1352,6 +1577,302 @@ export default function DiscoverPage() {
     }
     return merged
   }, [listQuery.data, source])
+
+  const isRestoringPages =
+    restoreTargetPages > 1 &&
+    !listQuery.isError &&
+    !listQuery.isFetchNextPageError &&
+    (listQuery.isLoading ||
+      (actualLoadedPages < restoreTargetPages &&
+        (Boolean(listQuery.hasNextPage) || listQuery.isFetchingNextPage)))
+
+  // 会话快照持久化与滚动位置捕获/恢复状态引用
+  const prevFilterKeyRef = useRef<string>(initialMount.initialFilterKey)
+  const restoreTargetScrollYRef = useRef<number | null>(initialMount.restoreTargetScrollY)
+  const scrollRestoreActiveRef = useRef<boolean>(initialMount.restoreTargetScrollY !== null)
+  const latestScrollYRef = useRef<number>(initialMount.restoreTargetScrollY ?? 0)
+  const lastRequestedRestorePageRef = useRef<number>(0)
+  const scrollThrottleTimerRef = useRef<number | null>(null)
+  const scrollRestoreRafRef = useRef<number | null>(null)
+  const detachUserInterruptListenersRef = useRef<(() => void) | null>(null)
+
+  const snapshotStateRef = useRef({
+    search: serializedSearch,
+    filterKey,
+    filtersExpanded,
+    actualLoadedPages,
+    restoreTargetPages,
+  })
+
+  useEffect(() => {
+    snapshotStateRef.current = {
+      search: serializedSearch,
+      filterKey,
+      filtersExpanded,
+      actualLoadedPages,
+      restoreTargetPages,
+    }
+  }, [serializedSearch, filterKey, filtersExpanded, actualLoadedPages, restoreTargetPages])
+
+  const persistCurrentSnapshot = useCallback(
+    (options?: {
+      forceLoadedPages?: number
+      forceScrollY?: number
+    }) => {
+      const curr = snapshotStateRef.current
+      const loadedPages =
+        options?.forceLoadedPages !== undefined
+          ? options.forceLoadedPages
+          : Math.max(curr.actualLoadedPages || 1, curr.restoreTargetPages)
+
+      let scrollY: number
+      if (options?.forceScrollY !== undefined) {
+        scrollY = options.forceScrollY
+      } else if (restoreTargetScrollYRef.current !== null) {
+        scrollY = restoreTargetScrollYRef.current
+      } else {
+        scrollY = latestScrollYRef.current
+      }
+
+      saveDiscoverSession({
+        search: curr.search,
+        filterKey: curr.filterKey,
+        filtersExpanded: curr.filtersExpanded,
+        loadedPages,
+        scrollY,
+      })
+    },
+    [],
+  )
+
+  const cancelScrollRestore = useCallback(
+    (options?: { resetScrollY?: boolean; persist?: boolean }) => {
+      restoreTargetScrollYRef.current = null
+      scrollRestoreActiveRef.current = false
+      if (scrollRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRestoreRafRef.current)
+        scrollRestoreRafRef.current = null
+      }
+      detachUserInterruptListenersRef.current?.()
+      detachUserInterruptListenersRef.current = null
+      if (options?.resetScrollY) {
+        latestScrollYRef.current = 0
+      } else {
+        latestScrollYRef.current = getCurrentWindowScrollY()
+      }
+      if (options?.persist) {
+        persistCurrentSnapshot()
+      }
+    },
+    [persistCurrentSnapshot],
+  )
+
+  // 用户主动修改筛选条件、切换数据源或重置时：立即中止旧恢复任务并刷新快照为新条件（第 1 页、顶部）
+  useEffect(() => {
+    if (filterKey === prevFilterKeyRef.current) return
+    prevFilterKeyRef.current = filterKey
+    lastRequestedRestorePageRef.current = 0
+    setRestoreTargetPages(1)
+    cancelScrollRestore({ resetScrollY: true, persist: false })
+    snapshotStateRef.current = {
+      search: serializedSearch,
+      filterKey,
+      filtersExpanded,
+      actualLoadedPages: 1,
+      restoreTargetPages: 1,
+    }
+    saveDiscoverSession({
+      search: serializedSearch,
+      filterKey,
+      filtersExpanded,
+      loadedPages: 1,
+      scrollY: 0,
+    })
+  }, [filterKey, serializedSearch, filtersExpanded, cancelScrollRestore])
+
+  // 展开/收起筛选栏或翻页加载后同步写入会话快照（恢复期内保留目标页数与目标 scrollY 不被首帧覆盖）
+  useEffect(() => {
+    if (filterKey !== prevFilterKeyRef.current) return
+    persistCurrentSnapshot()
+  }, [filterKey, serializedSearch, filtersExpanded, actualLoadedPages, restoreTargetPages, persistCurrentSnapshot])
+
+  // 超期缓存或刷新后的自动串行补页，直到达到目标页数（上限 MAX_RESTORE_PAGES）或无更多页/出错
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isLoading: isListLoading,
+    isFetchingNextPage,
+    isError: isListError,
+    isFetchNextPageError,
+  } = listQuery
+
+  useEffect(() => {
+    if (restoreTargetPages <= 1) return
+    if (isListError || isFetchNextPageError) {
+      lastRequestedRestorePageRef.current = 0
+      setRestoreTargetPages(1)
+      return
+    }
+    if (isListLoading || actualLoadedPages < 1) return
+    if (actualLoadedPages >= restoreTargetPages || !hasNextPage) {
+      lastRequestedRestorePageRef.current = 0
+      setRestoreTargetPages(1)
+      return
+    }
+    if (!isFetchingNextPage && lastRequestedRestorePageRef.current !== actualLoadedPages) {
+      lastRequestedRestorePageRef.current = actualLoadedPages
+      void fetchNextPage()
+    }
+  }, [
+    restoreTargetPages,
+    actualLoadedPages,
+    isListLoading,
+    hasNextPage,
+    isFetchingNextPage,
+    isListError,
+    isFetchNextPageError,
+    fetchNextPage,
+    filterKey,
+  ])
+
+  // 实时捕获滚动位置（节流写入）、挂载期用户主动交互打断监听、pagehide 及组件卸载时无损落盘
+  useEffect(() => {
+    const clearThrottleTimer = () => {
+      if (scrollThrottleTimerRef.current !== null) {
+        window.clearTimeout(scrollThrottleTimerRef.current)
+        scrollThrottleTimerRef.current = null
+      }
+    }
+
+    const onScroll = () => {
+      if (scrollRestoreActiveRef.current || restoreTargetScrollYRef.current !== null) {
+        return
+      }
+      latestScrollYRef.current = getCurrentWindowScrollY()
+      if (scrollThrottleTimerRef.current === null) {
+        scrollThrottleTimerRef.current = window.setTimeout(() => {
+          scrollThrottleTimerRef.current = null
+          persistCurrentSnapshot()
+        }, SCROLL_SAVE_THROTTLE_MS)
+      }
+    }
+
+    const onPageHide = () => {
+      clearThrottleTimer()
+      persistCurrentSnapshot()
+    }
+
+    const attachInterruptListeners = () => {
+      if (detachUserInterruptListenersRef.current) return
+      const onUserScrollIntent = () => {
+        cancelScrollRestore({ resetScrollY: false, persist: true })
+      }
+      const onUserKeyDown = (e: KeyboardEvent) => {
+        if (SCROLL_INTERRUPT_KEYS.has(e.key)) {
+          cancelScrollRestore({ resetScrollY: false, persist: true })
+        }
+      }
+      window.addEventListener('wheel', onUserScrollIntent, { passive: true })
+      window.addEventListener('touchstart', onUserScrollIntent, { passive: true })
+      window.addEventListener('pointerdown', onUserScrollIntent, { passive: true })
+      window.addEventListener('keydown', onUserKeyDown, { passive: true })
+      detachUserInterruptListenersRef.current = () => {
+        window.removeEventListener('wheel', onUserScrollIntent)
+        window.removeEventListener('touchstart', onUserScrollIntent)
+        window.removeEventListener('pointerdown', onUserScrollIntent)
+        window.removeEventListener('keydown', onUserKeyDown)
+      }
+    }
+
+    if (restoreTargetScrollYRef.current !== null) {
+      attachInterruptListeners()
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('pagehide', onPageHide)
+
+    return () => {
+      clearThrottleTimer()
+      if (scrollRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRestoreRafRef.current)
+        scrollRestoreRafRef.current = null
+      }
+      detachUserInterruptListenersRef.current?.()
+      detachUserInterruptListenersRef.current = null
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', onPageHide)
+      // 卸载时优先使用最近有效滚动位置（或尚未完成的恢复目标），避免读取已被路由切换归零或重置前残留的 window.scrollY
+      persistCurrentSnapshot()
+    }
+  }, [cancelScrollRestore, persistCurrentSnapshot])
+
+  // 精准滚动恢复：数据与补页就绪后通过 rAF 恢复目标 scrollY，必要时在 ≤1200ms 短窗内等待网格高度稳定
+  useEffect(() => {
+    const targetY = restoreTargetScrollYRef.current
+    if (targetY === null || targetY <= 0) return
+    if (listQuery.isLoading || isRestoringPages) return
+    if (accumulated.length === 0) {
+      if (!listQuery.isError) {
+        cancelScrollRestore({ resetScrollY: true, persist: false })
+      }
+      return
+    }
+
+    let cancelled = false
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    let frameCount = 0
+
+    const finishRestore = (settledY: number) => {
+      restoreTargetScrollYRef.current = null
+      scrollRestoreActiveRef.current = false
+      latestScrollYRef.current = settledY
+      if (scrollRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRestoreRafRef.current)
+        scrollRestoreRafRef.current = null
+      }
+      detachUserInterruptListenersRef.current?.()
+      detachUserInterruptListenersRef.current = null
+      persistCurrentSnapshot()
+    }
+
+    const attemptScroll = () => {
+      if (cancelled || restoreTargetScrollYRef.current === null) return
+      frameCount += 1
+      window.scrollTo({ top: targetY, behavior: 'auto' })
+
+      const docHeight = document.documentElement?.scrollHeight ?? 0
+      const viewportHeight = window.innerHeight || 0
+      const maxScrollable = Math.max(0, docHeight - viewportHeight)
+      const currentY = getCurrentWindowScrollY()
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      const elapsed = now - startedAt
+
+      if (docHeight === 0) {
+        finishRestore(targetY)
+        return
+      }
+
+      if (
+        (maxScrollable >= targetY - 4 && Math.abs(currentY - targetY) <= 4) ||
+        elapsed >= SCROLL_RESTORE_TIMEOUT_MS ||
+        frameCount >= MAX_SCROLL_RESTORE_FRAMES
+      ) {
+        finishRestore(currentY > 0 ? currentY : targetY)
+        return
+      }
+
+      scrollRestoreRafRef.current = window.requestAnimationFrame(attemptScroll)
+    }
+
+    scrollRestoreRafRef.current = window.requestAnimationFrame(attemptScroll)
+    return () => {
+      cancelled = true
+      if (scrollRestoreRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRestoreRafRef.current)
+        scrollRestoreRafRef.current = null
+      }
+    }
+  }, [listQuery.isLoading, listQuery.isError, accumulated.length, isRestoringPages, filterKey, cancelScrollRestore, persistCurrentSnapshot])
 
   const visibleItems = useMemo(() => {
     let list = accumulated
@@ -1477,6 +1998,9 @@ export default function DiscoverPage() {
   ])
 
   const resetFilters = () => {
+    lastRequestedRestorePageRef.current = 0
+    setRestoreTargetPages(1)
+    cancelScrollRestore({ resetScrollY: true, persist: false })
     if (source === 'tmdb') {
       setSortBy('popularity.desc')
       setGenre('')
@@ -2544,6 +3068,7 @@ export default function DiscoverPage() {
               hasMore={hasMore}
               isLoadingMore={listQuery.isFetchingNextPage}
               onLoadMore={() => {
+                if (isRestoringPages || listQuery.isFetchingNextPage) return
                 void listQuery.fetchNextPage()
               }}
               loadedCount={visibleItems.length}

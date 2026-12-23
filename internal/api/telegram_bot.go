@@ -2,14 +2,18 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/internal/cache"
 	"github.com/4Nest/moviepilot-neo-go/internal/chain"
@@ -20,6 +24,7 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/internal/logging"
 	"github.com/4Nest/moviepilot-neo-go/internal/mediaserver"
 	"github.com/4Nest/moviepilot-neo-go/internal/metadata"
+	"github.com/4Nest/moviepilot-neo-go/internal/metainfo"
 	"github.com/4Nest/moviepilot-neo-go/internal/notify"
 	"github.com/4Nest/moviepilot-neo-go/internal/pluginhost"
 	"github.com/4Nest/moviepilot-neo-go/internal/scheduler"
@@ -30,7 +35,12 @@ const (
 	tgSubscribePageSize   = 5
 	tgSubFilterTTL        = 24 * time.Hour
 	tgSubFilterMaxEntries = 256
+	tgTMDBEnrichTimeout   = 4 * time.Second
 )
+
+// reTelegramExplicitSeason 仅匹配明确的季号表达（第N季 / S02 / Season 2），
+// 防止将《沙丘2》《哪吒2》等片名末尾数字误判为季号或剧集类型。
+var reTelegramExplicitSeason = regexp.MustCompile(`(?i)(?:第\s*[0-9一二三四五六七八九十百零两]+\s*季|(?:^|[^A-Za-z0-9])S\d{1,2}(?:E\d{1,3})?(?:$|[^A-Za-z0-9])|(?:^|[^A-Za-z0-9])Season\s*\d{1,2}(?:$|[^A-Za-z0-9]))`)
 
 // DefaultTelegramCommands 返回需通过 Bot API setMyCommands 注册的内置斜杠命令菜单。
 func DefaultTelegramCommands() []notify.TelegramBotCommand {
@@ -59,6 +69,8 @@ type TelegramBotDeps struct {
 	Downloader           *downloader.MultiManager
 	MediaServer          *mediaserver.Manager
 	Metadata             *metadata.Aggregator
+	Recognizer           domain.MediaRecognizer
+	MediaChain           *chain.MediaChain
 	SubscribeRepo        *chain.DBSubscribeRepository
 	SubscribeChain       *chain.SubscribeChain
 	SiteChain            *chain.SiteChain
@@ -437,6 +449,41 @@ func (rt *tgBotRuntime) handleRequestApproval(ctx context.Context, ev notify.Req
 	}, nil
 }
 
+// parseTelegramNaturalAction 解析 Telegram 自然语言消息中的动作前缀（订阅/洗版/搜索/下载）。
+func parseTelegramNaturalAction(raw string) (action string, query string, bestVersion bool) {
+	action, query, bestVersion, _ = parseTelegramNaturalActionWithSep(raw)
+	return action, query, bestVersion
+}
+
+func parseTelegramNaturalActionWithSep(raw string) (action string, query string, bestVersion bool, hadSep bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false, false
+	}
+	prefixes := []string{"订阅", "洗版", "搜索", "下载"}
+	for _, p := range prefixes {
+		if !strings.HasPrefix(trimmed, p) {
+			continue
+		}
+		rest := trimmed[len(p):]
+		if rest == "" {
+			return p, "", p == "洗版", true
+		}
+		r0, _ := utf8.DecodeRuneInString(rest)
+		if unicode.IsSpace(r0) || r0 == ':' || r0 == '：' {
+			hadSep = true
+		}
+		cleaned := strings.TrimSpace(rest)
+		if strings.HasPrefix(cleaned, "：") {
+			cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, "："))
+		} else if strings.HasPrefix(cleaned, ":") {
+			cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, ":"))
+		}
+		return p, cleaned, p == "洗版", hadSep
+	}
+	return "", trimmed, false, false
+}
+
 // parseTelegramCommand 解析 /cmd@botname arg1 arg2 格式命令。
 func parseTelegramCommand(text string) (cmd string, args string, isCmd bool) {
 	trimmed := strings.TrimSpace(text)
@@ -550,8 +597,26 @@ func (rt *tgBotRuntime) handleTextMessage(ctx context.Context, msg *notify.Teleg
 		}
 	}
 
-	// 非斜杠自然文字：执行影视搜索并提供一键订阅内联按钮
-	return rt.handleSearchText(ctx, chatID, text)
+	// 非斜杠自然文字：先解析自然语言动作前缀，再执行影视搜索并提供一键订阅内联按钮
+	action, query, bestVersion, hadSep := parseTelegramNaturalActionWithSep(text)
+	if action != "" && query == "" {
+		if action == "订阅" {
+			return rt.replyView(ctx, chatID, rt.buildSubscribesView(ctx, 1, "", rt.isAdmin(msg.From)))
+		}
+		return rt.reply(ctx, chatID, "🔍 影视搜索", "请附带片名，如：订阅 沙丘2 或 洗版 庆余年 第2季", nil)
+	}
+	searchQuery := query
+	if searchQuery == "" {
+		searchQuery = text
+	}
+	rawFallback := ""
+	if action != "" && !hadSep && searchQuery != text {
+		rawFallback = text
+	}
+	return rt.handleSearchTextWithOptions(ctx, chatID, searchQuery, tgSearchOptions{
+		bestVersion: bestVersion,
+		rawFallback: rawFallback,
+	})
 }
 
 func (rt *tgBotRuntime) handleCallback(ctx context.Context, cb *notify.TelegramCallbackQuery) (*notify.CallbackResponse, error) {
@@ -661,7 +726,7 @@ func (rt *tgBotRuntime) buildHelpView() tgBotView {
 		"• /version — 查看当前版本与系统运行概览",
 		"",
 		"快捷交互：",
-		"• 直接发送影视名称即可搜索并点击按钮一键订阅",
+		"• 直接发送片名，或发送 订阅/洗版 片名 [年份/第N季] 一键搜片订阅",
 		"• 直接发送磁力 / ed2k 链接将自动提交入库",
 	}
 	var rich strings.Builder
@@ -676,7 +741,7 @@ func (rt *tgBotRuntime) buildHelpView() tgBotView {
 	rich.WriteString("<tr><td><code>/transfer</code></td><td>触发下载文件立即整理（管理员）</td></tr>\n")
 	rich.WriteString("<tr><td><code>/clear_cache</code></td><td>清理内存与识别缓存（管理员）</td></tr>\n")
 	rich.WriteString("</table>\n<hr/>\n")
-	rich.WriteString("<p><b>快捷交互</b><br/>发送片名即可搜片一键订阅；发送磁力 / ed2k 链接自动入库。</p>")
+	rich.WriteString("<p><b>快捷交互</b><br/>直接发送片名，或发送 <code>订阅/洗版 片名 [年份/第N季]</code> 一键搜片订阅；发送磁力 / ed2k 链接自动入库。</p>")
 	btns := [][]domain.ActionButton{
 		{
 			{Text: "订阅列表", CallbackData: "tg_nav:sub"},
@@ -891,8 +956,8 @@ func (rt *tgBotRuntime) buildSubscribesView(ctx context.Context, page int, keywo
 	total := len(subs)
 	if total == 0 {
 		msg := "当前暂无订阅记录，直接发送片名即可快速搜索并订阅。"
-		if strings.TrimSpace(keyword) != "" {
-			msg = fmt.Sprintf("未找到匹配「%s」的订阅。", strings.TrimSpace(keyword))
+		if kw := strings.TrimSpace(keyword); kw != "" {
+			msg = fmt.Sprintf("未找到匹配「%s」的订阅。如需新增订阅，请直接发送：订阅 %s", kw, kw)
 		}
 		return tgBotView{
 			Title:    "订阅列表",
@@ -1671,36 +1736,324 @@ func (rt *tgBotRuntime) performClearCache() int {
 	return removed
 }
 
+type tgSearchOptions struct {
+	bestVersion bool
+	rawFallback string
+}
+
+type tgParsedSearchQuery struct {
+	cleanTitle string
+	hintYear   string
+	hintType   domain.MediaType
+	hintSeason int
+}
+
+func (rt *tgBotRuntime) parseSearchQueryHints(ctx context.Context, query string) tgParsedSearchQuery {
+	trimmed := strings.TrimSpace(query)
+	out := tgParsedSearchQuery{
+		cleanTitle: trimmed,
+		hintType:   domain.MediaTypeUnknown,
+	}
+	if trimmed == "" {
+		return out
+	}
+	var parsed *domain.ParsedMedia
+	if rt.deps.Recognizer != nil {
+		parsed, _ = rt.deps.Recognizer.Parse(ctx, trimmed, "", nil, false)
+	}
+	if parsed == nil {
+		parsed = metainfo.ParseTitle(trimmed, "")
+	}
+	if parsed == nil {
+		return out
+	}
+	for _, cand := range []string{parsed.Title, parsed.CNName, parsed.ENName} {
+		if s := strings.TrimSpace(cand); isMeaningfulSearchKeyword(s) {
+			out.cleanTitle = s
+			break
+		}
+	}
+	if y := strings.TrimSpace(parsed.Year); len(y) == 4 {
+		out.hintYear = y
+	}
+	// 仅当明确出现 第N季 / S02 / Season 2 时才提取目标季号并锁定 TV 类型，
+	// 防止《沙丘2》《哪吒2》等片名末尾数字被误判为季号。
+	if parsed.BeginSeason != nil && *parsed.BeginSeason > 0 && reTelegramExplicitSeason.MatchString(trimmed) {
+		out.hintSeason = *parsed.BeginSeason
+		out.hintType = domain.MediaTypeTV
+	} else if parsed.Type == domain.MediaTypeTV && parsed.BeginEpisode != nil && *parsed.BeginEpisode > 0 {
+		out.hintType = domain.MediaTypeTV
+	}
+	return out
+}
+
+func (rt *tgBotRuntime) searchMediaOnce(ctx context.Context, source, keyword string, hintType domain.MediaType) ([]domain.MediaInfo, error) {
+	kw := strings.TrimSpace(keyword)
+	if kw == "" {
+		return nil, nil
+	}
+	var lastErr error
+	// 1. 优先按配置的 RECOGNIZE_SOURCE 检索
+	if source != "" && rt.deps.Metadata != nil {
+		items, err := rt.deps.Metadata.SearchBySource(ctx, source, kw, hintType, 1)
+		if errors.Is(err, metadata.ErrNoMetadataResult) {
+			err = nil
+		}
+		if (err != nil || len(items) == 0) && hintType != domain.MediaTypeUnknown {
+			wideItems, wideErr := rt.deps.Metadata.SearchBySource(ctx, source, kw, domain.MediaTypeUnknown, 1)
+			if errors.Is(wideErr, metadata.ErrNoMetadataResult) {
+				wideErr = nil
+			}
+			if wideErr == nil && len(wideItems) > 0 {
+				return wideItems, nil
+			}
+			if err == nil && wideErr != nil {
+				err = wideErr
+			}
+		}
+		if err == nil && len(items) > 0 {
+			return items, nil
+		}
+		lastErr = err
+	}
+
+	// 2. 未配置主源或主源失败/无果：优先复用 MediaChain.Search（含回退词与排序），否则直连 Metadata 默认源
+	if rt.deps.MediaChain != nil {
+		items, err := rt.deps.MediaChain.Search(ctx, kw, hintType, 1)
+		if errors.Is(err, metadata.ErrNoMetadataResult) {
+			err = nil
+		}
+		if (err != nil || len(items) == 0) && hintType != domain.MediaTypeUnknown {
+			wideItems, wideErr := rt.deps.MediaChain.Search(ctx, kw, domain.MediaTypeUnknown, 1)
+			if errors.Is(wideErr, metadata.ErrNoMetadataResult) {
+				wideErr = nil
+			}
+			if wideErr == nil && len(wideItems) > 0 {
+				return wideItems, nil
+			}
+			if err == nil && wideErr != nil {
+				err = wideErr
+			}
+		}
+		if err == nil && len(items) > 0 {
+			return items, nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+
+	if rt.deps.Metadata != nil {
+		items, err := rt.deps.Metadata.SearchBySource(ctx, "", kw, hintType, 1)
+		if errors.Is(err, metadata.ErrNoMetadataResult) {
+			err = nil
+		}
+		if (err != nil || len(items) == 0) && hintType != domain.MediaTypeUnknown {
+			wideItems, wideErr := rt.deps.Metadata.SearchBySource(ctx, "", kw, domain.MediaTypeUnknown, 1)
+			if errors.Is(wideErr, metadata.ErrNoMetadataResult) {
+				wideErr = nil
+			}
+			if wideErr == nil && len(wideItems) > 0 {
+				return wideItems, nil
+			}
+			if err == nil && wideErr != nil {
+				err = wideErr
+			}
+		}
+		if err == nil && len(items) > 0 {
+			return items, nil
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+	return nil, lastErr
+}
+
+func pickBestTMDBMatch(target domain.MediaInfo, candidates []domain.MediaInfo) *domain.MediaInfo {
+	targetTitle := strings.ToLower(strings.TrimSpace(target.Title))
+	targetOrig := strings.ToLower(strings.TrimSpace(target.OriginalTitle))
+	targetYear := strings.TrimSpace(target.Year)
+	var best *domain.MediaInfo
+	bestScore := -1
+	for i := range candidates {
+		c := &candidates[i]
+		if c.TMDBID <= 0 {
+			continue
+		}
+		score := 0
+		if target.Type != "" && target.Type != domain.MediaTypeUnknown && c.Type == target.Type {
+			score += 40
+		}
+		if targetYear != "" && strings.TrimSpace(c.Year) == targetYear {
+			score += 30
+		}
+		ct := strings.ToLower(strings.TrimSpace(c.Title))
+		co := strings.ToLower(strings.TrimSpace(c.OriginalTitle))
+		if (targetTitle != "" && (ct == targetTitle || co == targetTitle)) ||
+			(targetOrig != "" && (ct == targetOrig || co == targetOrig)) {
+			score += 20
+		}
+		if best == nil || score > bestScore {
+			best = c
+			bestScore = score
+		}
+	}
+	return best
+}
+
+// enrichSearchItemsTMDBID 为非 TMDB 主源返回但缺失 TMDBID 的展示条目在有界超时内补齐 TMDB 映射，
+// 确保豆瓣等主源的搜索结果同样具备可点击的一键订阅按钮与 TMDB 链接。
+func (rt *tgBotRuntime) enrichSearchItemsTMDBID(ctx context.Context, items []domain.MediaInfo) {
+	if rt.deps.Metadata == nil || len(items) == 0 {
+		return
+	}
+	needEnrich := false
+	for i := range items {
+		if items[i].TMDBID <= 0 && strings.TrimSpace(items[i].Title) != "" {
+			needEnrich = true
+			break
+		}
+	}
+	if !needEnrich {
+		return
+	}
+
+	enrichCtx, cancel := context.WithTimeout(metadata.WithSearchMode(ctx), tgTMDBEnrichTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i := range items {
+		if items[i].TMDBID > 0 || strings.TrimSpace(items[i].Title) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			it := items[idx]
+			if scraped, err := rt.deps.Metadata.Scrape(enrichCtx, metadata.ScrapeQuery{
+				Title:       it.Title,
+				Year:        it.Year,
+				MediaType:   it.Type,
+				DoubanID:    it.DoubanID,
+				IMDBID:      it.IMDBID,
+				SearchMode:  true,
+				Lightweight: true,
+			}); err == nil && scraped != nil && scraped.Media != nil && scraped.Media.TMDBID > 0 {
+				items[idx].TMDBID = scraped.Media.TMDBID
+				if (items[idx].Type == "" || items[idx].Type == domain.MediaTypeUnknown) &&
+					scraped.Media.Type != "" && scraped.Media.Type != domain.MediaTypeUnknown {
+					items[idx].Type = scraped.Media.Type
+				}
+				return
+			}
+			cands, err := rt.deps.Metadata.SearchBySource(enrichCtx, "themoviedb", it.Title, it.Type, 1)
+			if (err != nil || len(cands) == 0) && it.Type != domain.MediaTypeUnknown {
+				cands, err = rt.deps.Metadata.SearchBySource(enrichCtx, "themoviedb", it.Title, domain.MediaTypeUnknown, 1)
+			}
+			if err == nil && len(cands) > 0 {
+				if best := pickBestTMDBMatch(it, cands); best != nil {
+					items[idx].TMDBID = best.TMDBID
+					if (items[idx].Type == "" || items[idx].Type == domain.MediaTypeUnknown) &&
+						best.Type != "" && best.Type != domain.MediaTypeUnknown {
+						items[idx].Type = best.Type
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 func (rt *tgBotRuntime) handleSearchText(ctx context.Context, chatID, query string) error {
-	if rt.deps.Metadata == nil {
+	return rt.handleSearchTextWithOptions(ctx, chatID, query, tgSearchOptions{})
+}
+
+func (rt *tgBotRuntime) handleSearchTextWithOptions(ctx context.Context, chatID, query string, opts tgSearchOptions) error {
+	if rt.deps.Metadata == nil && rt.deps.MediaChain == nil {
 		return rt.reply(ctx, chatID, "🔍 影视搜索", "元数据搜索引擎未就绪，请先检查 TMDB / 豆瓣配置。", nil)
 	}
 	source := ""
 	if rt.deps.Config != nil {
 		source = strings.TrimSpace(rt.deps.Config.GetString(ctx, "RECOGNIZE_SOURCE", ""))
 	}
-	items, err := rt.deps.Metadata.SearchBySource(ctx, source, query, domain.MediaTypeUnknown, 1)
-	if (err != nil || len(items) == 0) && source != "" {
-		// 主源失败或无结果时自动回退默认探测顺序
-		items, err = rt.deps.Metadata.SearchBySource(ctx, "", query, domain.MediaTypeUnknown, 1)
+	searchCtx := metadata.WithSearchMode(ctx)
+	hints := rt.parseSearchQueryHints(ctx, query)
+	searchKw := hints.cleanTitle
+	if searchKw == "" {
+		searchKw = strings.TrimSpace(query)
 	}
-	if err != nil {
-		return rt.reply(ctx, chatID, "🔍 影视搜索失败", fmt.Sprintf("搜索「%s」失败：%s", query, err.Error()), nil)
+
+	displayQuery := strings.TrimSpace(query)
+	bestVersion := opts.bestVersion
+
+	items, err := rt.searchMediaOnce(searchCtx, source, searchKw, hints.hintType)
+	if len(items) == 0 && !strings.EqualFold(searchKw, displayQuery) {
+		fbItems, fbErr := rt.searchMediaOnce(searchCtx, source, displayQuery, domain.MediaTypeUnknown)
+		if len(fbItems) > 0 {
+			items, err = fbItems, nil
+		} else if err == nil && fbErr != nil {
+			err = fbErr
+		}
+	}
+	if len(items) == 0 && opts.rawFallback != "" && !strings.EqualFold(opts.rawFallback, displayQuery) {
+		fbItems, fbErr := rt.searchMediaOnce(searchCtx, source, opts.rawFallback, domain.MediaTypeUnknown)
+		if len(fbItems) > 0 {
+			items, err = fbItems, nil
+			displayQuery = opts.rawFallback
+			bestVersion = false
+			hints = rt.parseSearchQueryHints(ctx, opts.rawFallback)
+		} else if err == nil && fbErr != nil {
+			err = fbErr
+		}
+	}
+
+	if err != nil && len(items) == 0 {
+		return rt.reply(ctx, chatID, "🔍 影视搜索失败", fmt.Sprintf("搜索「%s」失败：%s", displayQuery, err.Error()), nil)
 	}
 	if len(items) == 0 {
-		return rt.reply(ctx, chatID, "🔍 未找到匹配影视", fmt.Sprintf("未搜索到与「%s」相关的电影或剧集，请尝试更精确的片名或年份。", query), nil)
+		return rt.reply(ctx, chatID, "🔍 未找到匹配影视", fmt.Sprintf("未搜索到与「%s」相关的电影或剧集，请尝试更精确的片名或年份。", displayQuery), nil)
 	}
+
+	// 偏好排序：优先保留命中用户显式类型与年份的条目，不丢弃其他候选
+	if hints.hintType != domain.MediaTypeUnknown && len(items) > 1 {
+		sort.SliceStable(items, func(i, j int) bool {
+			return items[i].Type == hints.hintType && items[j].Type != hints.hintType
+		})
+	}
+	if hints.hintYear != "" && len(items) > 1 {
+		sort.SliceStable(items, func(i, j int) bool {
+			iMatch := strings.TrimSpace(items[i].Year) == hints.hintYear
+			jMatch := strings.TrimSpace(items[j].Year) == hints.hintYear
+			return iMatch && !jMatch
+		})
+	}
+
 	limit := len(items)
 	if limit > 5 {
 		limit = 5
 	}
-	lines := []string{fmt.Sprintf("关键词「%s」匹配前 %d 条结果，点击下方按钮一键添加订阅：", query, limit), ""}
+	displayItems := make([]domain.MediaInfo, limit)
+	copy(displayItems, items[:limit])
+	rt.enrichSearchItemsTMDBID(ctx, displayItems)
+
+	cardTitle := "影视搜索结果"
+	leadLine := fmt.Sprintf("关键词「%s」匹配前 %d 条结果，点击下方按钮一键添加订阅：", displayQuery, limit)
+	richHeader := fmt.Sprintf("<p><b>影视搜索</b> · %s</p>\n<table bordered striped compact>\n", html.EscapeString(displayQuery))
+	if bestVersion {
+		cardTitle = "影视搜索结果（洗版订阅）"
+		leadLine = fmt.Sprintf("关键词「%s」匹配前 %d 条结果，点击下方按钮一键添加洗版订阅：", displayQuery, limit)
+		richHeader = fmt.Sprintf("<p><b>洗版订阅 · 影视搜索</b> · %s</p>\n<table bordered striped compact>\n", html.EscapeString(displayQuery))
+	}
+
+	lines := []string{leadLine, ""}
 	var rich strings.Builder
-	rich.WriteString(fmt.Sprintf("<p><b>影视搜索</b> · %s</p>\n<table bordered striped compact>\n", html.EscapeString(query)))
+	rich.WriteString(richHeader)
 
 	var addRow []domain.ActionButton
 	for i := 0; i < limit; i++ {
-		m := items[i]
+		m := displayItems[i]
 		typeTag := "电影"
 		typeCode := "m"
 		tmdbPath := "movie"
@@ -1710,6 +2063,10 @@ func (rt *tgBotRuntime) handleSearchText(ctx context.Context, chatID, query stri
 			typeCode = "t"
 			tmdbPath = "tv"
 			season = 1
+			if hints.hintSeason > 0 {
+				season = hints.hintSeason
+				typeTag = fmt.Sprintf("剧集 S%02d", season)
+			}
 		}
 		yearPart := ""
 		if strings.TrimSpace(m.Year) != "" {
@@ -1730,11 +2087,15 @@ func (rt *tgBotRuntime) handleSearchText(ctx context.Context, chatID, query stri
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s%s\n   %s%s%s", i+1, m.Title, yearPart, typeTag, votePart, idPart))
 		rich.WriteString(fmt.Sprintf("<tr><td><code>%d</code></td><td>%s</td><td><code>%s</code></td><td>%s</td></tr>\n",
-			i+1, titleHTML, typeTag, richVote))
+			i+1, titleHTML, html.EscapeString(typeTag), richVote))
 		if m.TMDBID > 0 {
+			cbData := fmt.Sprintf("tg_add:%s:%d:%d", typeCode, m.TMDBID, season)
+			if bestVersion {
+				cbData += ":1"
+			}
 			addRow = append(addRow, domain.ActionButton{
 				Text:         fmt.Sprintf("+ %d", i+1),
-				CallbackData: fmt.Sprintf("tg_add:%s:%d:%d", typeCode, m.TMDBID, season),
+				CallbackData: cbData,
 			})
 		}
 	}
@@ -1744,7 +2105,7 @@ func (rt *tgBotRuntime) handleSearchText(ctx context.Context, chatID, query stri
 		buttons = append(buttons, addRow)
 	}
 	return rt.replyView(ctx, chatID, tgBotView{
-		Title:    "影视搜索结果",
+		Title:    cardTitle,
 		Text:     strings.Join(lines, "\n"),
 		RichHTML: rich.String(),
 		Buttons:  buttons,
@@ -1768,6 +2129,7 @@ func (rt *tgBotRuntime) handleQuickSubscribeCallback(ctx context.Context, data s
 	}
 	tmdbID, err := strconv.Atoi(parts[2])
 	season, _ := strconv.Atoi(parts[3])
+	bestVersion := len(parts) >= 5 && strings.TrimSpace(parts[4]) == "1"
 	if err != nil || tmdbID <= 0 {
 		return &notify.CallbackResponse{ToastText: "无效的 TMDB ID"}, nil
 	}
@@ -1813,6 +2175,7 @@ func (rt *tgBotRuntime) handleQuickSubscribeCallback(ctx context.Context, data s
 		TMDBID:      tmdbID,
 		IMDBID:      imdbID,
 		Season:      season,
+		BestVersion: bestVersion,
 		Poster:      poster,
 		Backdrop:    backdrop,
 		Description: overview,
@@ -1830,21 +2193,31 @@ func (rt *tgBotRuntime) handleQuickSubscribeCallback(ctx context.Context, data s
 		seasonDesc = fmt.Sprintf(" S%02d", season)
 	}
 	cleanTitle := html.UnescapeString(title)
-	plain := fmt.Sprintf("片名：%s%s\n类型：%s · TMDB #%d\n订阅编号：#%d\n\n已加入订阅队列并触发首次搜索。", cleanTitle, seasonDesc, mtype, tmdbID, subID)
+	cardTitle := "订阅添加成功"
+	modePart := ""
+	typeCell := fmt.Sprintf("<code>%s</code> · <code>TMDB #%d</code>", html.EscapeString(string(mtype)), tmdbID)
+	toastText := fmt.Sprintf("已添加订阅：%s%s (#%d)", truncateRunes(title, 16), seasonDesc, subID)
+	if bestVersion {
+		cardTitle = "订阅添加成功（洗版）"
+		modePart = " · 洗版"
+		typeCell = fmt.Sprintf("<code>%s · 洗版</code> · <code>TMDB #%d</code>", html.EscapeString(string(mtype)), tmdbID)
+		toastText = fmt.Sprintf("已添加洗版订阅：%s%s (#%d)", truncateRunes(title, 14), seasonDesc, subID)
+	}
+	plain := fmt.Sprintf("片名：%s%s\n类型：%s%s · TMDB #%d\n订阅编号：#%d\n\n已加入订阅队列并触发首次搜索。", cleanTitle, seasonDesc, mtype, modePart, tmdbID, subID)
 	rich := buildSimpleRichCard(
-		"订阅添加成功",
+		cardTitle,
 		[][2]string{
 			{"片名", "<b>" + html.EscapeString(cleanTitle+seasonDesc) + "</b>"},
-			{"类型", fmt.Sprintf("<code>%s</code> · <code>TMDB #%d</code>", html.EscapeString(string(mtype)), tmdbID)},
+			{"类型", typeCell},
 			{"订阅编号", fmt.Sprintf("<code>#%d</code>", subID)},
 		},
 		[]string{"已加入订阅队列并触发首次搜索。"},
 		"",
 	)
 	return &notify.CallbackResponse{
-		ToastText:       fmt.Sprintf("已添加订阅：%s%s (#%d)", truncateRunes(title, 16), seasonDesc, subID),
+		ToastText:       toastText,
 		UpdateCard:      true,
-		UpdatedTitle:    "订阅添加成功",
+		UpdatedTitle:    cardTitle,
 		UpdatedText:     plain,
 		UpdatedRichHTML: rich,
 		Buttons: [][]domain.ActionButton{

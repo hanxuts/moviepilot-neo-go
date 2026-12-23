@@ -877,7 +877,9 @@ export function FilterRuleGroupCard({
       : '全局前置门禁'
     : profile.media_type
       ? `${profile.media_type}${profile.category ? ` · ${profile.category}` : ''}`
-      : '全部媒体'
+      : profile.category
+        ? `全部媒体 · ${profile.category}`
+        : '全部媒体'
   const tierChain = isPreFilter
     ? profile.description || '自动串联叠加 L1 硬门槛（防枪版 / 黑名单 / 动态范围红线）'
     : tiers

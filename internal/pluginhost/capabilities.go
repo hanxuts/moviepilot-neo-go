@@ -266,6 +266,22 @@ type MediaServerRefreshGateway interface {
 	Refresh(ctx context.Context, req pluginsdk.MediaServerRefreshRequest) (*pluginsdk.MediaServerRefreshResponse, error)
 }
 
+// MPAnnualBridgeScope 传递当前插件对 MoviePilot 年度统计各数据分块的实时授权状态。
+type MPAnnualBridgeScope struct {
+	AllowTransfer    bool
+	AllowSubscribe   bool
+	AllowSite        bool
+	AllowMediaServer bool
+}
+
+// AnnualStatsGateway 为 AnnualReport 等插件提供 MoviePilot / Emby / Plex 三源只读年度统计聚合能力（凭据与原始库连接永不出宿主）。
+type AnnualStatsGateway interface {
+	ListAnnualMediaServers(ctx context.Context) ([]pluginsdk.AnnualMediaServerOverview, error)
+	GetMPAnnualStats(ctx context.Context, query pluginsdk.MPAnnualStatsQuery, scope MPAnnualBridgeScope) (*pluginsdk.MPAnnualStatsResponse, error)
+	GetEmbyAnnualStats(ctx context.Context, query pluginsdk.EmbyAnnualStatsQuery) (*pluginsdk.EmbyAnnualStatsResponse, error)
+	GetPlexAnnualStats(ctx context.Context, query pluginsdk.PlexAnnualStatsQuery) (*pluginsdk.PlexAnnualStatsResponse, error)
+}
+
 // WorkflowReference 表示引用某个插件节点的工作流摘要（卸载前展示预警）。
 type WorkflowReference struct {
 	WorkflowID   int64  `json:"workflow_id"`
@@ -329,6 +345,24 @@ func shouldSkipNotifyDispatch(ctx context.Context) bool {
 	return v
 }
 
+type externalNoticeForwarderCtxKey struct{}
+
+func withExternalNoticeForwarder(ctx context.Context) context.Context {
+	return context.WithValue(ctx, externalNoticeForwarderCtxKey{}, true)
+}
+
+func hasExternalNoticeForwarder(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(externalNoticeForwarderCtxKey{}).(bool)
+	return v
+}
+
+type notificationStatsSender interface {
+	SendWithStats(ctx context.Context, msg domain.NotificationMessage) (string, int, error)
+}
+
 // SendMessage 转换并发信。
 func (a DomainNotifyAdapter) SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
 	if a.Sender == nil {
@@ -350,25 +384,51 @@ func (a DomainNotifyAdapter) SendMessage(ctx context.Context, req pluginsdk.Noti
 	if targetUser == "" {
 		targetUser = strings.TrimSpace(req.ChatID)
 	}
-	msgID, err := a.Sender.Send(ctx, domain.NotificationMessage{
+	nmsg := domain.NotificationMessage{
 		Channel:          req.Channel,
 		MType:            req.MType,
 		Title:            req.Title,
 		Text:             req.Text,
 		Image:            req.Image,
+		ImageData:        req.ImageData,
+		ImageName:        strings.TrimSpace(req.ImageName),
+		ForcePlain:       req.ForcePlain,
 		Link:             req.Link,
 		UserID:           targetUser,
 		Buttons:          buttons,
 		SkipDispatchHook: shouldSkipNotifyDispatch(ctx),
-	})
-	if err != nil {
-		return &pluginsdk.NotifySendResponse{Success: false, Message: err.Error()}, err
+	}
+	var (
+		msgID     string
+		delivered int
+		err       error
+	)
+	if statsSender, ok := a.Sender.(notificationStatsSender); ok {
+		msgID, delivered, err = statsSender.SendWithStats(ctx, nmsg)
+		if err != nil {
+			return &pluginsdk.NotifySendResponse{Success: false, Message: err.Error()}, err
+		}
+		if delivered == 0 && !hasExternalNoticeForwarder(ctx) {
+			return &pluginsdk.NotifySendResponse{
+				Success: false,
+				Source:  req.Source,
+				ChatID:  targetUser,
+				Message: "没有匹配的可发送通知渠道（目标渠道未启用或未勾选对应消息分类开关）",
+			}, nil
+		}
+	} else {
+		msgID, err = a.Sender.Send(ctx, nmsg)
+		if err != nil {
+			return &pluginsdk.NotifySendResponse{Success: false, Message: err.Error()}, err
+		}
+		delivered = 1
 	}
 	return &pluginsdk.NotifySendResponse{
 		Success:   true,
 		Source:    req.Source,
 		ChatID:    targetUser,
 		MessageID: msgID,
+		Delivered: delivered,
 	}, nil
 }
 
@@ -441,6 +501,7 @@ type Capabilities struct {
 	Library            LibraryGateway
 	NetFetch           NetFetchGateway
 	Sites              SiteGateway
+	AnnualStats        AnnualStatsGateway
 	WorkflowRefs       WorkflowRefFinder
 	Events             domain.EventPublisher
 	EventBus           domain.EventBus // 若为空且 Events 实现了 domain.EventBus，则自动复用

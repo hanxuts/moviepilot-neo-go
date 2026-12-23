@@ -207,7 +207,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          'z-[var(--z-popover)] rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] [box-shadow:var(--menu-shadow)] px-2.5 py-1 text-xs text-[var(--fg-primary)] mp-anim-tooltip-in',
+          'z-[var(--z-tooltip,120)] max-w-[320px] break-words rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] [box-shadow:var(--menu-shadow)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--fg-primary)] mp-anim-tooltip-in',
           className,
         )}
         {...props}

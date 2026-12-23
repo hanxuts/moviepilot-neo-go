@@ -73,6 +73,7 @@ import {
 } from '@/design-system'
 import { api, apiRequest } from '@/lib/api/client'
 import { stripHtmlToPlainText } from '@/lib/plainText'
+import { resolveRecognizeDialectBadge, resolveRecognizeModelBadge } from '@/lib/recognizeMetaDisplay'
 import type { FileItem, MediaItem, ParsedMetaInfo } from '@/lib/api/types'
 import { useUIStore } from '@/stores/uiStore'
 import { FileInfoDrawer } from './FileInfoDrawer'
@@ -146,6 +147,7 @@ interface QuickDirectoryEntry {
 }
 
 interface RecognizeResult {
+  ext_model_mode?: string
   meta_info?: ParsedMetaInfo
   media_info?: MediaItem
 }
@@ -3021,6 +3023,24 @@ function FilesPageInner({ querySearch }: { querySearch: string }) {
                       <span className="text-[var(--fg-secondary)] mp-privacy">
                         {recognizeData.meta_info.resource_team || recognizeData.meta_info.release_group || '—'}
                       </span>
+                    </div>
+                    <div className="col-span-2 pt-1.5 border-t border-[var(--mp-hairline)] flex items-center gap-1.5 flex-wrap">
+                      {(() => {
+                        const mb = resolveRecognizeModelBadge(recognizeData.meta_info, recognizeData.ext_model_mode)
+                        return mb ? (
+                          <span title={mb.tooltip}>
+                            <Badge tone={mb.tone}>{mb.label}</Badge>
+                          </span>
+                        ) : null
+                      })()}
+                      {(() => {
+                        const db = resolveRecognizeDialectBadge(recognizeData.meta_info.dialect)
+                        return db ? (
+                          <span title={db.tooltip}>
+                            <Badge tone="neutral">{db.label}</Badge>
+                          </span>
+                        ) : null
+                      })()}
                     </div>
                   </div>
                 )}

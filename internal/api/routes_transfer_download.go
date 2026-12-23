@@ -2667,6 +2667,8 @@ type manualTransferRequest struct {
 	EpisodeOffset         string                   `json:"episode_offset"`
 	EpisodeGroup          string                   `json:"episode_group"`
 	EpisodePart           string                   `json:"episode_part"`
+	CustomWords           string                   `json:"custom_words"`
+	Subtitle              string                   `json:"subtitle"`
 	MediaType             string                   `json:"type_name"`
 	TMDBID                int                      `json:"tmdbid"`
 	DoubanID              string                   `json:"doubanid"`
@@ -2952,6 +2954,14 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	reqSubtitle := strings.TrimSpace(req.Subtitle)
+	reqCustomWords := parseTemporaryCustomWords(req.CustomWords)
+	var subExtraCustomWords []string
+	if len(reqCustomWords) == 0 && req.SubscribeID > 0 && s.deps.SubscribeRepo != nil {
+		if subRec, serr := s.deps.SubscribeRepo.GetSubscribe(ctx, req.SubscribeID); serr == nil && subRec != nil {
+			subExtraCustomWords = parseTemporaryCustomWords(subRec.CustomWords)
+		}
+	}
 	resolveRelPath := func(runCtx context.Context, srcPath string, primarySnap *transferHistoryDestSnapshot) manualResolveResult {
 		isBlurayDir := chain.IsLocalBlurayDir(srcPath)
 		dirChain := extractDirChain(srcPath)
@@ -2960,12 +2970,28 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 		var media *domain.MediaInfo
 		var metaErr error
 
-		// 1. 优先通过 MediaChain 完整识别（L1 词法 + L2 TMDB 中文元数据 + 二级分类）；
-		//    若调用方显式指定了 tmdbid/doubanid/bangumiid，则精准刮削对应词条。
-		if explicitExternalID {
-			if s.deps.Recognizer != nil {
-				parsed, _ = s.deps.Recognizer.Parse(runCtx, baseName, "", dirChain, !isBlurayDir)
+		parseManual := func(pCtx context.Context) *domain.ParsedMedia {
+			if len(reqCustomWords) > 0 {
+				return s.parseWithTemporaryCustomWords(pCtx, baseName, reqSubtitle, dirChain, !isBlurayDir, reqCustomWords)
 			}
+			if len(subExtraCustomWords) > 0 && s.deps.Recognizer != nil {
+				if extFull, ok := s.deps.Recognizer.(domain.ExtraWordsFullRecognizer); ok {
+					p, _ := extFull.ParseWithExtraFull(pCtx, baseName, reqSubtitle, dirChain, !isBlurayDir, nil, subExtraCustomWords)
+					return p
+				}
+			}
+			if s.deps.Recognizer != nil {
+				p, _ := s.deps.Recognizer.Parse(pCtx, baseName, reqSubtitle, dirChain, !isBlurayDir)
+				return p
+			}
+			return nil
+		}
+
+		// 1. 优先通过 MediaChain 完整识别（L1 词法 + L2 TMDB 中文元数据 + 二级分类）；
+		//    若调用方显式指定了 tmdbid/doubanid/bangumiid，则精准刮削对应词条；
+		//    若携带 custom_words / subscribe_id 词表或 subtitle，确保与 /transfer/name 预览语义完全一致。
+		if explicitExternalID {
+			parsed = parseManual(runCtx)
 			if s.deps.Metadata != nil {
 				hintType := domain.NormalizeMediaType(req.MediaType)
 				if hintType == domain.MediaTypeUnknown && parsed != nil {
@@ -2995,12 +3021,19 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		} else if len(reqCustomWords) > 0 || len(subExtraCustomWords) > 0 {
+			parsed = parseManual(runCtx)
+			if s.deps.MediaChain != nil && parsed != nil {
+				qCtx, cancel := context.WithTimeout(runCtx, 20*time.Second)
+				media, metaErr = s.deps.MediaChain.RecognizeMedia(qCtx, parsed)
+				cancel()
+			}
 		} else if s.deps.MediaChain != nil {
 			qCtx, cancel := context.WithTimeout(runCtx, 20*time.Second)
-			parsed, media, metaErr = s.deps.MediaChain.Recognize(qCtx, baseName, "", dirChain, !isBlurayDir)
+			parsed, media, metaErr = s.deps.MediaChain.Recognize(qCtx, baseName, reqSubtitle, dirChain, !isBlurayDir)
 			cancel()
 		} else if s.deps.Recognizer != nil {
-			parsed, _ = s.deps.Recognizer.Parse(runCtx, baseName, "", dirChain, !isBlurayDir)
+			parsed, _ = s.deps.Recognizer.Parse(runCtx, baseName, reqSubtitle, dirChain, !isBlurayDir)
 		}
 
 		// 在合成兜底 MediaInfo 前检查是否真正命中有效外部元数据 ID
@@ -3080,7 +3113,7 @@ func (s *Server) handleManualTransfer(w http.ResponseWriter, r *http.Request) {
 				runCtx,
 				s.episodeRemapHooks(),
 				srcPath,
-				"",
+				reqSubtitle,
 				parsed,
 				media,
 				req.SubscribeID,
@@ -3966,7 +3999,9 @@ func applyFolderPrefixes(rendered string, mType domain.MediaType, category strin
 		}
 	}
 	if useCategoryFolder && strings.TrimSpace(category) != "" {
-		prefixes = append(prefixes, strings.TrimSpace(category))
+		if segs, ok := domain.SplitCategoryPath(category); ok {
+			prefixes = append(prefixes, segs...)
+		}
 	}
 	if len(prefixes) == 0 {
 		return rendered
@@ -4083,13 +4118,54 @@ func (s *Server) handleTransferNamePreview(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
-		isFile := !isDir && !isBlurayPreview && (metainfo.ExtractSafeMediaExt(parseTarget) != "" || strings.Contains(parseTarget, "/"))
-		dirChain := extractDirChain(parseTarget)
-		baseInput = parseTarget
-		if strings.Contains(parseTarget, "/") {
-			baseInput = filepath.Base(parseTarget)
+		// 严格区分真实文件路径与含多语斜杠（如 "[VCB-Studio] 中文 / Romaji / 日文 ..." 或 "22/7"）的种子标题，
+		// 防止 filepath.Base 误将多语标题斜杠当作目录分隔符而截丢行首字幕组与前段片名。
+		treatAsPath := rawPathQuery != "" || isBlurayPreview || metainfo.LooksLikeFilePath(parseTarget)
+		isFile := !isDir && !isBlurayPreview && (metainfo.ExtractSafeMediaExt(parseTarget) != "" || treatAsPath)
+		if rawIsFile := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("isfile"))); !isDir && !isBlurayPreview {
+			if rawIsFile == "true" || rawIsFile == "1" {
+				isFile = true
+			} else if rawIsFile == "false" || rawIsFile == "0" {
+				isFile = false
+			}
 		}
-		if tmdbID > 0 {
+		var dirChain []string
+		baseInput := parseTarget
+		if treatAsPath {
+			dirChain = extractDirChain(parseTarget)
+			normTarget := strings.ReplaceAll(parseTarget, `\`, "/")
+			if strings.Contains(normTarget, "/") {
+				baseInput = filepath.Base(normTarget)
+			}
+		}
+		customWords := parseTemporaryCustomWords(r.URL.Query().Get("custom_words"))
+		if len(customWords) > 0 {
+			parsed = s.parseWithTemporaryCustomWords(ctx, baseInput, subtitle, dirChain, isFile, customWords)
+			if tmdbID > 0 && s.deps.Metadata != nil {
+				hintType := domain.NormalizeMediaType(fileType)
+				if hintType == domain.MediaTypeUnknown && parsed != nil {
+					hintType = parsed.Type
+				}
+				qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				res, err := s.deps.Metadata.Scrape(qCtx, metadata.ScrapeQuery{
+					TMDBID:        tmdbID,
+					MediaType:     hintType,
+					EpisodeGroup:  episodeGroup,
+					RecognizeMode: true,
+				})
+				cancel()
+				if err == nil && res != nil && res.Media != nil {
+					media = res.Media
+					if media.Category == "" && s.deps.CategoryMatcher != nil {
+						media.Category = s.deps.CategoryMatcher.MatchMediaInfo(media)
+					}
+				}
+			} else if s.deps.MediaChain != nil && parsed != nil {
+				qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				media, _ = s.deps.MediaChain.RecognizeMedia(qCtx, parsed)
+				cancel()
+			}
+		} else if tmdbID > 0 {
 			if s.deps.Recognizer != nil {
 				parsed, _ = s.deps.Recognizer.Parse(ctx, baseInput, subtitle, dirChain, isFile)
 			}
@@ -4745,16 +4821,18 @@ func (s *Server) collectProtectedLibraryRoots(ctx context.Context, targetPaths .
 	catSeen := make(map[string]struct{}, 16)
 	var catDirs []string
 	addCat := func(name string) {
-		n := strings.TrimSpace(name)
-		if n == "" || strings.ContainsAny(n, `/\`) || n == "." || n == ".." {
+		prefixes, ok := domain.CategoryPathPrefixes(name)
+		if !ok {
 			return
 		}
-		key := strings.ToLower(n)
-		if _, dup := catSeen[key]; dup {
-			return
+		for _, p := range prefixes {
+			key := strings.ToLower(p)
+			if _, dup := catSeen[key]; dup {
+				continue
+			}
+			catSeen[key] = struct{}{}
+			catDirs = append(catDirs, p)
 		}
-		catSeen[key] = struct{}{}
-		catDirs = append(catDirs, n)
 	}
 	if s.deps.CategoryMatcher != nil {
 		cfg := s.deps.CategoryMatcher.Config()
@@ -4824,17 +4902,17 @@ func (s *Server) collectProtectedLibraryRoots(ctx context.Context, targetPaths .
 		}
 	}
 
-	// 为所有媒体库基础根追加一级类型目录与二级分类目录边界
+	// 为所有媒体库基础根追加一级类型目录与二级分类目录边界（含多级分类的各级中间目录与末级目录）
 	for _, root := range baseRoots {
 		for _, td := range typeDirs {
 			typePath := filepath.Join(root, td)
 			add(typePath)
 			for _, cd := range catDirs {
-				add(filepath.Join(typePath, cd))
+				add(filepath.Join(typePath, filepath.FromSlash(cd)))
 			}
 		}
 		for _, cd := range catDirs {
-			add(filepath.Join(root, cd))
+			add(filepath.Join(root, filepath.FromSlash(cd)))
 		}
 	}
 

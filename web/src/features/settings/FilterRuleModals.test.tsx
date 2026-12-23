@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@/design-system'
-import { FilterRuleGroupModal } from './FilterRuleModals'
+import { api } from '@/lib/api/client'
+import { CategoryYamlEditor } from './CategoryYamlEditor'
+import { FilterRuleGroupModal, buildFilterCategoryOptions } from './FilterRuleModals'
 import {
   L3_FEATURE_CATALOG,
   RESOLUTION_OPTIONS,
@@ -17,7 +20,12 @@ afterEach(() => {
   cleanup()
 })
 
-function renderRuleModal(initial: StructuredFilterProfile, onSave = vi.fn(), onOpenChange = vi.fn()) {
+function renderRuleModal(
+  initial: StructuredFilterProfile,
+  onSave = vi.fn(),
+  onOpenChange = vi.fn(),
+  categoryOptionsByType?: Partial<Record<'电影' | '电视剧', string[]>>,
+) {
   return {
     onSave,
     onOpenChange,
@@ -27,6 +35,7 @@ function renderRuleModal(initial: StructuredFilterProfile, onSave = vi.fn(), onO
           open
           isNew={false}
           initial={initial}
+          categoryOptionsByType={categoryOptionsByType}
           onOpenChange={onOpenChange}
           onSave={onSave}
         />
@@ -206,5 +215,182 @@ describe('FilterRuleGroupModal Batch 2 alignment (Issue #245)', () => {
     expect(saved.l1.blocked_sources).toEqual(['DVD', 'DVDRip', 'CAM'])
     expect(saved.l2_tiers[0].sources).toEqual(['ENCODE', 'HDDVD', 'TVRip', 'HDRip'])
     expect(saved.l2_tiers[0].video_codecs).toEqual(['VP9'])
+  })
+})
+
+describe('FilterRuleGroupModal dynamic nested slash categories (Issue #270 AC-3.2)', () => {
+  it('merges dynamic category.yaml options first, preserves selected custom categories, and deduplicates presets', () => {
+    const tvMerged = buildFilterCategoryOptions(
+      '电视剧',
+      { 电视剧: ['剧集/华语剧集', '动漫/日韩动漫', '国产剧'] },
+      ['剧集/欧美剧集', '剧集/华语剧集'],
+    )
+    expect(tvMerged.slice(0, 4)).toEqual(['剧集/华语剧集', '动漫/日韩动漫', '国产剧', '剧集/欧美剧集'])
+    expect(tvMerged.filter(c => c === '国产剧')).toHaveLength(1)
+
+    const allMerged = buildFilterCategoryOptions(
+      '',
+      { 电影: ['电影/华语电影'], 电视剧: ['剧集/华语剧集'] },
+      ['动漫/自定义番剧'],
+    )
+    expect(allMerged.slice(0, 3)).toEqual(['电影/华语电影', '剧集/华语剧集', '动漫/自定义番剧'])
+  })
+
+  it('renders dynamic nested categories for TV/Movie/All and toggles them without splitting on slash', () => {
+    const dynamicCats = {
+      电影: ['电影/华语电影', '电影/外语电影'],
+      电视剧: ['剧集/华语剧集', '剧集/欧美剧集', '动漫/日韩动漫'],
+    }
+    const tvProfile: StructuredFilterProfile = {
+      name: '新建剧集规则组',
+      enabled: true,
+      media_type: '电视剧',
+      category: '',
+      l1: {},
+      l2_tiers: [],
+      l3_weights: [],
+      upgrade_min_delta: 20,
+    }
+
+    const { onSave } = renderRuleModal(tvProfile, vi.fn(), vi.fn(), dynamicCats)
+    const cnDramaChip = screen.getByRole('button', { name: '剧集/华语剧集' })
+    const animeChip = screen.getByRole('button', { name: '动漫/日韩动漫' })
+    expect(cnDramaChip).toHaveAttribute('aria-pressed', 'false')
+    expect(animeChip).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(cnDramaChip)
+    fireEvent.click(animeChip)
+    expect(cnDramaChip).toHaveAttribute('aria-pressed', 'true')
+    expect(animeChip).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: /保存/ }))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    const saved = onSave.mock.calls[0][0] as StructuredFilterProfile
+    expect(saved.category).toBe('剧集/华语剧集,动漫/日韩动漫')
+
+    // 电影类型同样完整渲染并可勾选含 '/' 多级分类
+    cleanup()
+    const movieProfile: StructuredFilterProfile = {
+      name: '新建电影规则组',
+      enabled: true,
+      media_type: '电影',
+      category: '',
+      l1: {},
+      l2_tiers: [],
+      l3_weights: [],
+      upgrade_min_delta: 20,
+    }
+    const { onSave: onSaveMovie } = renderRuleModal(movieProfile, vi.fn(), vi.fn(), dynamicCats)
+    const cnMovieChip = screen.getByRole('button', { name: '电影/华语电影' })
+    expect(cnMovieChip).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(cnMovieChip)
+    expect(cnMovieChip).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /保存/ }))
+    expect((onSaveMovie.mock.calls[0][0] as StructuredFilterProfile).category).toBe('电影/华语电影')
+  })
+
+  it('rehydrates pre-saved nested slash categories, keeps them selected, and saves updated selection cleanly', () => {
+    const profile: StructuredFilterProfile = {
+      name: '预存多级分类规则组',
+      enabled: true,
+      media_type: '电视剧',
+      category: '剧集/华语剧集,剧集/欧美剧集',
+      l1: {},
+      l2_tiers: [],
+      l3_weights: [],
+      upgrade_min_delta: 20,
+    }
+
+    // 即使不传动态配置（或动态配置尚未包含旧预存项），已选多级分类芯片仍必须完整渲染并处于选中态
+    const { onSave } = renderRuleModal(profile, vi.fn(), vi.fn(), {
+      电视剧: ['剧集/华语剧集', '动漫/日韩动漫'],
+    })
+
+    const cnChip = screen.getByRole('button', { name: '剧集/华语剧集' })
+    const usChip = screen.getByRole('button', { name: '剧集/欧美剧集' })
+    const animeChip = screen.getByRole('button', { name: '动漫/日韩动漫' })
+
+    expect(cnChip).toHaveAttribute('aria-pressed', 'true')
+    expect(usChip).toHaveAttribute('aria-pressed', 'true')
+    expect(animeChip).toHaveAttribute('aria-pressed', 'false')
+    // 绝不可被 '/' 拆裂为独立「剧集」按钮
+    expect(screen.queryByRole('button', { name: '剧集' })).toBeNull()
+
+    // 取消勾选「剧集/欧美剧集」，勾选「动漫/日韩动漫」
+    fireEvent.click(usChip)
+    fireEvent.click(animeChip)
+    expect(cnChip).toHaveAttribute('aria-pressed', 'true')
+    expect(usChip).toHaveAttribute('aria-pressed', 'false')
+    expect(animeChip).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: /保存/ }))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    const saved = onSave.mock.calls[0][0] as StructuredFilterProfile
+    expect(saved.category).toBe('剧集/华语剧集,动漫/日韩动漫')
+  })
+
+  it('renders combined dynamic nested categories when media_type is empty (全部媒体)', () => {
+    const profile: StructuredFilterProfile = {
+      name: '跨媒体多级分类规则组',
+      enabled: true,
+      media_type: '',
+      category: '电影/华语电影,剧集/华语剧集',
+      l1: {},
+      l2_tiers: [],
+      l3_weights: [],
+      upgrade_min_delta: 20,
+    }
+    const { onSave } = renderRuleModal(profile, vi.fn(), vi.fn(), {
+      电影: ['电影/华语电影'],
+      电视剧: ['剧集/华语剧集'],
+    })
+
+    const movieChip = screen.getByRole('button', { name: '电影/华语电影' })
+    const tvChip = screen.getByRole('button', { name: '剧集/华语剧集' })
+    expect(movieChip).toHaveAttribute('aria-pressed', 'true')
+    expect(tvChip).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(movieChip)
+    fireEvent.click(screen.getByRole('button', { name: /保存/ }))
+    expect((onSave.mock.calls[0][0] as StructuredFilterProfile).category).toBe('剧集/华语剧集')
+  })
+
+  it('invalidates media category config query cache immediately after CategoryYamlEditor saves', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { content: 'tv:\n  剧集/华语剧集:\n    origin_country: CN\n' },
+    } as never)
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({
+      success: true,
+      message: 'ok',
+    } as never)
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CategoryYamlEditor />
+        </QueryClientProvider>,
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText('剧集/华语剧集')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: /保存分类/ }))
+
+      await waitFor(() => {
+        expect(putSpy).toHaveBeenCalledWith('media/category/config/raw', expect.any(Object))
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['media', 'category', 'config'] })
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['media', 'category', 'raw'] })
+      })
+    } finally {
+      getSpy.mockRestore()
+      putSpy.mockRestore()
+      invalidateSpy.mockRestore()
+      queryClient.clear()
+    }
   })
 })

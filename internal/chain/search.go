@@ -17,6 +17,7 @@ type SearchChainParams struct {
 	MediaType          domain.MediaType
 	Season             *int
 	Episode            *int
+	RequireEpisodes    []int
 	Category           string
 	SiteIDs            []int64
 	FilterProfileName  string
@@ -30,6 +31,7 @@ type SearchChainParams struct {
 	SearchIMDBID       bool
 	BypassCache        bool
 	SubscribeID        int64
+	ExtraCustomWords   []string
 	EpisodeGroup       string
 	EpisodeRemapScene  string
 	EpisodeRemapHook   domain.EpisodeRemapHookInvoker
@@ -145,10 +147,12 @@ func (c *SearchChain) SearchStream(ctx context.Context, params SearchChainParams
 		BypassCache:          params.BypassCache,
 		RequireSeason:        params.Season,
 		RequireEpisode:       params.Episode,
+		RequireEpisodes:      params.RequireEpisodes,
 		ExpectedTMDBID:       expectedTMDB,
 		ExpectedIMDBID:       expectedIMDB,
 		ExpectedMedia:        params.Media,
 		SubscribeID:          params.SubscribeID,
+		ExtraCustomWords:     params.ExtraCustomWords,
 		EpisodeGroup:         epGroup,
 		EpisodeRemapScene:    params.EpisodeRemapScene,
 		Recognizer:           c.recognizer,

@@ -63,7 +63,11 @@ describe('AppShell 全局外框整改验证', () => {
       sidebarCollapsed: false,
       privacyMode: false,
       mobileMoreOpen: false,
-      pinnedShortcutTools: DEFAULT_PINNED_SHORTCUT_TOOLS,
+      pinnedShortcutTools: [...DEFAULT_PINNED_SHORTCUT_TOOLS],
+      enabledPluginNavKeys: [],
+      hiddenSidebarItemIds: [],
+      sidebarGroupOrder: [],
+      sidebarItemOrder: {},
       customizerOpen: false,
     })
     useAuthStore.setState({
@@ -78,7 +82,7 @@ describe('AppShell 全局外框整改验证', () => {
     useAuthStore.setState({ token: null, user: null })
   })
 
-  it('从宿主加载插件导航，折叠与手机更多入口链接一致', async () => {
+  it('插件侧栏默认不注册，通过右上角头像「侧边栏编辑」开启后同步主侧栏/折叠态/水平导航与手机更多，且支持排序、显隐与恢复默认', async () => {
     const get = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'plugin/nav') return [
         { plugin_id: 'Anime', nav_key: 'main', title: '番剧分季', section: 'organize', icon: 'list-video', order: 82 },
@@ -87,16 +91,73 @@ describe('AppShell 全局外框整改验证', () => {
       return []
     })
     const { container } = renderAppShell()
+    await waitFor(() => expect(get).toHaveBeenCalledWith('plugin/nav'))
+
+    // 1. 插件声明了 sidebar_nav，但默认不注册到主侧栏、折叠态与移动端「更多」抽屉
+    expect(container.querySelector('aside a[href="/plugins/Anime"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更多' }))
+    const drawerBefore = await screen.findByRole('dialog', { name: '全部功能' })
+    expect(drawerBefore.querySelector('a[href="/plugins/Anime"]')).toBeNull()
+    fireEvent.keyDown(drawerBefore, { key: 'Escape' })
+
+    // 2. 右上角头像菜单 → 「侧边栏编辑」
+    fireEvent.keyDown(screen.getByRole('button', { name: '用户菜单' }), { key: 'Enter' })
+    const editorMenuItem = await screen.findByRole('menuitem', { name: /侧边栏编辑/ })
+    fireEvent.click(editorMenuItem)
+
+    const editorDialog = await screen.findByRole('dialog', { name: /侧边栏编辑/ })
+    const pluginSwitch = screen.getByRole('switch', { name: '启用插件侧栏 番剧分季' })
+    expect(pluginSwitch).toHaveAttribute('aria-checked', 'false')
+
+    // 3. 手动开启插件开关，立即出现在主侧栏
+    fireEvent.click(pluginSwitch)
+    expect(pluginSwitch).toHaveAttribute('aria-checked', 'true')
     await waitFor(() => {
       expect(container.querySelector('aside a[href="/plugins/Anime"]')).toHaveTextContent('番剧分季')
     })
-    expect(get).toHaveBeenCalledWith('plugin/nav')
+
+    // 4. 分组上移排序（「整理」上移到「订阅」之前）+ 组内项上移（「番剧分季」上移一位）+ 内置项隐藏（「探索」）
+    fireEvent.click(screen.getByRole('button', { name: '上移分组 整理' }))
+    fireEvent.click(screen.getByRole('button', { name: '上移 番剧分季' }))
+    fireEvent.click(screen.getByRole('switch', { name: '隐藏 探索' }))
+
+    expect(container.querySelector('aside a[href="/discover"]')).toBeNull()
+    const sidebarLinks = Array.from(container.querySelectorAll('aside nav a')).map(el => el.getAttribute('href'))
+    expect(sidebarLinks.indexOf('/downloads')).toBeLessThan(sidebarLinks.indexOf('/subscribe/movie'))
+    expect(sidebarLinks.indexOf('/plugins/Anime')).toBeLessThan(sidebarLinks.indexOf('/files'))
+
+    // 关闭弹窗后校验折叠态、水平导航与移动端「更多」均与开启态保持一致
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /侧边栏编辑/ })).toBeNull())
+
     fireEvent.click(screen.getByRole('button', { name: '折叠侧边栏' }))
     expect(container.querySelector('aside a[href="/plugins/Anime"]')).toHaveAttribute('aria-label', '番剧分季')
+
     fireEvent.click(screen.getByRole('button', { name: '更多' }))
-    const drawer = await screen.findByRole('dialog', { name: '全部功能' })
-    expect(drawer.querySelector('a[href="/plugins/Anime"]')).toHaveTextContent('番剧分季')
-    expect(drawer).toHaveTextContent('整理 · 插件')
+    const drawerAfter = await screen.findByRole('dialog', { name: '全部功能' })
+    expect(drawerAfter.querySelector('a[href="/plugins/Anime"]')).toHaveTextContent('番剧分季')
+    expect(drawerAfter).toHaveTextContent('整理 · 插件')
+    fireEvent.keyDown(drawerAfter, { key: 'Escape' })
+
+    // 水平导航同样仅展示已开启插件
+    act(() => {
+      useUIStore.getState().setNavLayout('horizontal')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '整理' }))
+    expect(await screen.findByRole('menuitem', { name: '番剧分季' })).toBeInTheDocument()
+
+    // 5. 切回垂直布局并打开「侧边栏编辑」点击「恢复默认」，插件重新撤下且隐藏的「探索」恢复
+    act(() => {
+      useUIStore.getState().setNavLayout('vertical')
+    })
+    fireEvent.keyDown(screen.getByRole('button', { name: '用户菜单' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /侧边栏编辑/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '恢复默认' }))
+    await waitFor(() => {
+      expect(container.querySelector('aside a[href="/plugins/Anime"]')).toBeNull()
+      expect(container.querySelector('aside a[href="/discover"]')).toHaveTextContent('探索')
+    })
+    void editorDialog
   })
 
   it('导航接口返回 null 时保留原有主导航', async () => {
@@ -111,7 +172,7 @@ describe('AppShell 全局外框整改验证', () => {
     expect(container.querySelector('aside a[href="/plugins"]')).toHaveTextContent('插件')
   })
 
-  it('水平导航沿用同一份插件分组', async () => {
+  it('水平导航默认不注入未开启的插件条目', async () => {
     useUIStore.setState({ navLayout: 'horizontal' })
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'plugin/nav') return [
@@ -123,10 +184,11 @@ describe('AppShell 全局外框整改验证', () => {
     renderAppShell()
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('plugin/nav'))
     fireEvent.click(screen.getByRole('button', { name: '整理' }))
-    expect(await screen.findByRole('menuitem', { name: '番剧分季' })).toBeInTheDocument()
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '番剧分季' })).toBeNull()
   })
 
-  it('桌面顶栏右侧收敛为 5 个入口（工具/日志/隐私/通知/头像），移除外露快捷图标，工具下拉与 ⌘K 直达全部工具', async () => {
+  it('桌面顶栏默认固定 3 个快捷工具按钮并点击直达弹窗，工具下拉图钉支持自由增删固定与恢复默认，⌘K 直达全部工具', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'system/logging/scopes') {
         return { scopes: [{ id: 'all', label: '全部', error_count_1h: 3 }] }
@@ -136,15 +198,24 @@ describe('AppShell 全局外框整改验证', () => {
 
     renderAppShell()
 
-    // 顶栏不再平铺外露 3 个快捷工具按钮，仅保留 5 个清晰入口：工具 / 日志 / 隐私 / 通知 / 头像
-    expect(screen.queryByRole('button', { name: '打开名称识别' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '打开自定义词表' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '打开规则测试' })).toBeNull()
+    // 1. 默认外显 3 个固定快捷工具按钮：名称识别 / 自定义词表 / 规则测试
+    const recognizeBtn = screen.getByRole('button', { name: '打开名称识别' })
+    expect(recognizeBtn).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开自定义词表' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开规则测试' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '打开网络测试' })).toBeNull()
     expect(screen.getByRole('button', { name: '工具菜单' })).toHaveTextContent('工具')
     expect(screen.getByRole('button', { name: '打开实时日志弹窗' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /隐私模式/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '打开通知中心' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '用户菜单' })).toBeInTheDocument()
+
+    // 点击外显固定按钮直达对应弹窗（无需先点开下拉）
+    fireEvent.click(recognizeBtn)
+    const recognizeDialog = await screen.findByRole('dialog')
+    expect(recognizeDialog).toHaveTextContent('名称识别')
+    fireEvent.keyDown(recognizeDialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     // 日志告警红点使用高对比度实底 token
     const logBtn = screen.getByRole('button', { name: '打开实时日志弹窗' })
@@ -156,16 +227,35 @@ describe('AppShell 全局外框整改验证', () => {
     })
     expect(errBadge.className).toContain('bg-[var(--status-err-solid)]')
 
-    // 展开「工具」下拉：直接提供全部快捷工具（含名称识别 / 自定义词表 / 规则测试）
+    // 2. 展开「工具」下拉：点击右侧图钉可新增固定（网络测试）或取消固定（名称识别），且不关闭菜单
     fireEvent.click(screen.getByRole('button', { name: '工具菜单' }))
     expect(await screen.findByText('名称识别')).toBeInTheDocument()
     expect(screen.getByText('自定义词表')).toBeInTheDocument()
     expect(screen.getByText('规则测试')).toBeInTheDocument()
     expect(screen.getByText('粘贴文件名，查看识别结果与重命名预览')).toBeInTheDocument()
     expect(screen.getByText('管理识别词、制作组与整理屏蔽词')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '恢复默认' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '固定网络测试到顶栏' }))
+    expect(screen.getByRole('button', { name: '打开网络测试' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消固定网络测试' })).toHaveAttribute('aria-pressed', 'true')
+    // 下拉菜单保持打开
+    expect(screen.getByText('点右侧图钉可固定到顶栏 · ⌘K 搜索也可直达')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '取消固定名称识别' }))
+    expect(screen.queryByRole('button', { name: '打开名称识别' })).toBeNull()
+
+    // 3. 点击「恢复默认」还原默认 3 项
+    const resetBtn = screen.getByRole('button', { name: '恢复默认' })
+    fireEvent.click(resetBtn)
+    expect(screen.getByRole('button', { name: '打开名称识别' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开自定义词表' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开规则测试' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '打开网络测试' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '恢复默认' })).toBeNull()
     fireEvent.keyDown(document.activeElement || window, { key: 'Escape' })
 
-    // ⌘K 搜索框输入「识别」可直接匹配并触发快捷工具
+    // 4. ⌘K 搜索框输入「识别」可直接匹配并触发快捷工具
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     const searchInput = screen.getByLabelText('搜索媒体或资源')
     fireEvent.change(searchInput, { target: { value: '识别' } })
@@ -209,6 +299,9 @@ describe('AppShell 全局外框整改验证', () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === 'download/') {
         return [{ hash: 'h-active-1', state: 'downloading' }]
+      }
+      if (path === 'transfer/queue') {
+        return []
       }
       if (path === 'system/logging/scopes') return { scopes: [] }
       return []
@@ -336,7 +429,7 @@ describe('AppShell 全局外框整改验证', () => {
     expect((rootRoute?.element as React.ReactElement<{ requireAuth?: boolean }>)?.props?.requireAuth).toBe(true)
   })
 
-  it('无障碍、键盘导航与对比度修复：Skip Link、主导航标签、搜索键盘切换零嵌套按钮、水平导航 Escape 关闭', async () => {
+  it('无障碍、键盘导航与对比度修复：Skip Link、主导航标签、搜索键盘切换零嵌套按钮与水平导航 Escape 关闭', async () => {
     vi.spyOn(api, 'get').mockResolvedValue([] as any)
     const { container } = renderAppShell('/')
 
@@ -419,9 +512,40 @@ describe('AppShell 全局外框整改验证', () => {
 
     const requestedPaths = getSpy.mock.calls.map(([path]) => String(path))
     expect(requestedPaths).not.toContain('system/logging/scopes')
+    expect(requestedPaths).not.toContain('transfer/queue')
     expect(requestedPaths).not.toContain('download/')
     expect(requestedPaths).not.toContain('system/setup-wizard')
-    expect(requestedPaths).not.toContain('plugin/nav')
+    expect(requestedPaths).toContain('plugin/nav')
+  })
+
+  it('普通成员侧边栏在「发现」分组自动展示已授权 user 级插件（如年度报告）', async () => {
+    useAuthStore.setState({
+      token: 'normal-token-annual',
+      user: { id: 8, name: 'family', nickname: '家人', is_superuser: false },
+      hydrated: true,
+    })
+    vi.spyOn(api, 'get').mockImplementation((async (path: string) => {
+      if (path === 'plugin/nav') {
+        return [
+          {
+            plugin_id: 'AnnualReport',
+            nav_key: 'main',
+            title: '年度报告',
+            icon: 'sparkles',
+            section: 'discover',
+            order: 25,
+          },
+        ]
+      }
+      return []
+    }) as any)
+
+    renderAppShell('/recommend')
+    await waitFor(() => {
+      const links = screen.getAllByRole('link', { name: '年度报告' })
+      expect(links.length).toBeGreaterThan(0)
+      expect(links[0]).toHaveAttribute('href', '/plugins/AnnualReport')
+    })
   })
 
   it('普通成员登录时隐藏全部管理员专属页面（含仪表板与搜索结果）、空分组与顶栏工具/日志入口，直接访问自动跳至推荐页', async () => {

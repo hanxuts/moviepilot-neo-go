@@ -2,7 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { ToastViewport, TooltipProvider } from '@/design-system'
+import { GlobalTooltipHost, ToastViewport, TooltipProvider } from '@/design-system'
 import { initHostPluginSDK } from '@/plugin-runtime/hostBridge'
 import { queryClient } from '@/app/queryClient'
 import { AppErrorBoundary } from '@/app/RouteErrorBoundary'
@@ -40,6 +40,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <TooltipProvider delayDuration={250}>
           <RouterProvider router={router} />
           <ToastViewport />
+          <GlobalTooltipHost />
         </TooltipProvider>
       </QueryClientProvider>
     </AppErrorBoundary>

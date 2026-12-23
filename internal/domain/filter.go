@@ -94,14 +94,14 @@ type StructuredFilterProfile struct {
 	UpgradeMinDelta int             `json:"upgrade_min_delta"`
 }
 
-// SplitProfileCategories 将规则组中逗号/竖线/分号分隔的多二级分类解析为去重切片。
+// SplitProfileCategories 将规则组中逗号/竖线/分号分隔的多二级分类解析为去重切片（保留分类名内的 '/'，如「电影/华语电影」）。
 func SplitProfileCategories(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == '，' || r == '|' || r == '｜' || r == ';' || r == '；' || r == '/'
+		return r == ',' || r == '，' || r == '|' || r == '｜' || r == ';' || r == '；'
 	})
 	out := make([]string, 0, len(parts))
 	seen := make(map[string]struct{}, len(parts))

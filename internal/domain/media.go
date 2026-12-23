@@ -210,7 +210,11 @@ type ParsedMedia struct {
 	OverallConfidence float64         `json:"overall_confidence,omitempty"`
 	Confidence        float64         `json:"confidence,omitempty"`
 	AmbiguityFlags    []AmbiguityFlag `json:"ambiguity_flags,omitempty"`
-	SourceEngine      string          `json:"source_engine,omitempty"` // neolex_v2 | tslm_v1 | tslm_v2 | hybrid
+	SourceEngine      string          `json:"source_engine,omitempty"`      // neolex_v2 | tslm_v1 | tslm_v2 | hybrid
+	ExtModelUsed      bool            `json:"ext_model_used,omitempty"`     // 本次识别是否实际调用了外置 TSLM 模型（含复核一致未改写场景）
+	ExtModelApplied   bool            `json:"ext_model_applied,omitempty"`  // 外置 TSLM 模型是否实际补充或修正了识别字段
+	ExtModelProtocol  string          `json:"ext_model_protocol,omitempty"` // tslm_v1 | tslm_v2
+	ExtModelHash      string          `json:"ext_model_hash,omitempty"`     // 外置模型权重标识
 }
 
 // EffectiveEpisodeCount 计算用于单集等效体积（GB/集）的有效集数（至少返回 1）。

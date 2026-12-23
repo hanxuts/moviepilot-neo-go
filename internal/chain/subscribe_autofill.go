@@ -70,7 +70,7 @@ func (r SubscribeCategoryRule) EffectiveCategories() []string {
 	}
 	if len(out) == 0 && strings.TrimSpace(r.Category) != "" {
 		for _, part := range strings.FieldsFunc(r.Category, func(ch rune) bool {
-			return ch == ',' || ch == '，' || ch == '/' || ch == '、'
+			return ch == ',' || ch == '，' || ch == '、' || ch == ';' || ch == '；' || ch == '|' || ch == '｜'
 		}) {
 			add(part)
 		}

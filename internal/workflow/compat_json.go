@@ -635,6 +635,10 @@ func decodeCompatParsedMedia(raw json.RawMessage) (*domain.ParsedMedia, error) {
 	p.OverallConfidence, _ = decodeFlexFloat(obj["overall_confidence"])
 	p.Confidence, _ = decodeFlexFloat(obj["confidence"])
 	p.SourceEngine = decodeFlexString(obj["source_engine"])
+	p.ExtModelUsed, _ = decodeFlexBool(obj["ext_model_used"])
+	p.ExtModelApplied, _ = decodeFlexBool(obj["ext_model_applied"])
+	p.ExtModelProtocol = decodeFlexString(obj["ext_model_protocol"])
+	p.ExtModelHash = decodeFlexString(obj["ext_model_hash"])
 	return p, nil
 }
 

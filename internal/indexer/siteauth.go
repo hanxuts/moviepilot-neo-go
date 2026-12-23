@@ -332,6 +332,7 @@ func (m *SiteAuthManager) Bootstrap(ctx context.Context) SiteAuthStatus {
 		m.mu.Unlock()
 	}
 
+	status := m.Status()
 	if needAsyncReverify {
 		m.bgWG.Add(1)
 		go func() {
@@ -341,7 +342,7 @@ func (m *SiteAuthManager) Bootstrap(ctx context.Context) SiteAuthStatus {
 			_, _ = m.ReverifyWithOptions(reverifyCtx, ReverifyOptions{Force: false})
 		}()
 	}
-	return m.Status()
+	return status
 }
 
 // WaitBackground 等待启动期后台异步复验协程结束（用于测试与优雅停机）。

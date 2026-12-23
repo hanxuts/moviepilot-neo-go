@@ -645,6 +645,8 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		Downloader:     dlMgr,
 		MediaServer:    msMgr,
 		Metadata:       metaAgg,
+		Recognizer:     recognizer,
+		MediaChain:     mediaChain,
 		SubscribeRepo:  subRepo,
 		SubscribeChain: subChain,
 		SiteChain:      siteChain,
@@ -763,6 +765,10 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 			applyBuiltinIntervalOverrideHot(c, cfgMgr, database, sched, scheduler.JobSubscribeSearch, "SUBSCRIBE_SEARCH_INTERVAL", "subscribe_search_schedule", "subscribe_search_interval", time.Hour)
 		case "SiteNetwork", "SITE_MESSAGE_INTERVAL", "Env:SITE_MESSAGE_INTERVAL":
 			applySiteNetworkConfig(c, database, cfgMgr, siteSentinel, sched)
+		case "ExtModelConfig":
+			if extClient != nil {
+				extClient.UpdateConfig(api.LoadExtModelConfig(c, database))
+			}
 		}
 	})
 
@@ -806,6 +812,7 @@ func BuildApp(ctx context.Context, opts AppOptions) (*App, error) {
 		notifier,
 		filterEngine,
 		lexEngine,
+		extClient,
 		tmdbCli,
 		tvdbCli,
 		transferChain,
@@ -3427,6 +3434,8 @@ func bindNotificationEvents(bus *eventbus.Bus, database *db.DB, notifier *notify
 				"vote_average":   voteArg,
 				"overview":       batch.Overview,
 				"resource_term":  resTerm,
+				"webSource":      batch.WebSource,
+				"variant":        batch.Variant,
 				"releaseGroup":   releaseGroup,
 				"resource_team":  releaseGroup,
 				"release_group":  releaseGroup,
@@ -3693,6 +3702,7 @@ func bindConfigHotReload(
 	notifier *notify.Dispatcher,
 	filterEngine *filter.Engine,
 	lexEngine *metainfo.Engine,
+	extClient *extmodel.Client,
 	tmdbCli *metadata.TMDBClient,
 	tvdbCli *metadata.TVDBClient,
 	transferChain *chain.TransferChain,
@@ -3756,6 +3766,10 @@ func bindConfigHotReload(
 				}
 			case "CustomIdentifiers", "CustomReleaseGroups", "ContentVariantRules", "EpisodeFormatRules", "WordsSyncSources", "Customization", "CustomizationMarkers":
 				reloadLex = true
+			case "ExtModelConfig":
+				if extClient != nil && database != nil {
+					extClient.UpdateConfig(api.LoadExtModelConfig(ctx, database))
+				}
 			case "TMDB_API_KEY", "Env:TMDB_API_KEY", "TMDB_API_DOMAIN", "Env:TMDB_API_DOMAIN", "TMDB_IMAGE_DOMAIN", "Env:TMDB_IMAGE_DOMAIN", "TVDB_V4_API_KEY", "Env:TVDB_V4_API_KEY":
 				reloadMetadata = true
 			case "Directories":
@@ -4292,9 +4306,10 @@ func (g *workflowSearchGateway) SearchByTitle(ctx context.Context, title string,
 	}
 	targetSites := g.resolveSites(ctx, sites)
 	items, err := g.searchChain.SearchStream(ctx, chain.SearchChainParams{
-		Keywords:      []string{strings.TrimSpace(title)},
-		SiteIDs:       targetSites,
-		DisableFilter: true,
+		Keywords:        []string{strings.TrimSpace(title)},
+		SiteIDs:         targetSites,
+		MaxPagesPerSite: 1, // 定时工作流按周期增量巡检，仅抓最新第 1 页避免循环翻多页打爆站点触发 429
+		DisableFilter:   true,
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -4309,11 +4324,12 @@ func (g *workflowSearchGateway) SearchByMedia(ctx context.Context, media domain.
 	targetSites := g.resolveSites(ctx, sites)
 	m := media
 	items, err := g.searchChain.SearchStream(ctx, chain.SearchChainParams{
-		Media:         &m,
-		MediaType:     m.Type,
-		Season:        m.Season,
-		SiteIDs:       targetSites,
-		DisableFilter: true,
+		Media:           &m,
+		MediaType:       m.Type,
+		Season:          m.Season,
+		SiteIDs:         targetSites,
+		MaxPagesPerSite: 1, // 工作流媒体检索仅查第 1 页防高频多页翻刷
+		DisableFilter:   true,
 	}, nil)
 	if err != nil {
 		return nil, err
