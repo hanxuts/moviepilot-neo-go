@@ -1,0 +1,110 @@
+name: Prune Container Package Versions
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅列出将删除的版本，不实际删除'
+        required: true
+        default: true
+        type: boolean
+      keep_tags:
+        description: '保留的镜像标签（逗号分隔）'
+        required: true
+        default: 'latest,beta'
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: prune-packages-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Prune GHCR package versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: moviepilot-neo-go
+          KEEP_TAGS: ${{ inputs.keep_tags }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          repo="$OWNER/$PACKAGE"
+          echo "Keep tags: $KEEP_TAGS"
+
+          versions="$(mktemp)"
+          page=1
+          while true; do
+            batch="$(gh api "/users/$OWNER/packages/container/$PACKAGE/versions?per_page=100&page=$page")"
+            count="$(jq 'length' <<<"$batch")"
+            [ "$count" -gt 0 ] || break
+            jq -c '.[]' <<<"$batch" >> "$versions"
+            [ "$count" -eq 100 ] || break
+            page=$((page + 1))
+          done
+          total="$(wc -l < "$versions")"
+          echo "Found $total package versions"
+
+          keep_digests="$(mktemp)"
+          registry_token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull&service=ghcr.io" | jq -r .token)"
+          IFS=',' read -ra raw_tags <<< "$KEEP_TAGS"
+          for raw_tag in "${raw_tags[@]}"; do
+            tag="$(printf '%s' "$raw_tag" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -n "$tag" ] || continue
+            manifest="$(curl -fsS \
+              -H "Authorization: Bearer $registry_token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/$repo/manifests/$tag")"
+            jq -r '.manifests[]?.digest // empty' <<<"$manifest" >> "$keep_digests"
+          done
+          sort -u -o "$keep_digests" "$keep_digests"
+          echo "Kept child manifest digests:"
+          cat "$keep_digests"
+
+          to_delete="$(mktemp)"
+          jq -r --arg keep_tags "$KEEP_TAGS" --rawfile keep_digests "$keep_digests" '
+            ($keep_tags | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $keep
+            | ($keep_digests | split("\n") | map(select(length > 0))) as $digests
+            | select(
+                (((.metadata.container.tags // []) | any(. as $t | ($keep | index($t)) != null)) | not)
+                and ((.name // "") as $n | ($digests | index($n)) == null)
+              )
+            | [.id, (.name // ""), ((.metadata.container.tags // []) | join(","))] | @tsv
+          ' "$versions" > "$to_delete"
+          delete_count="$(wc -l < "$to_delete")"
+          echo "Versions to delete: $delete_count"
+          if [ "$delete_count" -eq 0 ]; then
+            echo "Nothing to delete."
+            exit 0
+          fi
+
+          echo "--- tagged versions to delete ---"
+          awk -F '\t' '$3 != ""' "$to_delete" || true
+          echo "--- untagged versions to delete ---"
+          awk -F '\t' '$3 == ""' "$to_delete" || true
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run enabled; no versions deleted."
+            exit 0
+          fi
+
+          failed=0
+          while IFS=$'\t' read -r id name tags; do
+            [ -n "$id" ] || continue
+            if out="$(gh api -X DELETE "/users/$OWNER/packages/container/$PACKAGE/versions/$id" 2>&1)"; then
+              echo "Deleted version $id ($name ${tags:+[$tags]})"
+            elif grep -q 'HTTP 404' <<<"$out"; then
+              echo "Already deleted version $id ($name)"
+            else
+              echo "::error::Failed to delete version $id ($name): $out"
+              failed=1
+            fi
+          done < <(sort -t $'\t' -k3,3r "$to_delete")
+          exit "$failed"
