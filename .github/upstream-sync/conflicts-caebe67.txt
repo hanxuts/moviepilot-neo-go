@@ -1,0 +1,17 @@
+.github/workflows/check-telegram.yml
+internal/api/routes_transfer_download.go
+internal/chain/search.go
+internal/cloud115/client.go
+internal/cloud115/http_transport.go
+internal/cloud115/multi_playback_test.go
+internal/cloud115/types.go
+internal/cloud115/upload.go
+internal/domain/ports.go
+internal/indexer/search_engine.go
+internal/indexer/siteauth_reverify_test.go
+pkg/pluginsdk/manifest.go
+scripts/telegram_release.py
+scripts/test_telegram_release.py
+web/src/app/AppShell.tsx
+web/src/features/files/FilesPage.tsx
+web/src/features/history/HistoryPage.tsx
